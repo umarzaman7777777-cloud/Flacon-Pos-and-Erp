@@ -39,7 +39,9 @@ import {
   requestGoogleDriveToken,
   uploadBackupToGoogleDrive,
   listGoogleDriveBackups,
-  pruneGoogleDriveBackups
+  pruneGoogleDriveBackups,
+  getDriveAutomationSchedule,
+  DriveAutomationSchedule
 } from '../utils/googleDriveBackup';
 import { getDatabaseJSONString } from '../utils/syncReport';
 import { generateFullDatabaseSQL } from '../utils/sqlExporter';
@@ -121,6 +123,7 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
   const [lastDriveBackup, setLastDriveBackup] = useState<string | null>(() => getLastDriveBackupTime());
   const [driveAutoBackup, setDriveAutoBackup] = useState<boolean>(() => getDriveAutoBackupEnabled());
   const [driveAutoBackupInterval, setDriveAutoBackupInterval] = useState<number>(() => getDriveAutoBackupIntervalHours());
+  const [driveAutomationSchedule, setDriveAutomationSchedule] = useState<DriveAutomationSchedule>(() => getDriveAutomationSchedule());
   const [nextScheduledDriveBackup, setNextScheduledDriveBackup] = useState<string | null>(null);
   const [driveBackupCountdown, setDriveBackupCountdown] = useState<string | null>(null);
   const [isUploadingDrive, setIsUploadingDrive] = useState(false);
@@ -155,6 +158,7 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
     setLastDriveBackup(getLastDriveBackupTime());
     setDriveAutoBackup(getDriveAutoBackupEnabled());
     setDriveAutoBackupInterval(getDriveAutoBackupIntervalHours());
+    setDriveAutomationSchedule(getDriveAutomationSchedule());
   }, []);
 
   // Listen to custom workspace sync events and storage changes
@@ -180,7 +184,7 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
     }
 
     const updateTimer = () => {
-      const nextDate = getNextDriveBackupDate(lastDriveBackup, driveAutoBackupInterval);
+      const nextDate = getNextDriveBackupDate(lastDriveBackup, driveAutoBackupInterval, driveAutomationSchedule);
       const isToday = nextDate.toDateString() === new Date().toDateString();
       const timeStr = nextDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const dateStr = nextDate.toLocaleDateString([], { day: 'numeric', month: 'short' });
@@ -191,15 +195,15 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
     updateTimer();
     const interval = setInterval(updateTimer, 10000);
     return () => clearInterval(interval);
-  }, [driveAutoBackup, driveTokenInfo?.token, lastDriveBackup, driveAutoBackupInterval]);
+  }, [driveAutoBackup, driveTokenInfo?.token, lastDriveBackup, driveAutoBackupInterval, driveAutomationSchedule]);
 
-  // Recurring Auto-Backup Engine (Single Clean Snapshot at Chosen Time Interval)
+  // Recurring Auto-Backup Engine (Single Clean Snapshot at Chosen Time Interval or Day/Time Schedule)
   useEffect(() => {
     if (!driveAutoBackup || !driveTokenInfo?.token || !isRealGoogleOAuthToken(driveTokenInfo.token)) return;
 
     const checkAndTriggerBackup = async () => {
       if (isBackingUpRef.current) return;
-      const nextDate = getNextDriveBackupDate(lastDriveBackup, driveAutoBackupInterval);
+      const nextDate = getNextDriveBackupDate(lastDriveBackup, driveAutoBackupInterval, driveAutomationSchedule);
       if (Date.now() >= nextDate.getTime()) {
         console.info('[Workspace Sync] Scheduled Auto-Backup Due: Backing up database to Google Drive...');
         isBackingUpRef.current = true;
@@ -241,7 +245,7 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
 
     const checker = setInterval(checkAndTriggerBackup, 30000); // Check every 30s
     return () => clearInterval(checker);
-  }, [driveAutoBackup, driveTokenInfo?.token, lastDriveBackup, driveAutoBackupInterval, appState, currentUserEmail, terminalId]);
+  }, [driveAutoBackup, driveTokenInfo?.token, lastDriveBackup, driveAutoBackupInterval, driveAutomationSchedule, appState, currentUserEmail, terminalId]);
 
   // Check Drive backups count if token exists and is valid
   useEffect(() => {

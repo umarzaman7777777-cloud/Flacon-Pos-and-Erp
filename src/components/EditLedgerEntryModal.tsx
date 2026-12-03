@@ -60,6 +60,8 @@ export interface EditableLedgerEntryData {
   dutyShift?: string;
   shifts?: number;
   dailyWageRate?: number;
+  batchId?: string;
+  outputUnits?: number;
 }
 
 interface EditLedgerEntryModalProps {
@@ -134,6 +136,8 @@ export const EditLedgerEntryModal: React.FC<EditLedgerEntryModalProps> = ({
   const [itemComponents, setItemComponents] = useState('');
   const [dutyShift, setDutyShift] = useState('');
   const [dailyWageRate, setDailyWageRate] = useState('');
+  const [batchId, setBatchId] = useState('');
+  const [outputUnits, setOutputUnits] = useState('');
 
   useEffect(() => {
     if (entry && isOpen) {
@@ -141,7 +145,16 @@ export const EditLedgerEntryModal: React.FC<EditLedgerEntryModalProps> = ({
       setDesc(entry.desc || '');
       setDebit(entry.debit ? String(entry.debit) : entry.amount && !entry.credit ? String(entry.amount) : '');
       setCredit(entry.credit ? String(entry.credit) : '');
-      setMethod(entry.method || (entry.withdrawnIn ? entry.withdrawnIn : 'Cash'));
+      const rawMethod = entry.method || (entry.withdrawnIn ? entry.withdrawnIn : 'Cash');
+      const normalizedMethod =
+        rawMethod === 'Online'
+          ? 'Online Transfer'
+          : rawMethod === 'Bank'
+          ? 'Bank Transfer'
+          : rawMethod === 'Online / EasyPaisa / JazzCash'
+          ? 'JazzCash / EasyPaisa'
+          : rawMethod;
+      setMethod(PAYMENT_METHODS.includes(normalizedMethod) ? normalizedMethod : 'Cash');
       setPaidBy(entry.paidBy || entry.withdrawnBy || '');
       setPaidTo(entry.paidTo || '');
       setAccountNumber(entry.accountNumber || '');
@@ -168,6 +181,8 @@ export const EditLedgerEntryModal: React.FC<EditLedgerEntryModalProps> = ({
       setItemComponents(entry.itemComponents || '');
       setDutyShift(entry.dutyShift || '');
       setDailyWageRate(entry.dailyWageRate !== undefined ? String(entry.dailyWageRate) : '');
+      setBatchId(entry.batchId || '');
+      setOutputUnits(entry.outputUnits !== undefined ? String(entry.outputUnits) : '');
     }
   }, [entry, isOpen]);
 
@@ -201,8 +216,8 @@ export const EditLedgerEntryModal: React.FC<EditLedgerEntryModalProps> = ({
       taxAmt: computedTax > 0 ? computedTax : undefined,
       detail: detail.trim() || undefined,
       size: size.trim() || undefined,
-      qty: qty ? parseInt(qty, 10) : undefined,
-      units: qty ? parseInt(qty, 10) : undefined,
+      qty: qty ? parseFloat(qty) : undefined,
+      units: qty ? parseFloat(qty) : undefined,
       rate: rate ? parseFloat(rate) : undefined,
       color: color.trim() || undefined,
       weightIn: numericWeight,
@@ -218,7 +233,9 @@ export const EditLedgerEntryModal: React.FC<EditLedgerEntryModalProps> = ({
       withdrawnBy: withdrawnBy.trim() || undefined,
       itemComponents: itemComponents.trim() || undefined,
       dutyShift: dutyShift || undefined,
-      dailyWageRate: dailyWageRate ? parseFloat(dailyWageRate) : undefined
+      dailyWageRate: dailyWageRate ? parseFloat(dailyWageRate) : undefined,
+      batchId: batchId.trim() ? batchId.trim().toUpperCase() : undefined,
+      outputUnits: outputUnits ? parseFloat(outputUnits) : undefined
     };
 
     hapticTransactionComplete();
@@ -493,7 +510,7 @@ export const EditLedgerEntryModal: React.FC<EditLedgerEntryModalProps> = ({
           </div>
 
           {/* Optional Ancillary fields if Job-Work / Custom / Paint / Labour entry */}
-          {(entry.size !== undefined || entry.qty !== undefined || entry.units !== undefined || entry.rate !== undefined || entry.itemName !== undefined || entry.color !== undefined || entry.weight !== undefined || entry.weightIn !== undefined || entry.itemsIn !== undefined || entry.stockName !== undefined || entry.workType !== undefined || entry.category !== undefined) && (
+          {(entry.size !== undefined || entry.qty !== undefined || entry.units !== undefined || entry.rate !== undefined || entry.itemName !== undefined || entry.color !== undefined || entry.weight !== undefined || entry.weightIn !== undefined || entry.itemsIn !== undefined || entry.stockName !== undefined || entry.workType !== undefined || entry.category !== undefined || entry.batchId !== undefined || entry.kind === 'attendance') && (
             <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2">
               <div className="text-[11px] font-bold text-[var(--text-dim)] uppercase tracking-wider">
                 Industrial / Inventory Specifications
@@ -556,7 +573,7 @@ export const EditLedgerEntryModal: React.FC<EditLedgerEntryModalProps> = ({
                           <button
                             type="button"
                             onClick={() => setWeightUnit('kg')}
-                            className={`px-1.5 py-0.2 rounded text-[9px] font-bold font-mono transition cursor-pointer ${
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold font-mono transition cursor-pointer ${
                               weightUnit === 'kg' ? 'bg-amber-500 text-black' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
                             }`}
                           >
@@ -565,7 +582,7 @@ export const EditLedgerEntryModal: React.FC<EditLedgerEntryModalProps> = ({
                           <button
                             type="button"
                             onClick={() => setWeightUnit('grams')}
-                            className={`px-1.5 py-0.2 rounded text-[9px] font-bold font-mono transition cursor-pointer ${
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold font-mono transition cursor-pointer ${
                               weightUnit === 'grams' ? 'bg-amber-500 text-black' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
                             }`}
                           >
@@ -671,6 +688,32 @@ export const EditLedgerEntryModal: React.FC<EditLedgerEntryModalProps> = ({
                       className="w-full px-2.5 py-1.5 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text)] font-mono"
                     />
                   </div>
+                )}
+                {(entry.batchId !== undefined || entry.kind === 'attendance' || entry.workType !== undefined || entry.itemName !== undefined) && (
+                  <>
+                    <div>
+                      <label className="block text-[10px] text-[var(--text-dim)] mb-1">Production Batch / Lot ID</label>
+                      <input
+                        type="text"
+                        value={batchId}
+                        onChange={e => setBatchId(e.target.value.toUpperCase())}
+                        placeholder="e.g. BATCH-202609-LOT01"
+                        className="w-full px-2.5 py-1.5 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text)] font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[var(--text-dim)] mb-1">Batch Units Produced</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={outputUnits}
+                        onChange={e => setOutputUnits(e.target.value)}
+                        placeholder="Optional pcs produced"
+                        className="w-full px-2.5 py-1.5 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text)] font-mono tabular-nums"
+                      />
+                    </div>
+                  </>
                 )}
                 {entry.category !== undefined && (
                   <div>

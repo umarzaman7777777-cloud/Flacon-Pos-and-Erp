@@ -104,6 +104,17 @@ export interface PrinterSettings {
   customMarginMm?: number;
 }
 
+export type OverviewQuickActionId =
+  | 'book_order'
+  | 'add_product'
+  | 'record_payment'
+  | 'generate_report'
+  | 'gate_passes'
+  | 'inward_pipe'
+  | 'daily_expense'
+  | 'customer_khata'
+  | 'labour_wages';
+
 export interface VisualSettings {
   theme: ThemeMode;
   logoTheme: LogoTheme;
@@ -120,6 +131,7 @@ export interface VisualSettings {
   lockLogoFrame?: 'badge' | 'frameless';
   lockLogoAlignment?: 'center' | 'left';
   printerSettings?: PrinterSettings;
+  overviewQuickActions?: Partial<Record<OverviewQuickActionId, boolean>>;
 }
 
 export interface RawStockItem {
@@ -606,11 +618,15 @@ export interface ScrapEntry {
   chequeNo?: string;
   chequeDate?: string;
   chequeStatus?: string;
+  returnId?: string;
   device?: string;
 }
 
 export interface ScrapBuyer {
   name: string;
+  phone?: string;
+  defaultGrade?: string;
+  defaultRate?: number;
   entries: ScrapEntry[];
 }
 
@@ -678,12 +694,14 @@ export interface LabourEntry {
   shifts?: number;
   dailyWageRate?: number;
   batchId?: string;
+  outputUnits?: number;
   receiptUrl?: string;
   device?: string;
 }
 
 export interface Worker {
   name: string;
+  phone?: string;
   workType: string;
   rateType: 'daily' | 'piece' | 'hourly' | 'both';
   rate: number;
@@ -754,11 +772,14 @@ export interface ProductReturn {
   productName?: string;
   quantity?: number;
   qty?: number;
-  reason?: string;
+  reason: string;
   originalOrderId?: string;
   status: 'pending' | 'resolved';
   resolution?: 'reworked' | 'scrapped';
   resolutionNotes?: string;
+  loggedAt?: string;
+  resolvedAt?: string;
+  estimatedProcessingCost?: number;
   reworkCost?: number;
   billingChoice?: string;
   refundAmount?: number;
@@ -879,6 +900,13 @@ export interface AppState {
   cloudTokens?: CloudTokensState;
   recycleBin?: RecycleBinItem[];
   chequeStatusLogs?: ChequeStatusLogEntry[];
+  batchNotes?: Record<string, BatchNoteEntry>;
+}
+
+export interface BatchNoteEntry {
+  batchKey: string;
+  note: string;
+  updatedAt: string;
 }
 
 export type RecycleBinItemType =
@@ -901,7 +929,8 @@ export type RecycleBinItemType =
   | 'expense'
   | 'withdrawal'
   | 'inquiry'
-  | 'raw_stock';
+  | 'raw_stock'
+  | 'product_return';
 
 export interface RecycleBinItem {
   id: string;

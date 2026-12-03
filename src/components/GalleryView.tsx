@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Images,
   Package,
@@ -32,12 +32,30 @@ import {
   FileDown,
   Settings2,
   Shield,
-  Circle
+  Circle,
+  X,
+  ArrowRight,
+  GitCompare,
+  CheckSquare,
+  Square,
+  LayoutGrid,
+  Table2,
+  Copy,
+  Calendar,
+  Database
 } from 'lucide-react';
 import { Product, AppLanguage, RecipeItem, ExportedItem, RodBlueprintSpecs } from '../types';
 import { DesignBlueprintStudio, RodBlueprintSvgOverlay } from './DesignBlueprintStudio';
 import { TRANSLATIONS } from '../utils/i18n';
-import { fmt, parseDiameterToInches, formatDiameterMm, STANDARD_DIAMETER_OPTIONS } from '../utils/helpers';
+import {
+  fmt,
+  parseDiameterToInches,
+  formatDiameterMm,
+  STANDARD_DIAMETER_OPTIONS,
+  downloadCSV,
+  exportTablePDF,
+  downloadJSON
+} from '../utils/helpers';
 import { exportRodBlueprintPDF } from '../utils/blueprintPdfExport';
 import {
   getExportedItems,
@@ -46,8 +64,7 @@ import {
   clearAllExportedItems,
   subscribeToExports,
   exportBlueprintJPG,
-  exportSingleTransactionJPG,
-  triggerFileDownload
+  exportSingleTransactionJPG
 } from '../utils/exportManager';
 import { triggerUniversalDownload, shareExportFile } from '../utils/universalDownloader';
 import { getAllExportsFromIndexedDb } from '../utils/exportDb';
@@ -59,12 +76,139 @@ interface GalleryViewProps {
   language: AppLanguage;
   companyName: string;
   initialTab?: 'catalog' | 'custom_designer' | 'exports';
-  onAddToCart: (product: Product, color?: string, size?: string) => void;
+  onAddToCart: (product: Product, color?: string, size?: string, initialQty?: number) => void;
   onNavigateToPos?: () => void;
   onSaveProduct?: (product: Product) => void;
 }
 
-// Technical fan down rod SVG engineering visualizer component
+type GallerySortKey = 'name' | 'price_asc' | 'price_desc' | 'length_asc' | 'length_desc';
+type GalleryFinishFilter = 'all' | 'painted' | 'raw';
+type ExportSortKey = 'newest' | 'oldest' | 'amount_desc' | 'title';
+
+const CATALOG_COLOR_CHOICES = [
+  'Matt Black',
+  'Shine Black',
+  'Pure White',
+  'Off-White',
+  'Smoke Grey',
+  'Silver',
+  'Golden',
+  'None (Without Colour / Raw)'
+];
+
+const CATALOG_SIZE_CHOICES = ['12 inch', '18 inch', '20 inch', '24 inch', '30 inch', '36 inch', '48 inch', '60 inch'];
+
+function isRawFinish(color?: string): boolean {
+  if (!color) return true;
+  const c = color.toLowerCase();
+  return c.includes('none') || c.includes('without') || c.includes('raw') || c.includes('unpainted');
+}
+
+function normalizeSizeDimension(rawSize?: string): string | null {
+  const trimmed = (rawSize || '').trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/(\d+(?:\.\d+)?)/);
+  if (match) return `${match[1]} inch`;
+  return trimmed;
+}
+
+function extractLengthNumber(rawSize?: string): number {
+  const match = (rawSize || '').match(/(\d+(?:\.\d+)?)/);
+  return match ? parseFloat(match[1]) : 18;
+}
+
+function decodeArchiveText(dataUrl?: string): string {
+  if (!dataUrl) return '';
+  try {
+    if (!dataUrl.startsWith('data:')) return dataUrl;
+    if (dataUrl.includes(';base64,')) {
+      const b64 = dataUrl.split(';base64,')[1] || '';
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+    if (dataUrl.includes(',')) {
+      return decodeURIComponent(dataUrl.split(',')[1] || '');
+    }
+  } catch (err) {
+    console.warn('Failed to decode archive text:', err);
+  }
+  return '';
+}
+
+function parseCsvPreviewData(raw: string): { headers: string[]; rows: string[][]; footer?: string } {
+  const clean = raw.replace(/^\ufeff/, '').trim();
+  if (!clean) return { headers: [], rows: [] };
+  const lines = clean.split(/\r?\n/).filter(line => line.trim().length > 0);
+  if (lines.length === 0) return { headers: [], rows: [] };
+
+  const parseLine = (line: string): string[] => {
+    const result: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i];
+      if (char === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (char === ',' && !inQuotes) {
+        result.push(cur.trim());
+        cur = '';
+      } else {
+        cur += char;
+      }
+    }
+    result.push(cur.trim());
+    return result;
+  };
+
+  const headers = parseLine(lines[0]);
+  const rows = lines.slice(1).map(parseLine);
+  let footer: string | undefined;
+  if (rows.length > 0 && rows[rows.length - 1].length === 1 && headers.length > 1) {
+    footer = rows.pop()![0];
+  }
+  return { headers, rows, footer };
+}
+
+function parseFileSizeKb(item: ExportedItem): number {
+  if (item.fileSize) {
+    const m = item.fileSize.match(/([\d.]+)\s*(kb|mb|b)/i);
+    if (m) {
+      const val = parseFloat(m[1]) || 0;
+      const unit = m[2].toLowerCase();
+      if (unit === 'mb') return val * 1024;
+      if (unit === 'b') return val / 1024;
+      return val;
+    }
+  }
+  if (item.dataUrl) {
+    return Math.max(1, Math.round((item.dataUrl.length * 0.75) / 1024));
+  }
+  return 24;
+}
+
+function formatVaultStorage(totalKb: number): string {
+  if (totalKb >= 1024) return `${(totalKb / 1024).toFixed(2)} MB`;
+  return `${Math.round(totalKb)} KB`;
+}
+
+function escapeHtmlText(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Technical fan down rod SVG engineering visualizer component (dark drafting canvas)
 const FanRodWireframe: React.FC<{
   sizeInches?: number;
   colorName?: string;
@@ -88,7 +232,7 @@ const FanRodWireframe: React.FC<{
   threadType: propThreadType,
   threadStandard: propThreadStandard,
   hasTopClamp: propHasTopClamp,
-  hasBottomClamp: propHasBottomClamp,
+  hasBottomClamp: propHasBottomClamp
 }) => {
   const sizeInches = specs?.lengthInches ?? propSizeInches ?? 18;
   const colorName = specs?.finishColor ?? propColorName ?? 'Matt Black';
@@ -98,8 +242,8 @@ const FanRodWireframe: React.FC<{
   const clampGauge = specs?.clampGauge ?? propClampGauge ?? '16 Gauge';
   const threadType = specs?.threadType ?? propThreadType ?? 'without_thread';
   const threadStandard = specs?.threadStandard ?? propThreadStandard ?? 'BSPT';
-  const hasTopClamp = specs ? specs.hasTopClamp : (propHasTopClamp !== undefined ? propHasTopClamp : true);
-  const hasBottomClamp = specs ? specs.hasBottomClamp : (propHasBottomClamp !== undefined ? propHasBottomClamp : true);
+  const hasTopClamp = specs ? specs.hasTopClamp : propHasTopClamp !== undefined ? propHasTopClamp : true;
+  const hasBottomClamp = specs ? specs.hasBottomClamp : propHasBottomClamp !== undefined ? propHasBottomClamp : true;
   const holeSizeMm = specs?.holeSizeMm ?? 8;
   const topHoleCount = specs ? specs.topHoleCount : 1;
   const bottomHoleCount = specs ? specs.bottomHoleCount : 2;
@@ -107,24 +251,26 @@ const FanRodWireframe: React.FC<{
   const hasWireConduit = specs ? specs.hasWireConduit : true;
   const canopyRings = specs ? specs.canopyRings : true;
 
-  // Resolve color palette
+  const lowerColor = colorName.toLowerCase();
   let strokeColor = '#38bdf8';
   let rodFill = 'url(#darkSheen)';
-  if (colorName.toLowerCase().includes('black')) {
-    strokeColor = colorName.toLowerCase().includes('shine') ? '#475569' : '#334155';
+  if (lowerColor.includes('black')) {
+    strokeColor = lowerColor.includes('shine') ? '#64748b' : '#475569';
     rodFill = 'url(#darkSheen)';
-  } else if (colorName.toLowerCase().includes('white')) {
-    strokeColor = '#cbd5e1';
+  } else if (lowerColor.includes('white')) {
+    strokeColor = '#e2e8f0';
     rodFill = 'url(#whiteSheen)';
-  } else if (colorName.toLowerCase().includes('silver') || colorName.toLowerCase().includes('grey') || colorName.toLowerCase().includes('zinc')) {
+  } else if (lowerColor.includes('silver') || lowerColor.includes('grey') || lowerColor.includes('zinc')) {
     strokeColor = '#94a3b8';
     rodFill = 'url(#silverSheen)';
-  } else if (colorName.toLowerCase().includes('gold') || colorName.toLowerCase().includes('brass')) {
+  } else if (lowerColor.includes('gold') || lowerColor.includes('brass')) {
     strokeColor = '#fbbf24';
     rodFill = 'url(#goldSheen)';
+  } else if (isRawFinish(colorName)) {
+    strokeColor = '#94a3b8';
+    rodFill = 'url(#silverSheen)';
   }
 
-  // Visual length scaling clamped to viewBox (1" - 240")
   const clampedLen = Math.max(1, Math.min(240, sizeInches));
   const lenRatio = Math.log10(clampedLen) / Math.log10(240);
   const pipeWidth = Math.round(70 + lenRatio * 140);
@@ -135,22 +281,18 @@ const FanRodWireframe: React.FC<{
   const holeRadius = Math.max(2.2, (holeSizeMm / 8) * 3.2);
 
   return (
-    <div className={`relative flex items-center justify-center p-3 rounded-xl bg-gradient-to-b from-[#0b1320] to-[#040810] border border-[#1e293b] select-none ${isInspecting ? 'h-64 sm:h-80' : 'h-48'}`}>
-      {/* Technical blueprint grid lines */}
+    <div
+      className={`relative flex items-center justify-center p-3 rounded-xl bg-gradient-to-b from-[#0b1320] to-[#040810] border border-[#1e293b] select-none ${
+        isInspecting ? 'h-64 sm:h-76' : 'h-48'
+      }`}
+    >
       <div className="absolute inset-0 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:12px_12px] opacity-40 rounded-xl" />
 
-      {/* SVG Fan Down Rod Technical Drawing */}
       <svg
         viewBox="0 0 280 220"
-        className="w-full h-full max-h-full drop-shadow-[0_0_15px_rgba(56,189,248,0.15)] transition-transform duration-300 hover:scale-105"
+        className="w-full h-full max-h-full drop-shadow-[0_0_15px_rgba(56,189,248,0.15)] transition-transform duration-300 group-hover:scale-[1.03]"
       >
         <defs>
-          <linearGradient id="metalGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#38bdf8" />
-            <stop offset="40%" stopColor="#0284c7" />
-            <stop offset="60%" stopColor="#075985" />
-            <stop offset="100%" stopColor="#0369a1" />
-          </linearGradient>
           <linearGradient id="darkSheen" x1="0%" y1="0%" x2="0%" y2="100%">
             <stop offset="0%" stopColor="#64748b" />
             <stop offset="35%" stopColor="#1e293b" />
@@ -177,7 +319,6 @@ const FanRodWireframe: React.FC<{
           </linearGradient>
         </defs>
 
-        {/* Centerline Construction Wire (Axis) */}
         <line
           x1="20"
           y1={centerY}
@@ -189,7 +330,6 @@ const FanRodWireframe: React.FC<{
           className="opacity-40"
         />
 
-        {/* Main Tubular Steel Pipe Body */}
         <rect
           x={startX}
           y={centerY - pipeHeight / 2}
@@ -202,7 +342,6 @@ const FanRodWireframe: React.FC<{
           className="opacity-95"
         />
 
-        {/* Bare Pipe Cut Chamfers if clamps are omitted */}
         {!hasTopClamp && (
           <path
             d={`M ${startX} ${centerY - pipeHeight / 2} L ${startX + 4} ${centerY} L ${startX} ${centerY + pipeHeight / 2} Z`}
@@ -218,9 +357,8 @@ const FanRodWireframe: React.FC<{
           />
         )}
 
-        {/* Machined Screw Threads on Rod (With Threads Option) */}
         {(threadType === 'top_only' || threadType === 'both_ends') && (
-          <g id="top-machined-threads">
+          <g>
             <rect
               x={startX}
               y={centerY - pipeHeight / 2}
@@ -242,22 +380,11 @@ const FanRodWireframe: React.FC<{
                 strokeWidth="1.2"
               />
             ))}
-            <text
-              x={startX + 12}
-              y={centerY - pipeHeight / 2 - 5}
-              textAnchor="middle"
-              fill="#fbbf24"
-              fontSize="6.5"
-              fontFamily="monospace"
-              fontWeight="bold"
-            >
-              {clampSize} {threadStandard}
-            </text>
           </g>
         )}
 
         {(threadType === 'bottom_only' || threadType === 'both_ends') && (
-          <g id="bottom-machined-threads">
+          <g>
             <rect
               x={startX + pipeWidth - 24}
               y={centerY - pipeHeight / 2}
@@ -279,21 +406,9 @@ const FanRodWireframe: React.FC<{
                 strokeWidth="1.2"
               />
             ))}
-            <text
-              x={startX + pipeWidth - 12}
-              y={centerY - pipeHeight / 2 - 5}
-              textAnchor="middle"
-              fill="#fbbf24"
-              fontSize="6.5"
-              fontFamily="monospace"
-              fontWeight="bold"
-            >
-              {clampSize} {threadStandard}
-            </text>
           </g>
         )}
 
-        {/* Internal Wiring Conduit Channel (Dashed) */}
         {hasWireConduit && (
           <>
             <line
@@ -319,77 +434,23 @@ const FanRodWireframe: React.FC<{
           </>
         )}
 
-        {/* Left Side: Attached Ceiling Shackle Clamp Bracket OR Bare Pipe */}
         {hasTopClamp ? (
-          <g id="attached-top-clamp">
-            {/* Outer clamp collar wrapped around tube */}
-            <rect
-              x={startX - 14}
-              y={centerY - 16}
-              width="16"
-              height="32"
-              rx="3"
-              fill="#1e293b"
-              stroke="#f59e0b"
-              strokeWidth="2"
-            />
-            {/* Clamp tightening flange ears & bolt */}
-            <rect
-              x={startX - 16}
-              y={centerY - 22}
-              width="5"
-              height="8"
-              rx="1"
-              fill="#475569"
-              stroke="#f59e0b"
-              strokeWidth="1"
-            />
-            <rect
-              x={startX - 16}
-              y={centerY + 14}
-              width="5"
-              height="8"
-              rx="1"
-              fill="#475569"
-              stroke="#f59e0b"
-              strokeWidth="1"
-            />
-            {/* Pinch bolt line */}
-            <line
-              x1={startX - 13.5}
-              y1={centerY - 24}
-              x2={startX - 13.5}
-              y2={centerY + 24}
-              stroke="#94a3b8"
-              strokeWidth="1.5"
-            />
-            {/* Retaining pin bore hole */}
+          <g>
+            <rect x={startX - 14} y={centerY - 16} width="16" height="32" rx="3" fill="#1e293b" stroke="#f59e0b" strokeWidth="2" />
+            <rect x={startX - 16} y={centerY - 22} width="5" height="8" rx="1" fill="#475569" stroke="#f59e0b" strokeWidth="1" />
+            <rect x={startX - 16} y={centerY + 14} width="5" height="8" rx="1" fill="#475569" stroke="#f59e0b" strokeWidth="1" />
+            <line x1={startX - 13.5} y1={centerY - 24} x2={startX - 13.5} y2={centerY + 24} stroke="#94a3b8" strokeWidth="1.5" />
             {topHoleCount > 0 && (
               <circle cx={startX - 6} cy={centerY} r={holeRadius} fill="#0b1320" stroke="#f59e0b" strokeWidth="1.4" />
             )}
             {hasSafetySlit && (
               <line x1={startX + 4} y1={centerY - 10} x2={startX + 4} y2={centerY + 10} stroke="#f59e0b" strokeWidth="1.2" strokeLinecap="round" />
             )}
-            {/* Clamp Size & Gauge Dimension Badge */}
-            <text
-              x={startX - 6}
-              y={centerY + 27}
-              textAnchor="middle"
-              fill="#f59e0b"
-              fontSize="6"
-              fontFamily="monospace"
-              fontWeight="bold"
-            >
-              {clampSize} ({clampGauge.replace(' Gauge', 'G')})
-            </text>
           </g>
         ) : (
-          <g id="bare-top-holes">
+          <g>
             {topHoleCount > 0 && (
-              <>
-                <circle cx={startX + 10} cy={centerY} r={holeRadius} fill="#0b1320" stroke="#38bdf8" strokeWidth="1.4" />
-                <line x1={startX + 10} y1={centerY - holeRadius - 2} x2={startX + 10} y2={centerY + holeRadius + 2} stroke="#38bdf8" strokeWidth="0.8" />
-              </>
+              <circle cx={startX + 10} cy={centerY} r={holeRadius} fill="#0b1320" stroke="#38bdf8" strokeWidth="1.4" />
             )}
             {hasSafetySlit && (
               <line x1={startX + 18} y1={centerY - 6} x2={startX + 18} y2={centerY + 6} stroke="#f59e0b" strokeWidth="1.1" strokeLinecap="round" />
@@ -397,98 +458,28 @@ const FanRodWireframe: React.FC<{
           </g>
         )}
 
-        {/* Upper Canopy Seating Ring (Rubber Grommet) */}
         {canopyRings && (
           <>
-            <rect
-              x={startX + 22}
-              y={centerY - pipeHeight / 2 - 2}
-              width="5"
-              height={pipeHeight + 4}
-              rx="1.5"
-              fill="#334155"
-              stroke="#64748b"
-              strokeWidth="1"
-            />
-            <rect
-              x={startX + pipeWidth - 28}
-              y={centerY - pipeHeight / 2 - 2}
-              width="5"
-              height={pipeHeight + 4}
-              rx="1.5"
-              fill="#334155"
-              stroke="#64748b"
-              strokeWidth="1"
-            />
+            <rect x={startX + 22} y={centerY - pipeHeight / 2 - 2} width="5" height={pipeHeight + 4} rx="1.5" fill="#334155" stroke="#64748b" strokeWidth="1" />
+            <rect x={startX + pipeWidth - 28} y={centerY - pipeHeight / 2 - 2} width="5" height={pipeHeight + 4} rx="1.5" fill="#334155" stroke="#64748b" strokeWidth="1" />
           </>
         )}
 
-        {/* Right Side: Attached Fan Motor Spindle Coupling Clamp OR Bare Pipe */}
         {hasBottomClamp ? (
-          <g id="attached-bottom-clamp">
-            {/* Motor Coupler Collar Body */}
-            <rect
-              x={startX + pipeWidth - 2}
-              y={centerY - 16}
-              width="18"
-              height="32"
-              rx="3"
-              fill="#1e293b"
-              stroke="#f59e0b"
-              strokeWidth="2"
-            />
-            {/* Coupler pinch bolt ears */}
-            <rect
-              x={startX + pipeWidth + 11}
-              y={centerY - 22}
-              width="5"
-              height="8"
-              rx="1"
-              fill="#475569"
-              stroke="#f59e0b"
-              strokeWidth="1"
-            />
-            <rect
-              x={startX + pipeWidth + 11}
-              y={centerY + 14}
-              width="5"
-              height="8"
-              rx="1"
-              fill="#475569"
-              stroke="#f59e0b"
-              strokeWidth="1"
-            />
-            {/* Pinch bolt rod */}
-            <line
-              x1={startX + pipeWidth + 13.5}
-              y1={centerY - 24}
-              x2={startX + pipeWidth + 13.5}
-              y2={centerY + 24}
-              stroke="#94a3b8"
-              strokeWidth="1.5"
-            />
-            {/* Shaft socket hole */}
+          <g>
+            <rect x={startX + pipeWidth - 2} y={centerY - 16} width="18" height="32" rx="3" fill="#1e293b" stroke="#f59e0b" strokeWidth="2" />
+            <rect x={startX + pipeWidth + 11} y={centerY - 22} width="5" height="8" rx="1" fill="#475569" stroke="#f59e0b" strokeWidth="1" />
+            <rect x={startX + pipeWidth + 11} y={centerY + 14} width="5" height="8" rx="1" fill="#475569" stroke="#f59e0b" strokeWidth="1" />
+            <line x1={startX + pipeWidth + 13.5} y1={centerY - 24} x2={startX + pipeWidth + 13.5} y2={centerY + 24} stroke="#94a3b8" strokeWidth="1.5" />
             {bottomHoleCount >= 1 && (
               <circle cx={startX + pipeWidth + 6} cy={bottomHoleCount === 2 ? centerY - 5 : centerY} r={holeRadius} fill="#0b1320" stroke="#f59e0b" strokeWidth="1.4" />
             )}
             {bottomHoleCount === 2 && (
               <circle cx={startX + pipeWidth + 6} cy={centerY + 5} r={holeRadius} fill="#0b1320" stroke="#f59e0b" strokeWidth="1.4" />
             )}
-            {/* Clamp Size Label */}
-            <text
-              x={startX + pipeWidth + 7}
-              y={centerY + 27}
-              textAnchor="middle"
-              fill="#f59e0b"
-              fontSize="6"
-              fontFamily="monospace"
-              fontWeight="bold"
-            >
-              {clampSize} Coupler
-            </text>
           </g>
         ) : (
-          <g id="bare-bottom-holes">
+          <g>
             {bottomHoleCount >= 1 && (
               <circle cx={startX + pipeWidth - 10} cy={bottomHoleCount === 2 ? centerY - 4 : centerY} r={holeRadius} fill="#0b1320" stroke="#38bdf8" strokeWidth="1.4" />
             )}
@@ -498,17 +489,8 @@ const FanRodWireframe: React.FC<{
           </g>
         )}
 
-        {/* Falcon Logo Insignia on Rod Body */}
-        <image
-          href="/falcon-theme-rod-logo.svg"
-          x={126}
-          y={centerY - 8}
-          width="24"
-          height="16"
-          className="select-none opacity-85"
-        />
+        <image href="/falcon-theme-rod-logo.svg" x={126} y={centerY - 8} width="24" height="16" className="select-none opacity-85" />
 
-        {/* CAD Dimension Callouts */}
         <line x1={startX - (hasTopClamp ? 14 : 0)} y1={centerY + 36} x2={startX + pipeWidth + (hasBottomClamp ? 16 : 0)} y2={centerY + 36} stroke="#f59e0b" strokeWidth="1.2" />
         <line x1={startX - (hasTopClamp ? 14 : 0)} y1={centerY + 28} x2={startX - (hasTopClamp ? 14 : 0)} y2={centerY + 44} stroke="#f59e0b" strokeWidth="1.2" />
         <line x1={startX + pipeWidth + (hasBottomClamp ? 16 : 0)} y1={centerY + 28} x2={startX + pipeWidth + (hasBottomClamp ? 16 : 0)} y2={centerY + 44} stroke="#f59e0b" strokeWidth="1.2" />
@@ -518,44 +500,37 @@ const FanRodWireframe: React.FC<{
 
         {isInspecting && (
           <>
-            {/* Outer Diameter Measurement */}
             <line x1={startX - 24} y1={centerY - pipeHeight / 2} x2={startX - 24} y2={centerY + pipeHeight / 2} stroke="#38bdf8" strokeWidth="1" />
             <line x1={startX - 28} y1={centerY - pipeHeight / 2} x2={startX - 20} y2={centerY - pipeHeight / 2} stroke="#38bdf8" strokeWidth="1" />
             <line x1={startX - 28} y1={centerY + pipeHeight / 2} x2={startX - 20} y2={centerY + pipeHeight / 2} stroke="#38bdf8" strokeWidth="1" />
             <text x={startX - 30} y={centerY + 3} textAnchor="end" fill="#38bdf8" fontSize="8" fontFamily="monospace">
               Ø {diameterInches}
             </text>
-            <text x="140" y="32" textAnchor="middle" fill="#94a3b8" fontSize="8.5" fontFamily="monospace">
-              TUBE: {wireGauge} • CLAMP: {clampSize} ({clampGauge}) • HOLE Ø{holeSizeMm}mm
+            <text x="140" y="28" textAnchor="middle" fill="#94a3b8" fontSize="8.5" fontFamily="monospace">
+              TUBE: {wireGauge} · CLAMP: {clampSize} ({clampGauge}) · HOLE Ø{holeSizeMm}mm
             </text>
           </>
         )}
       </svg>
 
-      {/* Floating Specs Pill */}
-      <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/60 backdrop-blur-md border border-white/10 font-mono text-[10px] text-zinc-300">
-        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: strokeColor }} />
-        <span>{sizeInches}&quot; Length</span>
+      {/* Clean Corner Technical Callouts (No decorative status dots or pill spam) */}
+      <div className="absolute top-2 left-2.5 font-mono text-[10px] text-slate-300 tabular-nums">
+        {sizeInches}&quot; · Ø{diameterInches}
       </div>
-
-      <div className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-black/60 backdrop-blur-md border border-white/10 font-mono text-[9px] text-sky-300 font-bold">
-        {threadType === 'without_thread' ? 'Without Thread' : `With Threads (${threadStandard})`}
+      <div className="absolute top-2 right-2.5 font-mono text-[10px] text-sky-300 font-semibold">
+        {threadType === 'without_thread' ? 'Unthreaded' : `Threaded (${threadStandard})`}
       </div>
-
-      <div className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded bg-black/60 backdrop-blur-md border border-white/10 font-mono text-[9px] font-bold">
-        {hasTopClamp && hasBottomClamp ? (
-          <span className="text-emerald-400">Dual Clamps ({clampSize})</span>
-        ) : !hasTopClamp && !hasBottomClamp ? (
-          <span className="text-amber-400">Bare Pipe (Without Clamps)</span>
-        ) : hasTopClamp ? (
-          <span className="text-sky-300">Top Clamp ({clampSize})</span>
-        ) : (
-          <span className="text-sky-300">Bottom Coupler ({clampSize})</span>
-        )}
+      <div className="absolute bottom-2 left-2.5 font-mono text-[10px] text-slate-300">
+        {hasTopClamp && hasBottomClamp
+          ? 'Dual Clamps'
+          : !hasTopClamp && !hasBottomClamp
+          ? 'Bare Pipe'
+          : hasTopClamp
+          ? 'Top Clamp Only'
+          : 'Bottom Coupler Only'}
       </div>
-
-      <div className="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded bg-black/60 backdrop-blur-md border border-white/10 font-mono text-[9px] text-amber-400 font-bold uppercase">
-        {wireGauge} Pipe · {clampGauge.replace(' Gauge', 'G')} Clamp
+      <div className="absolute bottom-2 right-2.5 font-mono text-[10px] text-amber-300 font-semibold">
+        {wireGauge}
       </div>
     </div>
   );
@@ -571,11 +546,16 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   onSaveProduct
 }) => {
   const [selectedCat, setSelectedCat] = useState<string>('All');
+  const [sizeFilter, setSizeFilter] = useState<string>('all');
+  const [finishFilter, setFinishFilter] = useState<GalleryFinishFilter>('all');
+  const [sortBy, setSortBy] = useState<GallerySortKey>('name');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [cartFeedback, setCartFeedback] = useState<number | null>(null);
   const [selectedColors, setSelectedColors] = useState<Record<number, string>>({});
   const [selectedSizes, setSelectedSizes] = useState<Record<number, string>>({});
+  const [selectedQtys, setSelectedQtys] = useState<Record<number, number>>({});
+  const [compareIds, setCompareIds] = useState<number[]>([]);
   const [activeTab, setActiveTab] = useState<'catalog' | 'custom_designer' | 'exports'>(initialTab);
   const [customCartAdded, setCustomCartAdded] = useState(false);
 
@@ -612,7 +592,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     }
   };
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (initialTab) {
       setActiveTab(initialTab);
     }
@@ -620,15 +600,25 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
 
   // Gallery Exports Archive State
   const [exportedItems, setExportedItems] = useState<ExportedItem[]>([]);
-  const [exportFilterFormat, setExportFilterFormat] = useState<'all' | 'jpg' | 'pdf' | 'csv'>('all');
-  const [exportFilterCategory, setExportFilterCategory] = useState<'all' | 'invoice' | 'report' | 'blueprint' | 'receipt'>('all');
+  const [exportFilterFormat, setExportFilterFormat] = useState<'all' | 'jpg' | 'pdf' | 'csv' | 'json'>('all');
+  const [exportFilterCategory, setExportFilterCategory] = useState<'all' | 'invoice' | 'report' | 'blueprint' | 'receipt' | 'backup'>('all');
+  const [exportDateRange, setExportDateRange] = useState<'all' | 'today' | '7d' | '30d'>('all');
+  const [exportSort, setExportSort] = useState<ExportSortKey>('newest');
   const [exportSearch, setExportSearch] = useState('');
+  const [exportViewMode, setExportViewMode] = useState<'grid' | 'table'>('grid');
+  const [selectedExportIds, setSelectedExportIds] = useState<string[]>([]);
+  const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
+  const [bulkActionBusy, setBulkActionBusy] = useState(false);
   const [previewItem, setPreviewItem] = useState<ExportedItem | null>(null);
+  const [isHydratingPreview, setIsHydratingPreview] = useState(false);
+  const [previewCsvSearch, setPreviewCsvSearch] = useState('');
+  const [previewCopied, setPreviewCopied] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<ExportedItem | null>(null);
   const [showClearAllConfirm, setShowClearAllConfirm] = useState(false);
   const [isExportingBlueprint, setIsExportingBlueprint] = useState(false);
   const [blueprintSuccess, setBlueprintSuccess] = useState(false);
   const [isGeneratingSampleJpg, setIsGeneratingSampleJpg] = useState(false);
+  const [quickExportFeedback, setQuickExportFeedback] = useState<string | null>(null);
   const [imageErrors, setImageErrors] = useState<Record<string, boolean>>({});
   const [downloadFeedbackId, setDownloadFeedbackId] = useState<string | null>(null);
   const [sharingFeedbackId, setSharingFeedbackId] = useState<string | null>(null);
@@ -641,7 +631,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
         date: new Date().toISOString().split('T')[0],
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         factory: 'Royal Fan Works (Gujrat)',
-        itemsSummary: '24" Heavy Duty Fan Rod (Matt Black) x 100 pcs\n18" Standard Fan Rod (Moon White) x 50 pcs',
+        itemsSummary: '24" Heavy Duty Fan Rod (Matt Black) x 100 pcs\n18" Standard Fan Rod (Pure White) x 50 pcs',
         itemCount: 150,
         total: 185000,
         paid: true,
@@ -653,7 +643,6 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
         customerPayments: [],
         companyName
       });
-      // Ensure exports filter is showing all or jpg
       if (exportFilterFormat !== 'all' && exportFilterFormat !== 'jpg') {
         setExportFilterFormat('all');
       }
@@ -664,19 +653,14 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     }
   };
 
-  // Keep exports in sync with IndexedDB, memory cache, and global export events
   useEffect(() => {
-    // 1. Instant synchronous cache retrieval
     setExportedItems(getExportedItems());
-
-    // 2. Hydrate full high-resolution data URLs from IndexedDB
     loadExportedItems().then(items => {
       if (items && items.length > 0) {
         setExportedItems(items);
       }
     });
 
-    // 3. Listen for ongoing export recordings
     const unsubscribe = subscribeToExports(items => {
       setExportedItems(items);
       setPreviewItem(currentPreview => {
@@ -696,11 +680,11 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   const [designerSaveSuccess, setDesignerSaveSuccess] = useState<boolean>(false);
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
   const [pdfSuccess, setPdfSuccess] = useState<boolean>(false);
+  const [designerBatchQty, setDesignerBatchQty] = useState<number>(100);
   const designerSvgRef = React.useRef<SVGSVGElement | null>(null);
 
   // Core dimensional & engineering parameters
   const [calcDiameter, setCalcDiameter] = useState<number>(18);
-  const [calcSpokes, setCalcSpokes] = useState<number>(12);
   const [calcGauge, setCalcGauge] = useState<string>('16 Gauge');
   const [calcColor, setCalcColor] = useState<string>('Matt Black');
   const [calcHasMono, setCalcHasMono] = useState<boolean>(true);
@@ -719,10 +703,10 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   const [calcBottomHoleCount, setCalcBottomHoleCount] = useState<number>(2);
   const [calcTopHoleOffsetMm, setCalcTopHoleOffsetMm] = useState<number>(15);
   const [calcBottomHoleOffsetMm, setCalcBottomHoleOffsetMm] = useState<number>(25);
-  const [calcSlitWidthMm, setCalcSlitWidthMm] = useState<number>(3.5);
-  const [calcSlitLengthMm, setCalcSlitLengthMm] = useState<number>(18);
+  const [calcSlitWidthMm] = useState<number>(3.5);
+  const [calcSlitLengthMm] = useState<number>(18);
   const [calcHasWireConduit, setCalcHasWireConduit] = useState<boolean>(true);
-  const [calcMaxWiringCables, setCalcMaxWiringCables] = useState<number>(4);
+  const [calcMaxWiringCables] = useState<number>(4);
   const [calcCanopyRings, setCalcCanopyRings] = useState<boolean>(true);
   const [calcHasGarterPin, setCalcHasGarterPin] = useState<boolean>(true);
   const [calcGarterPinType, setCalcGarterPinType] = useState<'split_cotter' | 'hairpin_r_clip' | 'through_bolt_locknut'>('split_cotter');
@@ -731,9 +715,9 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   const [calcGarterPinMaterial, setCalcGarterPinMaterial] = useState<'zinc_plated_steel' | 'stainless_steel' | 'brass'>('zinc_plated_steel');
   const [calcClampBoltSize, setCalcClampBoltSize] = useState<'M6' | 'M8' | 'M10'>('M8');
   const [calcClampEarWidthMm, setCalcClampEarWidthMm] = useState<number>(22);
-  const [calcCoatingType, setCalcCoatingType] = useState<'powder_coated' | 'liquid_enamel' | 'chrome_plated' | 'galvanized' | 'raw_primed'>('powder_coated');
+  const [calcCoatingType] = useState<'powder_coated' | 'liquid_enamel' | 'chrome_plated' | 'galvanized' | 'raw_primed'>('powder_coated');
   const [calcPipeEndCut, setCalcPipeEndCut] = useState<'square_deburred' | 'chamfer_45' | 'beveled' | 'slotted'>('square_deburred');
-  const [calcToleranceMm, setCalcToleranceMm] = useState<number>(0.1);
+  const [calcToleranceMm] = useState<number>(0.1);
   const [calcLoadRatingKg, setCalcLoadRatingKg] = useState<number>(35);
   const [calcCadRevision, setCalcCadRevision] = useState<string>('Rev A');
   const [calcEngineerSignOff, setCalcEngineerSignOff] = useState<string>('M. Bilal (Falcon Lead QA)');
@@ -779,16 +763,37 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     notes: calcNotes
   };
 
+  const applyEngineeringPreset = (preset: {
+    rodType: 'ceiling' | 'pedestal';
+    lengthInches: number;
+    od: string;
+    gauge: string;
+    clampGauge: string;
+    topClamp: boolean;
+    bottomClamp: boolean;
+    loadKg: number;
+  }) => {
+    setSelectedCatalogProductId('custom');
+    setCalcRodType(preset.rodType);
+    setCalcDiameter(preset.lengthInches);
+    setCalcClampSize(preset.od);
+    setCalcGauge(preset.gauge);
+    setCalcClampGauge(preset.clampGauge);
+    setCalcHasTopClamp(preset.topClamp);
+    setCalcHasBottomClamp(preset.bottomClamp);
+    setCalcLoadRatingKg(preset.loadKg);
+    setCalcCanopyRings(preset.rodType === 'ceiling');
+    setCalcHasMono(preset.rodType === 'ceiling');
+  };
+
   const handleLoadProductIntoDesigner = (prodId: number | 'custom') => {
     setSelectedCatalogProductId(prodId);
-    if (prodId === 'custom') {
-      return;
-    }
+    if (prodId === 'custom') return;
     const found = products.find(p => p.id === prodId);
     if (!found) return;
 
-    const specs = found.blueprintSpecs;
-    const sizeNum = parseInt(found.size || '18', 10) || 18;
+    const specs = customBlueprints[found.id] || found.blueprintSpecs;
+    const sizeNum = extractLengthNumber(found.size);
     setCalcDiameter(specs?.lengthInches || sizeNum);
     setCalcColor(found.color || specs?.finishColor || 'Matt Black');
     setCalcGauge(found.gauge || specs?.gauge || '16 Gauge');
@@ -800,14 +805,12 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       setCalcHasBottomClamp(specs.hasBottomClamp ?? true);
       setCalcClampStyle(specs.clampStyle || 'standard');
       setCalcThreadType(specs.threadType || 'without_thread');
-      setCalcThreadStandard((specs.threadStandard === 'Metric' ? 'Metric' : 'BSPT'));
+      setCalcThreadStandard(specs.threadStandard === 'Metric' ? 'Metric' : 'BSPT');
       setCalcHoleSizeMm(specs.holeSizeMm || 8);
       setCalcTopHoleCount(specs.topHoleCount ?? 1);
       setCalcBottomHoleCount(specs.bottomHoleCount ?? 2);
       setCalcTopHoleOffsetMm(specs.topHoleOffsetMm ?? 15);
       setCalcBottomHoleOffsetMm(specs.bottomHoleOffsetMm ?? 25);
-      setCalcSlitWidthMm(specs.slitWidthMm ?? 3.5);
-      setCalcSlitLengthMm(specs.slitLengthMm ?? 18);
       setCalcHasMono(specs.hasSafetySlit ?? true);
       setCalcHasWireConduit(specs.hasWireConduit ?? true);
       setCalcCanopyRings(specs.canopyRings ?? true);
@@ -818,41 +821,70 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       setCalcGarterPinMaterial(specs.garterPinMaterial || 'zinc_plated_steel');
       setCalcClampBoltSize(specs.clampBoltSize || 'M8');
       setCalcClampEarWidthMm(specs.clampEarWidthMm || 22);
-      setCalcCoatingType(specs.coatingType || 'powder_coated');
       setCalcPipeEndCut(specs.pipeEndCut || 'square_deburred');
-      setCalcToleranceMm(specs.toleranceMm || 0.1);
       setCalcLoadRatingKg(specs.loadRatingKg || 35);
       setCalcCadRevision(specs.cadRevision || 'Rev A');
       setCalcEngineerSignOff(specs.engineerSignOff || 'M. Bilal (Falcon Lead QA)');
       setCalcNotes(specs.notes || found.name);
+    } else {
+      const isPed = (found.cat || '').toLowerCase().includes('pedestal');
+      setCalcRodType(isPed ? 'pedestal' : 'ceiling');
+      setCalcClampSize(isPed ? '1"' : '3/4"');
     }
+  };
+
+  // Physical engineering calculations for custom fan rod designer
+  const diaInchesVal = parseDiameterToInches(calcClampSize);
+  const diaMmVal = diaInchesVal * 25.4;
+  const wallMmVal = calcGauge === '14 Gauge' ? 2.0 : calcGauge === '16 Gauge' ? 1.6 : calcGauge === '18 Gauge' ? 1.2 : 0.9;
+  const pipeWeightPerInchKg = Math.PI * Math.max(1, diaMmVal - wallMmVal) * wallMmVal * 25.4 * 0.00000785;
+  const estimatedPipeWeightKg = Math.round(calcDiameter * pipeWeightPerInchKg * 100) / 100;
+
+  const clampUnitWeight =
+    (calcClampGauge === '14 Gauge' ? 0.045 : calcClampGauge === '16 Gauge' ? 0.035 : 0.025) *
+    Math.max(0.65, diaInchesVal / 0.75);
+  const clampCount = (calcHasTopClamp ? 1 : 0) + (calcHasBottomClamp ? 1 : 0);
+  const estimatedFittingsWeightKg = Math.round((clampCount * clampUnitWeight + (calcHasMono ? 0.02 : 0)) * 100) / 100;
+  const totalEstimatedWeightKg = Math.round((estimatedPipeWeightKg + estimatedFittingsWeightKg) * 100) / 100;
+
+  const threadCost = calcThreadType === 'both_ends' ? 65 : calcThreadType !== 'without_thread' ? 35 : 0;
+  const clampBaseCost = clampCount * Math.round(18 + diaInchesVal * 16);
+  const estimatedWholesalePrice = Math.round(estimatedPipeWeightKg * 290 + clampBaseCost + threadCost + 25);
+
+  const currentBlueprintProduct: Product = {
+    id: typeof selectedCatalogProductId === 'number' ? selectedCatalogProductId : Date.now(),
+    name:
+      typeof selectedCatalogProductId === 'number'
+        ? products.find(p => p.id === selectedCatalogProductId)?.name || `Falcon ${calcDiameter}" Down Rod (${calcColor})`
+        : `Fan Rod ${calcDiameter}" × Ø${calcClampSize} [${calcGauge.replace(' Gauge', 'G')} · ${calcColor}]`,
+    price: estimatedWholesalePrice,
+    cat: calcRodType === 'pedestal' ? 'Rod (Pedestal)' : 'Rod (Ceiling)',
+    color: calcColor,
+    size: `${calcDiameter} inch`,
+    gauge: calcGauge,
+    weight: `${totalEstimatedWeightKg} kg`,
+    stock: 25,
+    reorderLevel: 5,
+    blueprintSpecs: currentBlueprintSpecs
   };
 
   const handleSaveBlueprintToCatalog = (asNew: boolean = false) => {
     if (!onSaveProduct) return;
-    
+
     if (asNew || selectedCatalogProductId === 'custom') {
       const newProd: Product = {
-        id: Date.now(),
-        name: `Fan Rod ${calcDiameter}" × Ø${calcClampSize} [${calcGauge.replace(' Gauge', 'G')} · ${calcColor}]`,
-        price: estimatedWholesalePrice,
-        cat: calcRodType === 'pedestal' ? 'Pedestal Extension Rod' : 'Ceiling Fan Down Rod',
-        color: calcColor,
-        size: `${calcDiameter}" × Ø${calcClampSize}`,
-        gauge: calcGauge,
-        weight: `${totalEstimatedWeightKg} kg`,
-        stock: 25,
-        reorderLevel: 5,
-        blueprintSpecs: currentBlueprintSpecs
+        ...currentBlueprintProduct,
+        id: Date.now()
       };
       onSaveProduct(newProd);
+      handleSaveBlueprint(newProd.id, currentBlueprintSpecs);
       setSelectedCatalogProductId(newProd.id);
     } else {
       const found = products.find(p => p.id === selectedCatalogProductId);
       if (found) {
         const updated: Product = {
           ...found,
-          size: `${calcDiameter}" × Ø${calcClampSize}`,
+          size: `${calcDiameter} inch`,
           gauge: calcGauge,
           color: calcColor,
           weight: `${totalEstimatedWeightKg} kg`,
@@ -860,6 +892,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           blueprintSpecs: currentBlueprintSpecs
         };
         onSaveProduct(updated);
+        handleSaveBlueprint(found.id, currentBlueprintSpecs);
       }
     }
     setDesignerSaveSuccess(true);
@@ -869,22 +902,8 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   const handleExportDesignerPDF = async () => {
     try {
       setIsExportingPdf(true);
-      const prodForPdf: Product = {
-        id: typeof selectedCatalogProductId === 'number' ? selectedCatalogProductId : Date.now(),
-        name: typeof selectedCatalogProductId === 'number'
-          ? (products.find(p => p.id === selectedCatalogProductId)?.name || `Falcon ${calcDiameter}" × Ø${calcClampSize} Down Rod (${calcColor})`)
-          : `Falcon Fan Rod ${calcDiameter}" × Ø${calcClampSize} [${calcGauge.replace(' Gauge', 'G')} · ${calcColor}]`,
-        price: estimatedWholesalePrice,
-        cat: calcRodType === 'pedestal' ? 'Pedestal Extension Rod' : 'Ceiling Fan Down Rod',
-        color: calcColor,
-        size: `${calcDiameter}" × Ø${calcClampSize}`,
-        gauge: calcGauge,
-        weight: `${totalEstimatedWeightKg} kg`,
-        blueprintSpecs: currentBlueprintSpecs
-      };
-
       await exportRodBlueprintPDF({
-        product: prodForPdf,
+        product: currentBlueprintProduct,
         specs: currentBlueprintSpecs,
         companyName,
         svgElement: designerSvgRef.current
@@ -900,26 +919,222 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
 
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
 
-  // Filtered exports list
-  const filteredExports = exportedItems.filter(item => {
-    const matchFormat = exportFilterFormat === 'all' || item.format.toLowerCase() === exportFilterFormat.toLowerCase();
-    const matchCategory = exportFilterCategory === 'all' || item.category.toLowerCase() === exportFilterCategory.toLowerCase();
+  // Filtered + Sorted Exports Archive
+  const filteredExports = useMemo(() => {
     const q = exportSearch.trim().toLowerCase();
-    const matchSearch =
-      !q ||
-      item.title.toLowerCase().includes(q) ||
-      item.fileName.toLowerCase().includes(q) ||
-      (item.customerName && item.customerName.toLowerCase().includes(q)) ||
-      (item.description && item.description.toLowerCase().includes(q));
-    return matchFormat && matchCategory && matchSearch;
-  });
+    const now = new Date();
+    const todayStr = now.toISOString().split('T')[0];
+
+    const list = exportedItems.filter(item => {
+      const matchFormat = exportFilterFormat === 'all' || item.format.toLowerCase() === exportFilterFormat.toLowerCase();
+      const matchCategory = exportFilterCategory === 'all' || item.category.toLowerCase() === exportFilterCategory.toLowerCase();
+
+      if (exportDateRange !== 'all') {
+        const itemTime = new Date(item.createdAt).getTime();
+        if (exportDateRange === 'today') {
+          if (!item.createdAt.startsWith(todayStr) && new Date(item.createdAt).toDateString() !== now.toDateString()) {
+            return false;
+          }
+        } else if (exportDateRange === '7d') {
+          if (now.getTime() - itemTime > 7 * 86400000) return false;
+        } else if (exportDateRange === '30d') {
+          if (now.getTime() - itemTime > 30 * 86400000) return false;
+        }
+      }
+
+      const matchSearch =
+        !q ||
+        item.title.toLowerCase().includes(q) ||
+        item.fileName.toLowerCase().includes(q) ||
+        (item.customerName && item.customerName.toLowerCase().includes(q)) ||
+        (item.description && item.description.toLowerCase().includes(q));
+      return matchFormat && matchCategory && matchSearch;
+    });
+
+    list.sort((a, b) => {
+      if (exportSort === 'oldest') return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      if (exportSort === 'amount_desc') return (b.totalAmount || 0) - (a.totalAmount || 0);
+      if (exportSort === 'title') return a.title.localeCompare(b.title);
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+    return list;
+  }, [exportedItems, exportFilterFormat, exportFilterCategory, exportDateRange, exportSearch, exportSort]);
+
+  const exportVaultMetrics = useMemo(() => {
+    const jpgCount = exportedItems.filter(i => i.format === 'jpg').length;
+    const pdfCount = exportedItems.filter(i => i.format === 'pdf').length;
+    const csvCount = exportedItems.filter(i => i.format === 'csv').length;
+    const jsonCount = exportedItems.filter(i => i.format === 'json').length;
+    const totalKb = exportedItems.reduce((sum, it) => sum + parseFileSizeKb(it), 0);
+    const totalValue = exportedItems.reduce((sum, it) => sum + (it.totalAmount || 0), 0);
+    return {
+      jpgCount,
+      pdfCount,
+      csvCount,
+      jsonCount,
+      storageLabel: formatVaultStorage(totalKb),
+      totalValue
+    };
+  }, [exportedItems]);
+
+  // Hydrate missing high-res / CSV / PDF / JSON dataUrl from IndexedDB on preview open
+  const handleOpenPreview = async (item: ExportedItem) => {
+    setPreviewCsvSearch('');
+    setPreviewCopied(false);
+    setPreviewItem(item);
+
+    if (!item.dataUrl) {
+      setIsHydratingPreview(true);
+      try {
+        const fullExports = await getAllExportsFromIndexedDb();
+        const found = fullExports.find(i => i.id === item.id);
+        if (found?.dataUrl) {
+          const hydrated = { ...item, dataUrl: found.dataUrl };
+          setPreviewItem(prev => (prev && prev.id === item.id ? hydrated : prev));
+          setExportedItems(prev => prev.map(x => (x.id === item.id ? hydrated : x)));
+          setImageErrors(prev => {
+            const copy = { ...prev };
+            delete copy[item.id];
+            return copy;
+          });
+        }
+      } catch (err) {
+        console.warn('IndexedDB hydration failed:', err);
+      } finally {
+        setIsHydratingPreview(false);
+      }
+    }
+  };
+
+  // Instant Studio Export Actions from Exports & Archive
+  const handleQuickCatalogPdf = () => {
+    const headers = ['Rod Model', 'Category', 'Size', 'Gauge', 'Weight', 'Finish', 'Rate (Rs)'];
+    const rows = products.map(p => [
+      p.name,
+      p.cat || 'Rod',
+      p.size || '18 inch',
+      p.gauge || '16 Gauge',
+      p.weight || '0.85 kg',
+      p.color || 'Raw',
+      fmt(p.price)
+    ]);
+    exportTablePDF(
+      'Fan Rod Master Catalog & Rate Sheet',
+      headers,
+      rows,
+      `Falcon_Catalog_Rates_${new Date().toISOString().split('T')[0]}`,
+      'landscape',
+      companyName,
+      'Fan Accessories · Gujrat',
+      `Total Models: ${products.length}`
+    );
+    setQuickExportFeedback('pdf');
+    setTimeout(() => setQuickExportFeedback(null), 2200);
+  };
+
+  const handleQuickCatalogCsv = () => {
+    const headers = ['ID', 'Rod Model', 'Category', 'Size', 'Gauge', 'Weight', 'Finish', 'Wholesale Rate (Rs)', 'BOM Materials'];
+    const rows = products.map(p => [
+      p.id,
+      p.name,
+      p.cat || 'Rod',
+      p.size || '18 inch',
+      p.gauge || '16 Gauge',
+      p.weight || '0.85 kg',
+      p.color || 'Raw',
+      p.price,
+      (p.recipe || []).map(r => `${r.material} (${r.weightPerUnit ? `${r.weightPerUnit}kg` : `${r.itemsPerUnit || 1}pcs`})`).join(' + ') || 'Standard M.S. Pipe'
+    ]);
+    downloadCSV(
+      `Falcon_Catalog_BOM_${new Date().toISOString().split('T')[0]}`,
+      headers,
+      rows,
+      `Total Showcase Models: ${products.length}`
+    );
+    setQuickExportFeedback('csv');
+    setTimeout(() => setQuickExportFeedback(null), 2200);
+  };
+
+  const handleQuickCatalogJson = () => {
+    downloadJSON(
+      {
+        exportedAt: new Date().toISOString(),
+        companyName,
+        productCount: products.length,
+        customBlueprints,
+        products
+      },
+      `Falcon_Catalog_Snapshot_${new Date().toISOString().split('T')[0]}.json`
+    );
+    setQuickExportFeedback('json');
+    setTimeout(() => setQuickExportFeedback(null), 2200);
+  };
+
+  const handleExportVaultManifestCsv = () => {
+    const headers = ['Title', 'Format', 'Category', 'File Name', 'Size', 'Rows', 'Total Amount (Rs)', 'Customer', 'Created At'];
+    const rows = filteredExports.map(item => [
+      item.title,
+      item.format.toUpperCase(),
+      item.category,
+      item.fileName,
+      item.fileSize || `${Math.round(parseFileSizeKb(item))} KB`,
+      item.recordCount ?? '',
+      item.totalAmount ?? '',
+      item.customerName || '',
+      new Date(item.createdAt).toLocaleString()
+    ]);
+    downloadCSV(
+      `Export_Archive_Manifest_${new Date().toISOString().split('T')[0]}`,
+      headers,
+      rows,
+      `Archived Documents Listed: ${filteredExports.length} | Storage Footprint: ${exportVaultMetrics.storageLabel}`
+    );
+    setQuickExportFeedback('manifest');
+    setTimeout(() => setQuickExportFeedback(null), 2200);
+  };
+
+  const toggleSelectExport = (id: string) => {
+    setSelectedExportIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAllFilteredExports = () => {
+    const visibleIds = filteredExports.map(i => i.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every(id => selectedExportIds.includes(id));
+    if (allSelected) {
+      setSelectedExportIds(prev => prev.filter(id => !visibleIds.includes(id)));
+    } else {
+      setSelectedExportIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
+  const handleBatchDownloadSelected = async () => {
+    if (selectedExportIds.length === 0) return;
+    setBulkActionBusy(true);
+    try {
+      const targets = exportedItems.filter(i => selectedExportIds.includes(i.id));
+      for (const item of targets) {
+        await handleDownloadItem(item);
+      }
+    } finally {
+      setBulkActionBusy(false);
+    }
+  };
+
+  const handleBatchDeleteConfirmed = () => {
+    selectedExportIds.forEach(id => {
+      deleteExportedItem(id);
+      if (previewItem?.id === id) setPreviewItem(null);
+    });
+    setSelectedExportIds([]);
+    setShowBulkDeleteConfirm(false);
+  };
 
   const handleExportCustomBlueprintJPG = async () => {
     try {
       setIsExportingBlueprint(true);
       await exportBlueprintJPG({
         diameter: calcDiameter,
-        spokes: calcSpokes,
+        spokes: calcDiameter >= 24 ? 16 : 12,
         gauge: calcGauge,
         color: calcColor,
         hasMono: calcHasMono,
@@ -939,14 +1154,15 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   const handleExportProductBlueprintJPG = async (prod: Product) => {
     try {
       setIsExportingBlueprint(true);
-      const sizeVal = parseInt(prod.size || '18', 10) || 18;
-      const weightVal = parseFloat(prod.weight || '1.2') || 1.2;
+      const spec = customBlueprints[prod.id] || prod.blueprintSpecs;
+      const sizeVal = spec?.lengthInches || extractLengthNumber(selectedSizes[prod.id] || prod.size);
+      const weightVal = parseFloat((prod.weight || '0.85').replace(/[^\d.]/g, '')) || 0.85;
       await exportBlueprintJPG({
         diameter: sizeVal,
         spokes: sizeVal >= 24 ? 16 : sizeVal >= 18 ? 12 : 8,
-        gauge: '12 Gauge',
-        color: prod.color || 'Black',
-        hasMono: true,
+        gauge: spec?.gauge || prod.gauge || '16 Gauge',
+        color: selectedColors[prod.id] || spec?.finishColor || prod.color || 'Matt Black',
+        hasMono: spec?.hasSafetySlit ?? true,
         weightKg: weightVal,
         price: prod.price,
         companyName
@@ -963,15 +1179,15 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   const handleDeleteConfirmed = () => {
     if (itemToDelete) {
       deleteExportedItem(itemToDelete.id);
-      if (previewItem?.id === itemToDelete.id) {
-        setPreviewItem(null);
-      }
+      setSelectedExportIds(prev => prev.filter(id => id !== itemToDelete.id));
+      if (previewItem?.id === itemToDelete.id) setPreviewItem(null);
       setItemToDelete(null);
     }
   };
 
   const handleClearAllConfirmed = () => {
     clearAllExportedItems();
+    setSelectedExportIds([]);
     setPreviewItem(null);
     setShowClearAllConfirm(false);
   };
@@ -984,14 +1200,14 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       if (!dataUrl) {
         const fullExports = await getAllExportsFromIndexedDb();
         const found = fullExports.find(i => i.id === item.id);
-        if (found?.dataUrl) {
-          dataUrl = found.dataUrl;
-        }
+        if (found?.dataUrl) dataUrl = found.dataUrl;
       }
 
       await triggerUniversalDownload({
         fileName: item.fileName,
-        content: dataUrl || `Falcon Rod Maker Export Archive\nDocument: ${item.title}\nFormat: ${item.format.toUpperCase()}\nCreated: ${item.createdAt}\n${item.description || ''}`,
+        content:
+          dataUrl ||
+          `${companyName} Export Archive\nDocument: ${item.title}\nFormat: ${item.format.toUpperCase()}\nCreated: ${item.createdAt}\n${item.description || ''}`,
         dataUrl,
         format: item.format,
         title: item.title
@@ -1011,17 +1227,24 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       if (!dataUrl) {
         const fullExports = await getAllExportsFromIndexedDb();
         const found = fullExports.find(i => i.id === item.id);
-        if (found?.dataUrl) {
-          dataUrl = found.dataUrl;
-        }
+        if (found?.dataUrl) dataUrl = found.dataUrl;
       }
+
+      const resolvedMime =
+        item.format === 'jpg'
+          ? 'image/jpeg'
+          : item.format === 'pdf'
+          ? 'application/pdf'
+          : item.format === 'json'
+          ? 'application/json'
+          : 'text/csv';
 
       await shareExportFile({
         fileName: item.fileName,
         dataUrl,
         format: item.format,
         title: item.title,
-        mimeType: item.format === 'jpg' ? 'image/jpeg' : item.format === 'pdf' ? 'application/pdf' : 'text/csv'
+        mimeType: resolvedMime
       });
       setTimeout(() => setSharingFeedbackId(null), 2500);
     } catch (err) {
@@ -1030,389 +1253,761 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     }
   };
 
-  // Categories extracted from products
-  const categories = ['All', ...Array.from(new Set(products.map(p => p.cat).filter(Boolean)))];
+  // Catalog Filters & Sorting
+  const categories = useMemo(
+    () => ['All', ...Array.from(new Set(products.map(p => p.cat).filter(Boolean)))],
+    [products]
+  );
 
-  const filteredProducts = products.filter(p => {
-    const matchCat = selectedCat === 'All' || p.cat === selectedCat;
-    const matchQuery =
-      searchQuery === '' ||
-      p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (p.cat && p.cat.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (p.color && p.color.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchCat && matchQuery;
-  });
+  const sizeOptionsForGallery = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of products) {
+      if (selectedCat !== 'All' && p.cat !== selectedCat) continue;
+      const dim = normalizeSizeDimension(p.size);
+      if (!dim) continue;
+      counts.set(dim, (counts.get(dim) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => extractLengthNumber(a) - extractLengthNumber(b))
+      .map(([label, count]) => ({ label, count }));
+  }, [products, selectedCat]);
+
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = products.filter(p => {
+      if (selectedCat !== 'All' && p.cat !== selectedCat) return false;
+
+      if (sizeFilter !== 'all') {
+        const pDim = normalizeSizeDimension(p.size);
+        if (pDim !== sizeFilter) return false;
+      }
+
+      const rawColor = isRawFinish(p.color);
+      if (finishFilter === 'raw' && !rawColor) return false;
+      if (finishFilter === 'painted' && rawColor) return false;
+
+      if (q) {
+        const bomText = (p.recipe || []).map(r => r.material).join(' ').toLowerCase();
+        const hay = `${p.name} ${p.cat || ''} ${p.size || ''} ${p.color || ''} ${p.gauge || ''} ${p.weight || ''} ${bomText}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+
+      return true;
+    });
+
+    list.sort((a, b) => {
+      switch (sortBy) {
+        case 'price_asc':
+          return (a.price || 0) - (b.price || 0);
+        case 'price_desc':
+          return (b.price || 0) - (a.price || 0);
+        case 'length_asc':
+          return extractLengthNumber(a.size) - extractLengthNumber(b.size);
+        case 'length_desc':
+          return extractLengthNumber(b.size) - extractLengthNumber(a.size);
+        case 'name':
+        default:
+          return a.name.localeCompare(b.name);
+      }
+    });
+    return list;
+  }, [products, selectedCat, sizeFilter, finishFilter, searchQuery, sortBy]);
 
   const handleAddWithFeedback = (product: Product) => {
     const chosenColor = selectedColors[product.id] || product.color;
     const chosenSize = selectedSizes[product.id] || product.size;
-    onAddToCart(product, chosenColor, chosenSize);
+    const chosenQty = selectedQtys[product.id] || 1;
+    onAddToCart(product, chosenColor, chosenSize, chosenQty);
     setCartFeedback(product.id);
-    setTimeout(() => setCartFeedback(null), 1500);
+    setTimeout(() => setCartFeedback(null), 1600);
   };
 
-  // Physical engineering calculations for custom fan rod designer
-  const diaInchesVal = parseDiameterToInches(calcClampSize);
-  const diaMmVal = diaInchesVal * 25.4;
-  const wallMmVal = calcGauge === '14 Gauge' ? 2.0 : calcGauge === '16 Gauge' ? 1.6 : calcGauge === '18 Gauge' ? 1.2 : 0.9;
-  // Steel pipe weight: pi * (OD - t) * t * length * steel density (0.00000785 kg/mm3)
-  const pipeWeightPerInchKg = Math.PI * Math.max(1, diaMmVal - wallMmVal) * wallMmVal * 25.4 * 0.00000785;
-  const estimatedPipeWeightKg = Math.round((calcDiameter * pipeWeightPerInchKg) * 100) / 100;
-
-  // Clamp weight scaled by clamp gauge and diameter size
-  const clampUnitWeight =
-    (calcClampGauge === '14 Gauge' ? 0.045 : calcClampGauge === '16 Gauge' ? 0.035 : 0.025) *
-    Math.max(0.65, diaInchesVal / 0.75);
-  const clampCount = (calcHasTopClamp ? 1 : 0) + (calcHasBottomClamp ? 1 : 0);
-  const estimatedFittingsWeightKg = Math.round((clampCount * clampUnitWeight + (calcHasMono ? 0.02 : 0)) * 100) / 100;
-
-  const totalEstimatedWeightKg = Math.round((estimatedPipeWeightKg + estimatedFittingsWeightKg) * 100) / 100;
-
-  // Wholesale price taking into account pipe weight, clamp size, threading, and powder coating
-  const threadCost = calcThreadType === 'both_ends' ? 65 : calcThreadType !== 'without_thread' ? 35 : 0;
-  const clampBaseCost = clampCount * Math.round(18 + diaInchesVal * 16);
-  const estimatedWholesalePrice = Math.round(estimatedPipeWeightKg * 290 + clampBaseCost + threadCost + 25);
-
-  const currentBlueprintProduct: Product = {
-    id: typeof selectedCatalogProductId === 'number' ? selectedCatalogProductId : Date.now(),
-    name: typeof selectedCatalogProductId === 'number'
-      ? (products.find(p => p.id === selectedCatalogProductId)?.name || `Falcon ${calcDiameter}" Down Rod (${calcColor})`)
-      : `Falcon Fan Rod ${calcDiameter}" × Ø${calcClampSize} [${calcGauge.replace(' Gauge', 'G')} · ${calcColor}]`,
-    price: estimatedWholesalePrice,
-    cat: calcRodType === 'pedestal' ? 'Pedestal Extension Rod' : 'Ceiling Fan Down Rod',
-    color: calcColor,
-    size: `${calcDiameter}" × Ø${calcClampSize}`,
-    gauge: calcGauge,
-    weight: `${totalEstimatedWeightKg} kg`,
-    stock: 25,
-    reorderLevel: 5,
-    blueprintSpecs: currentBlueprintSpecs
+  const toggleCompareProduct = (id: number) => {
+    setCompareIds(prev => {
+      if (prev.includes(id)) return prev.filter(x => x !== id);
+      if (prev.length >= 3) return [...prev.slice(1), id];
+      return [...prev, id];
+    });
   };
 
-  const handlePrintSpecSheet = () => {
+  const comparedProducts = useMemo(
+    () => products.filter(p => compareIds.includes(p.id)),
+    [products, compareIds]
+  );
+
+  // Print spec sheet for EITHER the inspected catalog product OR the active CAD Designer model
+  const handlePrintSpecSheet = (targetProduct?: Product) => {
+    const p = targetProduct || currentBlueprintProduct;
+    const spec = (targetProduct ? customBlueprints[targetProduct.id] || targetProduct.blueprintSpecs : currentBlueprintSpecs) || undefined;
+    const clampDesc = !spec
+      ? 'Dual Clamps (Top + Bottom)'
+      : spec.hasTopClamp && spec.hasBottomClamp
+      ? `Dual Clamps (${spec.clampSize || '3/4"'} · ${spec.clampGauge || '16G'})`
+      : !spec.hasTopClamp && !spec.hasBottomClamp
+      ? 'Bare Pipe (Without Clamps)'
+      : spec.hasTopClamp
+      ? 'Top Ceiling Shackle Clamp Only'
+      : 'Bottom Motor Coupler Only';
+    const bomRowsHtml =
+      p.recipe && p.recipe.length > 0
+        ? p.recipe
+            .map(
+              r =>
+                `<tr><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${r.material}</td><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:bold;">${
+                  r.weightPerUnit ? `${r.weightPerUnit} kg` : `${r.itemsPerUnit || 1} pcs`
+                }</td></tr>`
+            )
+            .join('')
+        : `<tr><td style="padding:6px 8px;">M.S. Steel Pipe (${spec?.gauge || p.gauge || '16 Gauge'})</td><td style="padding:6px 8px;text-align:right;font-weight:bold;">${p.weight || '0.85 kg'}</td></tr>`;
+
     const html = `
       <div style="font-family: Arial, sans-serif; padding: 24px; color: #0f172a; max-width: 800px; margin: 0 auto;">
         <div style="border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px;">
-          <h1 style="margin: 0; font-size: 22px; font-weight: bold;">Falcon Rod Maker</h1>
-          <p style="margin: 4px 0 0 0; color: #64748b; font-size: 13px;">Fan Rod Technical Specification & Catalog Engineering Spec Sheet</p>
-          <h2 style="margin: 12px 0 0 0; font-size: 17px; color: #b45309;">${currentBlueprintProduct.name}</h2>
+          <h1 style="margin: 0; font-size: 22px; font-weight: bold;">${companyName}</h1>
+          <p style="margin: 4px 0 0 0; color: #64748b; font-size: 13px;">Fan Rod Technical Specification & Engineering Spec Sheet</p>
+          <h2 style="margin: 12px 0 0 0; font-size: 17px; color: #b45309;">${p.name}</h2>
         </div>
 
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; font-size: 13px;">
-          <div style="background: #f8fafc; padding: 10px 14px; border-radius: 8px; border: 1px solid #e2e8f0;">
-            <p style="margin: 0 0 6px 0;"><strong>Category:</strong> ${currentBlueprintProduct.cat}</p>
-            <p style="margin: 0 0 6px 0;"><strong>Dimensions:</strong> ${currentBlueprintProduct.size}</p>
-            <p style="margin: 0 0 6px 0;"><strong>Gauge:</strong> ${currentBlueprintProduct.gauge}</p>
-            <p style="margin: 0;"><strong>Finish:</strong> ${currentBlueprintProduct.color}</p>
+          <div style="background: #f8fafc; padding: 12px 14px; border-radius: 8px; border: 1px solid #e2e8f0;">
+            <p style="margin: 0 0 6px 0;"><strong>Category:</strong> ${p.cat}</p>
+            <p style="margin: 0 0 6px 0;"><strong>Dimensions:</strong> ${spec ? `${spec.lengthInches}" × Ø${spec.diameterInches || '3/4"'}` : p.size || '18 inch'}</p>
+            <p style="margin: 0 0 6px 0;"><strong>Pipe Gauge:</strong> ${spec?.gauge || p.gauge || '16 Gauge'}</p>
+            <p style="margin: 0;"><strong>Surface Finish:</strong> ${spec?.finishColor || p.color || 'Raw'}</p>
           </div>
-          <div style="background: #f8fafc; padding: 10px 14px; border-radius: 8px; border: 1px solid #e2e8f0;">
-            <p style="margin: 0 0 6px 0;"><strong>Calculated Weight:</strong> ${currentBlueprintProduct.weight}</p>
-            <p style="margin: 0 0 6px 0;"><strong>Wholesale Price:</strong> Rs ${fmt(currentBlueprintProduct.price)}</p>
-            <p style="margin: 0 0 6px 0;"><strong>Stock Status:</strong> In Stock (${currentBlueprintProduct.stock} pcs)</p>
-            <p style="margin: 0;"><strong>Date:</strong> ${new Date().toLocaleDateString()}</p>
+          <div style="background: #f8fafc; padding: 12px 14px; border-radius: 8px; border: 1px solid #e2e8f0;">
+            <p style="margin: 0 0 6px 0;"><strong>Clamps:</strong> ${clampDesc}</p>
+            <p style="margin: 0 0 6px 0;"><strong>Bore Hole:</strong> Ø ${spec?.holeSizeMm || 8} mm</p>
+            <p style="margin: 0 0 6px 0;"><strong>Unit Weight:</strong> ${p.weight || '0.85 kg'}</p>
+            <p style="margin: 0;"><strong>Wholesale Rate:</strong> Rs ${fmt(p.price)}</p>
           </div>
         </div>
 
-        <div style="border: 1px dashed #cbd5e1; padding: 12px; text-align: center; border-radius: 8px; margin-top: 16px;">
+        <h3 style="margin: 16px 0 8px 0; font-size: 14px; text-transform: uppercase; color: #334155;">Bill of Materials (Per Unit)</h3>
+        <table style="width: 100%; border-collapse: collapse; font-size: 12px; border: 1px solid #e2e8f0;">
+          <thead>
+            <tr style="background: #f1f5f9;">
+              <th style="padding: 8px; text-align: left; border-bottom: 1px solid #cbd5e1;">Material / Component</th>
+              <th style="padding: 8px; text-align: right; border-bottom: 1px solid #cbd5e1;">Consumption</th>
+            </tr>
+          </thead>
+          <tbody>${bomRowsHtml}</tbody>
+        </table>
+
+        <div style="border: 1px dashed #cbd5e1; padding: 12px; text-align: center; border-radius: 8px; margin-top: 18px;">
           <p style="margin: 0; font-size: 11px; color: #64748b;">
-            Falcon Rod Maker · Precision Fan Down Rod Manufacturer · Gujrat Industrial Estate
+            ${companyName} · Printed ${new Date().toLocaleDateString()} · Gujrat Industrial Estate
           </p>
         </div>
       </div>
     `;
     triggerDirectPrint({
       html,
-      title: `${currentBlueprintProduct.name} Spec Sheet`
+      title: `${p.name} Spec Sheet`
     });
   };
 
+  const handlePrintCatalogLookbook = () => {
+    const rows = filteredProducts
+      .map((p, idx) => {
+        const spec = customBlueprints[p.id] || p.blueprintSpecs;
+        return `
+          <tr>
+            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${idx + 1}</td>
+            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;font-weight:bold;">${p.name}</td>
+            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${p.cat || '—'}</td>
+            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${spec ? `${spec.lengthInches}"` : p.size || '—'}</td>
+            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${spec?.gauge || p.gauge || '16G'}</td>
+            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${p.weight || '—'}</td>
+            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${isRawFinish(p.color) ? 'Raw / Unpainted' : p.color}</td>
+            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:bold;">Rs ${fmt(p.price)}</td>
+          </tr>`;
+      })
+      .join('');
+
+    const html = `
+      <div style="font-family: Arial, sans-serif; padding: 24px; color: #0f172a;">
+        <div style="border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; display:flex; justify-content:space-between; align-items:flex-end;">
+          <div>
+            <h1 style="margin:0;font-size:20px;">${companyName} — Product Catalog & Wholesale Rate Sheet</h1>
+            <p style="margin:4px 0 0 0;font-size:12px;color:#64748b;">Category: ${selectedCat} · Models: ${filteredProducts.length}</p>
+          </div>
+          <span style="font-size:11px;color:#64748b;">Generated ${new Date().toLocaleDateString()}</span>
+        </div>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;">
+          <thead>
+            <tr style="background:#f1f5f9;">
+              <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">#</th>
+              <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Rod Model</th>
+              <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Category</th>
+              <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Length</th>
+              <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Gauge</th>
+              <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Weight</th>
+              <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Finish</th>
+              <th style="padding:8px;text-align:right;border-bottom:1px solid #cbd5e1;">Rate</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    `;
+    triggerDirectPrint({ html, title: `${companyName} Wholesale Catalog` });
+  };
+
+  // KPI metrics
+  const galleryMetrics = useMemo(() => {
+    const customSpecCount = products.filter(p => Boolean(customBlueprints[p.id] || p.blueprintSpecs)).length;
+    const avgRate =
+      products.length > 0 ? Math.round(products.reduce((s, p) => s + (p.price || 0), 0) / products.length) : 0;
+    const minRate = products.length > 0 ? Math.min(...products.map(p => p.price || 0)) : 0;
+    const maxRate = products.length > 0 ? Math.max(...products.map(p => p.price || 0)) : 0;
+    return { customSpecCount, avgRate, minRate, maxRate };
+  }, [products, customBlueprints]);
+
   return (
-    <div className="space-y-6 max-w-7xl max-w-full overflow-x-hidden break-words mx-auto font-mono text-[var(--text)]">
-      {/* Top Banner Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--steel-line)] pb-4 font-sans">
+    <div className="space-y-5 max-w-7xl max-w-full overflow-x-hidden break-words mx-auto font-mono text-[var(--text)]">
+      {/* Executive Header & View Switcher */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[var(--steel-line)] pb-4 font-sans">
         <div className="flex items-start sm:items-center gap-3.5">
-          <div className="bg-white rounded-xl p-1.5 px-2.5 shadow-xs border border-slate-200/80 shrink-0 hidden sm:flex items-center justify-center">
+          <div className="bg-[var(--panel-raised)] rounded-xl p-1.5 px-2.5 border border-[var(--steel-line)] shrink-0 hidden sm:flex items-center justify-center">
             <img
               src="/falcon-theme-rod-logo.svg"
-              alt="Falcon Rod Maker"
-              className="h-10 w-auto object-contain select-none animate-logo-glow"
+              alt={companyName}
+              className="h-10 w-auto object-contain select-none"
             />
           </div>
           <div>
-            <div className="flex items-center gap-2 text-[var(--yellow)] font-mono text-xs font-semibold uppercase tracking-wider mb-1">
-              <Images size={16} />
-              <span>Industrial Technical Showcase</span>
+            <div className="flex items-center gap-2 text-[var(--yellow)] font-mono text-xs font-semibold uppercase tracking-wider mb-0.5">
+              <Images size={15} />
+              <span>Technical Product Gallery & Blueprint Showcase</span>
             </div>
             <h2 className="text-xl sm:text-2xl font-serif font-black tracking-tight text-[var(--text)]">
-              Fan Rod Blueprint Gallery & Visual Catalog
+              {t('gallery_title') === 'gallery_title' ? 'Fan Rod Blueprint Gallery & Visual Catalog' : t('gallery_title')}
             </h2>
             <p className="text-xs text-[var(--text-dim)] font-mono mt-0.5">
-              Precision engineering specifications, tubular CAD wireframes, bills of materials, and manufacturing blueprints.
+              Interactive CAD engineering drawings, variant ordering, side-by-side comparison & export vault.
             </p>
           </div>
         </div>
 
-        {/* View Toggle (Catalog vs Custom Rod Designer) */}
-        <div className="flex flex-wrap items-center bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-1 gap-1 self-start sm:self-auto max-w-full">
-          <button
-            type="button"
-            onClick={() => setActiveTab('catalog')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition whitespace-nowrap ${
-              activeTab === 'catalog'
-                ? 'bg-[var(--yellow)] text-black shadow-sm'
-                : 'text-[var(--text-dim)] hover:text-[var(--text)]'
-            }`}
-          >
-            <Package size={14} />
-            <span>Finished Catalog</span>
-          </button>
-          {/* Button 2: Blueprint Designer (Selector 1) */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('custom_designer')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition cursor-pointer whitespace-nowrap ${
-              activeTab === 'custom_designer'
-                ? 'bg-[var(--yellow)] text-black shadow-sm'
-                : 'text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel)]'
-            }`}
-            title="In-Page Interactive CAD Blueprint Workshop: Edit rod dimensions, clamps, hole offsets, threading, cotter pins & materials with full technical details"
-          >
-            <Compass size={14} className={activeTab === 'custom_designer' ? 'text-black' : 'text-amber-400'} />
-            <span>Blueprint Designer</span>
-            <span className={`hidden md:inline-flex text-[9px] px-1.5 py-0.2 rounded font-sans font-semibold ${
-              activeTab === 'custom_designer' ? 'bg-black/20 text-black' : 'bg-amber-400/10 text-amber-300 border border-amber-400/20'
-            }`}>
-              Live CAD
-            </span>
-          </button>
+        {/* Navigation Tabs + POS Shortcut */}
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+          <div className="flex flex-wrap items-center bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-1 gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('catalog')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'catalog'
+                  ? 'bg-[var(--yellow)] text-black shadow-sm'
+                  : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+              }`}
+            >
+              <Package size={14} />
+              <span>Visual Catalog</span>
+            </button>
 
-          {/* Button 3: Blueprint Studio (Selector 2) */}
-          <button
-            type="button"
-            onClick={() => {
-              const currentProd: Product = typeof selectedCatalogProductId === 'number'
-                ? products.find(p => p.id === selectedCatalogProductId) || filteredProducts[0] || products[0]
-                : {
-                    id: Date.now(),
-                    name: `Falcon Fan Rod ${calcDiameter}" × Ø${calcClampSize} [${calcGauge.replace(' Gauge', 'G')} · ${calcColor}]`,
-                    price: estimatedWholesalePrice,
-                    cat: calcRodType === 'pedestal' ? 'Pedestal Extension Rod' : 'Ceiling Fan Down Rod',
-                    color: calcColor,
-                    size: `${calcDiameter}" × Ø${calcClampSize}`,
-                    gauge: calcGauge,
-                    weight: `${totalEstimatedWeightKg} kg`,
-                    stock: 1,
-                    reorderLevel: 5,
-                    blueprintSpecs: currentBlueprintSpecs
-                  };
-              setBlueprintStudioProduct(currentProd);
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition border border-amber-500/35 bg-amber-500/15 text-amber-300 hover:bg-amber-500 hover:text-black shadow-xs cursor-pointer active:scale-95"
-            title="Open Fullscreen Interactive CAD Blueprint Studio Modal with orthographic engineering drawings, 3D exploded view, and PDF export"
-          >
-            <Wrench size={13} className="text-amber-400 group-hover:text-black" />
-            <span>Blueprint Studio</span>
-            <span className="hidden md:inline-flex text-[9px] px-1.5 py-0.2 rounded bg-amber-500/25 text-amber-200 font-sans font-semibold border border-amber-500/30">
-              Modal
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('exports')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition relative ${
-              activeTab === 'exports'
-                ? 'bg-[var(--yellow)] text-black shadow-sm'
-                : 'text-[var(--text-dim)] hover:text-[var(--text)]'
-            }`}
-          >
-            <ImageIcon size={14} />
-            <span>Export Gallery</span>
-            {exportedItems.length > 0 && (
-              <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                  activeTab === 'exports'
-                    ? 'bg-black text-[var(--yellow)]'
-                    : 'bg-[var(--yellow)]/20 text-[var(--yellow)] border border-[var(--yellow)]/30'
-                }`}
-              >
-                {exportedItems.length}
-              </span>
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('custom_designer')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'custom_designer'
+                  ? 'bg-[var(--yellow)] text-black shadow-sm'
+                  : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+              }`}
+            >
+              <Compass size={14} />
+              <span>CAD Designer</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const currentProd: Product =
+                  typeof selectedCatalogProductId === 'number'
+                    ? products.find(p => p.id === selectedCatalogProductId) || filteredProducts[0] || products[0]
+                    : currentBlueprintProduct;
+                setBlueprintStudioProduct(currentProd);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition border border-[var(--steel-line)] bg-[var(--panel)] text-[var(--text)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] whitespace-nowrap shrink-0 cursor-pointer"
+              title="Open fullscreen CAD Studio modal"
+            >
+              <Wrench size={13} />
+              <span>Blueprint Studio</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('exports')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'exports'
+                  ? 'bg-[var(--yellow)] text-black shadow-sm'
+                  : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+              }`}
+            >
+              <ImageIcon size={14} />
+              <span>Export Archive ({exportedItems.length})</span>
+            </button>
+          </div>
+
+          {onNavigateToPos && (
+            <button
+              type="button"
+              onClick={onNavigateToPos}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-mono font-bold text-[var(--text)] transition whitespace-nowrap shrink-0 cursor-pointer"
+              title="Switch to POS Catalog & Cart Billing"
+            >
+              <ShoppingCart size={14} className="text-[var(--yellow)]" />
+              <span>POS Cart</span>
+              <ArrowRight size={12} />
+            </button>
+          )}
         </div>
       </div>
 
+      {/* 4-Column Gallery Overview Metrics */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3">
+          <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">Showcase Models</div>
+          <div className="mt-1 flex items-baseline justify-between gap-2 tabular-nums">
+            <span className="text-lg font-bold text-[var(--text)]">{products.length} Rods</span>
+            <span className="text-[11px] text-[var(--text-dim)]">{Math.max(1, categories.length - 1)} Categories</span>
+          </div>
+        </div>
+
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3">
+          <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">Engineered CAD Specs</div>
+          <div className="mt-1 flex items-baseline justify-between gap-2 tabular-nums">
+            <span className="text-lg font-bold text-[var(--yellow)]">{galleryMetrics.customSpecCount} Linked</span>
+            <span className="text-[11px] text-[var(--text-dim)]">Custom tolerances</span>
+          </div>
+        </div>
+
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3">
+          <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">Wholesale Rate Band</div>
+          <div className="mt-1 flex items-baseline justify-between gap-2 tabular-nums">
+            <span className="text-lg font-bold text-[var(--green)]">Rs {fmt(galleryMetrics.avgRate)}</span>
+            <span className="text-[11px] text-[var(--text-dim)]">
+              {fmt(galleryMetrics.minRate)} – {fmt(galleryMetrics.maxRate)}
+            </span>
+          </div>
+        </div>
+
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3">
+          <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">Saved Export Vault</div>
+          <div className="mt-1 flex items-baseline justify-between gap-2 tabular-nums">
+            <span className="text-lg font-bold text-[var(--text)]">{exportedItems.length} Files</span>
+            <span className="text-[11px] text-[var(--text-dim)]">
+              {exportedItems.filter(i => i.format === 'jpg').length} JPG · {exportedItems.filter(i => i.format === 'pdf').length} PDF
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* TAB 1: VISUAL FINISHED CATALOG */}
       {activeTab === 'catalog' && (
-        <>
-          {/* Controls bar: Search and Filter Pills */}
-          <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3">
-            {/* Search Input */}
-            <div className="relative flex-1 min-w-[200px]">
-              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Search fan rods by name, size, or style..."
-                className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-9 pr-3 py-1.5 text-xs text-[var(--text)] placeholder-[var(--text-dim)] focus:outline-none focus:border-[var(--yellow)]"
-              />
+        <div className="space-y-4">
+          {/* Search, Category, Size Chips, Finish & Sort Controls */}
+          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {categories.map(cat => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCat(cat)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                      selectedCat === cat
+                        ? 'bg-[var(--yellow)] text-black font-bold'
+                        : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={handlePrintCatalogLookbook}
+                disabled={filteredProducts.length === 0}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-mono font-semibold text-[var(--text)] transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
+                title="Print filtered visual rate catalog"
+              >
+                <Printer size={13} />
+                <span>Print Catalog ({filteredProducts.length})</span>
+              </button>
             </div>
 
-            {/* Category Filter Chips */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 scrollbar-none">
-              {categories.map(cat => (
+            {/* Dimension / Size Quick Filter Chips */}
+            {sizeOptionsForGallery.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                <span className="text-[11px] text-[var(--text-dim)] flex items-center gap-1 mr-1 whitespace-nowrap shrink-0">
+                  <Ruler size={12} />
+                  <span>Size:</span>
+                </span>
                 <button
-                  key={cat}
                   type="button"
-                  onClick={() => setSelectedCat(cat)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-mono whitespace-nowrap transition ${
-                    selectedCat === cat
-                      ? 'bg-[var(--yellow)] text-black font-bold shadow'
+                  onClick={() => setSizeFilter('all')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    sizeFilter === 'all'
+                      ? 'bg-[var(--yellow)] text-black font-bold'
                       : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
                   }`}
                 >
-                  {cat}
+                  All Sizes
                 </button>
-              ))}
+                {sizeOptionsForGallery.map(opt => {
+                  const isActive = sizeFilter === opt.label;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => setSizeFilter(prev => (prev === opt.label ? 'all' : opt.label))}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? 'bg-[var(--yellow)] text-black font-bold'
+                          : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      <span className="tabular-nums text-[10px] opacity-75">({opt.count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Search + Finish + Sort Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+              <div className="relative sm:col-span-6">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  placeholder="Search fan rods by name, size (18 inch), finish, gauge, material..."
+                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-9 pr-8 py-1.5 text-xs text-[var(--text)] placeholder:text-[var(--text-dim)] focus:outline-none focus:border-[var(--yellow)]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+
+              <div className="sm:col-span-3">
+                <select
+                  value={finishFilter}
+                  onChange={e => setFinishFilter(e.target.value as GalleryFinishFilter)}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+                >
+                  <option value="all">All Finishes</option>
+                  <option value="painted">Painted / Coated</option>
+                  <option value="raw">Raw / Unpainted</option>
+                </select>
+              </div>
+
+              <div className="sm:col-span-3">
+                <select
+                  value={sortBy}
+                  onChange={e => setSortBy(e.target.value as GallerySortKey)}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+                >
+                  <option value="name">Sort: Name (A–Z)</option>
+                  <option value="price_asc">Sort: Price (Low → High)</option>
+                  <option value="price_desc">Sort: Price (High → Low)</option>
+                  <option value="length_asc">Sort: Length (Short → Long)</option>
+                  <option value="length_desc">Sort: Length (Long → Short)</option>
+                </select>
+              </div>
             </div>
           </div>
 
+          {/* Side-by-Side Comparison Matrix when >= 1 selected (expandable matrix when >= 2) */}
+          {comparedProducts.length > 0 && (
+            <div className="bg-[var(--panel)] border border-[var(--yellow)]/50 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <GitCompare size={16} className="text-[var(--yellow)]" />
+                  <span className="font-serif font-bold text-sm text-[var(--text)]">
+                    Side-by-Side Rod Comparison ({comparedProducts.length}/3 selected)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCompareIds([])}
+                  className="text-xs text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  Clear Comparison
+                </button>
+              </div>
+
+              {comparedProducts.length < 2 ? (
+                <p className="text-xs text-[var(--text-dim)]">
+                  Select at least 1 more rod card using the Compare toggle to inspect engineering specifications side-by-side.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--steel-line)] text-[var(--text-dim)]">
+                        <th className="py-2 pr-3">Specification</th>
+                        {comparedProducts.map(cp => (
+                          <th key={cp.id} className="py-2 px-3 text-[var(--text)] font-serif font-bold">
+                            {cp.name}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--steel-line)]/50 tabular-nums">
+                      <tr>
+                        <td className="py-2 pr-3 text-[var(--text-dim)]">Category</td>
+                        {comparedProducts.map(cp => (
+                          <td key={cp.id} className="py-2 px-3">{cp.cat}</td>
+                        ))}
+                      </tr>
+                      <tr>
+                        <td className="py-2 pr-3 text-[var(--text-dim)]">Length / Dimension</td>
+                        {comparedProducts.map(cp => {
+                          const spec = customBlueprints[cp.id] || cp.blueprintSpecs;
+                          return (
+                            <td key={cp.id} className="py-2 px-3 font-semibold">
+                              {spec ? `${spec.lengthInches}" × Ø${spec.diameterInches || '3/4"'}` : cp.size || '18 inch'}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                      <tr>
+                        <td className="py-2 pr-3 text-[var(--text-dim)]">Pipe Gauge & Weight</td>
+                        {comparedProducts.map(cp => {
+                          const spec = customBlueprints[cp.id] || cp.blueprintSpecs;
+                          return (
+                            <td key={cp.id} className="py-2 px-3">
+                              {spec?.gauge || cp.gauge || '16 Gauge'} · {cp.weight || '0.85 kg'}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                      <tr>
+                        <td className="py-2 pr-3 text-[var(--text-dim)]">Finish & Clamps</td>
+                        {comparedProducts.map(cp => {
+                          const spec = customBlueprints[cp.id] || cp.blueprintSpecs;
+                          const clampTxt = !spec || (spec.hasTopClamp && spec.hasBottomClamp) ? 'Dual Clamps' : 'Custom / Bare';
+                          return (
+                            <td key={cp.id} className="py-2 px-3">
+                              {cp.color || 'Raw'} · {clampTxt}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                      <tr>
+                        <td className="py-2 pr-3 text-[var(--text-dim)]">Wholesale Rate</td>
+                        {comparedProducts.map(cp => (
+                          <td key={cp.id} className="py-2 px-3 font-bold text-[var(--green)]">
+                            Rs {fmt(cp.price)} / pc
+                          </td>
+                        ))}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Product Cards Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredProducts.map(product => {
               const customSpec = customBlueprints[product.id] || product.blueprintSpecs;
-              const sizeVal = customSpec ? customSpec.lengthInches : (parseInt(product.size || '18', 10) || 18);
-              const activeColor = customSpec?.finishColor || selectedColors[product.id] || product.color || 'Black';
+              const chosenSize = selectedSizes[product.id] || product.size || '18 inch';
+              const sizeVal = customSpec?.lengthInches || extractLengthNumber(chosenSize);
+              const activeColor = selectedColors[product.id] || customSpec?.finishColor || product.color || 'Matt Black';
+              const activeQty = selectedQtys[product.id] || 1;
               const isAdded = cartFeedback === product.id;
+              const isCompared = compareIds.includes(product.id);
 
               return (
                 <div
                   key={product.id}
-                  className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 flex flex-col justify-between group hover:border-[var(--yellow)]/60 transition-all duration-200 shadow-sm"
+                  className={`bg-[var(--panel)] border rounded-2xl p-4 flex flex-col justify-between group transition-all duration-150 ${
+                    isCompared ? 'border-[var(--yellow)]' : 'border-[var(--steel-line)] hover:border-[var(--yellow)]/60'
+                  }`}
                 >
                   <div>
-                    {/* Visual Wireframe Preview */}
                     <FanRodWireframe
                       sizeInches={sizeVal}
                       colorName={activeColor}
                       wireGauge={customSpec?.gauge || product.gauge || '16 Gauge'}
-                      specs={customSpec}
+                      specs={customSpec ? { ...customSpec, lengthInches: sizeVal, finishColor: activeColor } : undefined}
                     />
 
-                    {/* Metadata details */}
-                    <div className="mt-3.5 space-y-2">
+                    {/* Metadata */}
+                    <div className="mt-3.5 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[10px] font-mono font-semibold uppercase text-[var(--yellow)]">
-                              {product.cat}
-                            </span>
-                            {customSpec && (
-                              <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold uppercase">
-                                Custom Spec
-                              </span>
-                            )}
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--yellow)] truncate">
+                            {product.cat}
+                            {customSpec ? ' · Custom CAD' : ''}
+                            {product.gauge ? ` · ${product.gauge}` : ''}
                           </div>
                           <h3 className="font-serif font-bold text-sm sm:text-base text-[var(--text)] group-hover:text-[var(--yellow)] transition-colors line-clamp-1">
                             {product.name}
                           </h3>
                         </div>
-                        <div className="text-right shrink-0">
-                          <span className="font-mono font-bold text-sm sm:text-base text-emerald-400">
+                        <div className="text-right shrink-0 tabular-nums">
+                          <span className="font-bold text-sm sm:text-base text-[var(--green)]">
                             Rs {fmt(product.price)}
                           </span>
-                          <span className="block text-[9px] text-[var(--text-dim)]">per piece</span>
+                          <span className="block text-[10px] text-[var(--text-dim)]">per piece</span>
                         </div>
                       </div>
 
-                      {/* Specs Row */}
-                      <div className="grid grid-cols-3 gap-2 py-2 border-y border-[var(--steel-line)] text-center text-[10px] font-mono">
+                      {/* Engineering Specs Grid */}
+                      <div className="grid grid-cols-3 gap-2 py-2 border-y border-[var(--steel-line)] text-center text-[11px] tabular-nums">
                         <div>
-                          <span className="text-[var(--text-dim)] block">Length</span>
-                          <span className="font-bold text-[var(--text)]">{customSpec ? `${customSpec.lengthInches}"` : product.size || '18"'}</span>
+                          <span className="text-[10px] text-[var(--text-dim)] block">Length</span>
+                          <span className="font-bold text-[var(--text)]">{sizeVal}&quot;</span>
                         </div>
                         <div>
-                          <span className="text-[var(--text-dim)] block">Clamps</span>
-                          <span className={`font-bold ${
-                            !customSpec || (customSpec.hasTopClamp && customSpec.hasBottomClamp)
-                              ? 'text-emerald-400'
-                              : !customSpec.hasTopClamp && !customSpec.hasBottomClamp
-                              ? 'text-amber-400'
-                              : 'text-sky-300'
-                          }`}>
+                          <span className="text-[10px] text-[var(--text-dim)] block">Clamps</span>
+                          <span className="font-bold text-[var(--text)]">
                             {!customSpec || (customSpec.hasTopClamp && customSpec.hasBottomClamp)
-                              ? 'Dual Clamps'
+                              ? 'Dual'
                               : !customSpec.hasTopClamp && !customSpec.hasBottomClamp
-                              ? 'Without Clamps'
+                              ? 'Bare Pipe'
                               : customSpec.hasTopClamp
                               ? 'Top Only'
                               : 'Bottom Only'}
                           </span>
                         </div>
                         <div>
-                          <span className="text-[var(--text-dim)] block">Hole Size</span>
-                          <span className="font-bold text-sky-400">
-                            Ø {customSpec?.holeSizeMm || 8}mm
-                          </span>
+                          <span className="text-[10px] text-[var(--text-dim)] block">Weight</span>
+                          <span className="font-bold text-[var(--text)]">{product.weight || '0.85 kg'}</span>
                         </div>
                       </div>
 
-                      {/* Color Option Selector */}
-                      <div className="flex items-center justify-between pt-1 text-[11px]">
-                        <span className="text-[var(--text-dim)] text-[10px]">Color / Finish:</span>
-                        <div className="flex items-center gap-1">
-                          {['Shine Black', 'Matt Black', 'White', 'Silver'].map(clr => (
-                            <button
-                              key={clr}
-                              type="button"
-                              onClick={() => setSelectedColors(prev => ({ ...prev, [product.id]: clr }))}
-                              title={clr}
-                              className={`px-1.5 py-0.5 text-[9px] rounded border transition ${
-                                activeColor === clr
-                                  ? 'border-[var(--yellow)] bg-[var(--yellow)]/15 text-[var(--yellow)] font-bold'
-                                  : 'border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
-                              }`}
-                            >
-                              {clr.split(' ')[0]}
-                            </button>
-                          ))}
+                      {/* Variant & Batch Quantity Selectors */}
+                      <div className="grid grid-cols-3 gap-1.5 pt-0.5 text-[11px]">
+                        <div>
+                          <label className="block text-[9px] uppercase text-[var(--text-dim)] mb-0.5">Finish</label>
+                          <select
+                            value={activeColor}
+                            onChange={e => setSelectedColors(prev => ({ ...prev, [product.id]: e.target.value }))}
+                            className="w-full px-1.5 py-1 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[10px] text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none truncate"
+                          >
+                            {CATALOG_COLOR_CHOICES.map(clr => (
+                              <option key={clr} value={clr}>
+                                {isRawFinish(clr) ? 'Raw' : clr}
+                              </option>
+                            ))}
+                            {!CATALOG_COLOR_CHOICES.includes(activeColor) && (
+                              <option value={activeColor}>{activeColor}</option>
+                            )}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[9px] uppercase text-[var(--text-dim)] mb-0.5">Size</label>
+                          <select
+                            value={chosenSize}
+                            onChange={e => setSelectedSizes(prev => ({ ...prev, [product.id]: e.target.value }))}
+                            className="w-full px-1.5 py-1 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[10px] text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+                          >
+                            {CATALOG_SIZE_CHOICES.map(sz => (
+                              <option key={sz} value={sz}>
+                                {sz}
+                              </option>
+                            ))}
+                            {!CATALOG_SIZE_CHOICES.includes(chosenSize) && (
+                              <option value={chosenSize}>{chosenSize}</option>
+                            )}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[9px] uppercase text-[var(--text-dim)] mb-0.5">Order Qty</label>
+                          <select
+                            value={activeQty}
+                            onChange={e => setSelectedQtys(prev => ({ ...prev, [product.id]: parseInt(e.target.value, 10) || 1 }))}
+                            className="w-full px-1.5 py-1 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[10px] text-[var(--text)] font-bold tabular-nums focus:border-[var(--yellow)] focus:outline-none"
+                          >
+                            {[1, 5, 10, 25, 50, 100].map(q => (
+                              <option key={q} value={q}>
+                                {q} pcs
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </div>
                     </div>
                   </div>
 
-                  {/* Actions Footer with Edit Blueprint button */}
-                  <div className="mt-4 pt-3 border-t border-[var(--steel-line)] flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => setBlueprintStudioProduct(product)}
-                      className="flex-1 min-w-[105px] flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-xs font-bold text-amber-300 hover:bg-amber-500 hover:text-black transition active:scale-95 shadow-xs cursor-pointer"
-                      title="Open Rod Blueprint Studio: Edit length, clamps, holes, and dimensions"
-                    >
-                      <Wrench size={12} />
-                      <span>Edit Blueprint</span>
-                    </button>
+                  {/* Card Action Bar */}
+                  <div className="mt-3.5 pt-3 border-t border-[var(--steel-line)] space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setBlueprintStudioProduct(product)}
+                        className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[11px] font-semibold text-[var(--text)] transition cursor-pointer whitespace-nowrap"
+                        title="Open interactive Blueprint Studio modal"
+                      >
+                        <Wrench size={12} className="text-[var(--yellow)]" />
+                        <span>Studio</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setSelectedProduct(product)}
-                      className="px-2.5 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-semibold text-[var(--text)] hover:border-[var(--yellow)] transition active:scale-95 cursor-pointer"
-                      title="View full specification modal"
-                    >
-                      <Eye size={13} className="text-[var(--yellow)]" />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleLoadProductIntoDesigner(product.id);
+                          setActiveTab('custom_designer');
+                        }}
+                        className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[11px] font-semibold text-[var(--text)] transition cursor-pointer whitespace-nowrap"
+                        title="Edit full engineering parameters in CAD Designer"
+                      >
+                        <Compass size={12} />
+                        <span>CAD Edit</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleCompareProduct(product.id)}
+                        className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                          isCompared
+                            ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
+                            : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                        }`}
+                        title={isCompared ? 'Remove from comparison' : 'Compare specifications'}
+                      >
+                        <GitCompare size={13} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProduct(product)}
+                        className="p-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] transition cursor-pointer"
+                        title="View full specification & BOM modal"
+                      >
+                        <Eye size={13} />
+                      </button>
+                    </div>
 
                     <button
                       type="button"
                       onClick={() => handleAddWithFeedback(product)}
-                      className={`flex-1 min-w-[95px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition active:scale-95 shadow-sm cursor-pointer ${
-                        isAdded
-                          ? 'bg-emerald-500 text-white'
-                          : 'bg-[var(--yellow)] text-black hover:brightness-110'
+                      className={`w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition active:scale-[0.98] cursor-pointer ${
+                        isAdded ? 'bg-[var(--green)] text-white' : 'bg-[var(--yellow)] text-black hover:opacity-90'
                       }`}
                     >
-                      {isAdded ? <Check size={13} /> : <ShoppingCart size={13} />}
-                      <span>{isAdded ? 'Added' : 'Order POS'}</span>
+                      {isAdded ? <Check size={14} /> : <ShoppingCart size={14} />}
+                      <span>
+                        {isAdded
+                          ? `Added ${activeQty} pcs to POS`
+                          : `Add ${activeQty > 1 ? `${activeQty} pcs ` : ''}to Order (${fmt(product.price * activeQty)})`}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -1421,123 +2016,143 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           </div>
 
           {filteredProducts.length === 0 && (
-            <div className="text-center py-12 border border-dashed border-[var(--steel-line)] rounded-2xl p-6">
-              <Images size={36} className="mx-auto text-[var(--text-dim)] mb-2 opacity-50" />
-              <p className="text-sm font-semibold text-[var(--text)]">No Fan Rods Found</p>
-              <p className="text-xs text-[var(--text-dim)] mt-1">Try selecting another category or clear the search query.</p>
-            </div>
-          )}
-        </>
-      )}
-
-      {/* Custom Blueprint Fan Rod Designer / Estimator - Full CAD Engineering Workshop */}
-      {activeTab === 'custom_designer' && (
-        <div className="space-y-5">
-          {/* Top Control Bar: Catalog Product Synchronizer & Quick Actions */}
-          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-                <SlidersHorizontal size={20} />
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-serif font-black text-base sm:text-lg text-[var(--text)] tracking-tight">
-                    CAD Blueprint Designer & Specification Workshop
-                  </h3>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold uppercase">
-                    {calcRodType === 'pedestal' ? 'Pedestal Fan Rod' : 'Ceiling Fan Down-Rod'}
-                  </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 font-bold">
-                    {calcDiameter}&quot; ({Math.round(calcDiameter * 25.4)}mm)
-                  </span>
-                </div>
-                <p className="text-xs text-[var(--text-dim)] font-mono mt-0.5 truncate">
-                  Full detail CAD engineering: Dimensions, Clamps, Hole Offsets, Lathe Threads, Cotter Pins & Material Specs
-                </p>
-              </div>
-            </div>
-
-            {/* Catalog Synchronizer & Studio Modal Launch */}
-            <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
-              <div className="flex items-center gap-1.5 bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl px-2.5 py-1 text-xs font-mono">
-                <span className="text-[var(--text-dim)] text-[11px] whitespace-nowrap">Load Model:</span>
-                <select
-                  value={selectedCatalogProductId}
-                  onChange={e => {
-                    const val = e.target.value === 'custom' ? 'custom' : parseInt(e.target.value, 10);
-                    handleLoadProductIntoDesigner(val);
-                  }}
-                  className="bg-transparent text-[var(--yellow)] font-bold focus:outline-none cursor-pointer max-w-[160px] sm:max-w-[220px] truncate"
-                >
-                  <option value="custom" className="bg-zinc-900 text-white">✨ New Custom Specification</option>
-                  {products.map(p => (
-                    <option key={p.id} value={p.id} className="bg-zinc-900 text-white">
-                      {p.name} ({p.size || '18"'})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
+            <div className="text-center py-12 border border-dashed border-[var(--steel-line)] rounded-2xl p-6 bg-[var(--panel)] space-y-2.5">
+              <Images size={34} className="mx-auto text-[var(--text-dim)] opacity-60" />
+              <p className="text-sm font-semibold text-[var(--text)]">No Fan Rods Match Filters</p>
+              <p className="text-xs text-[var(--text-dim)]">
+                Reset active category, size, finish, or search criteria to inspect all showcase models.
+              </p>
               <button
                 type="button"
                 onClick={() => {
-                  const currentProd: Product = typeof selectedCatalogProductId === 'number'
-                    ? products.find(p => p.id === selectedCatalogProductId) || currentBlueprintProduct
-                    : currentBlueprintProduct;
-                  setBlueprintStudioProduct(currentProd);
+                  setSelectedCat('All');
+                  setSizeFilter('all');
+                  setFinishFilter('all');
+                  setSearchQuery('');
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500 hover:text-black font-mono font-bold text-xs transition shadow-xs cursor-pointer active:scale-95"
-                title="Launch Fullscreen CAD Blueprint Studio Modal"
+                className="px-4 py-1.5 rounded-lg bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer"
               >
-                <Maximize2 size={13} />
-                <span className="hidden sm:inline">Fullscreen</span> Studio
+                Reset Catalog Filters
               </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: CAD BLUEPRINT DESIGNER & ENGINEERING WORKSHOP */}
+      {activeTab === 'custom_designer' && (
+        <div className="space-y-4">
+          {/* Top Control Bar */}
+          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 flex flex-col gap-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)] shrink-0">
+                  <SlidersHorizontal size={20} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-serif font-black text-base sm:text-lg text-[var(--text)] tracking-tight">
+                    CAD Blueprint Designer & Specification Workshop
+                  </h3>
+                  <p className="text-xs text-[var(--text-dim)] tabular-nums truncate">
+                    {calcRodType === 'pedestal' ? 'Pedestal Fan Extension Rod' : 'Ceiling Fan Down-Rod'} ·{' '}
+                    {calcDiameter}&quot; ({Math.round(calcDiameter * 25.4)} mm) · Ø{calcClampSize} · {calcGauge}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl px-2.5 py-1.5 text-xs">
+                  <span className="text-[var(--text-dim)] text-[11px] whitespace-nowrap">Load Model:</span>
+                  <select
+                    value={selectedCatalogProductId}
+                    onChange={e => {
+                      const val = e.target.value === 'custom' ? 'custom' : parseInt(e.target.value, 10);
+                      handleLoadProductIntoDesigner(val);
+                    }}
+                    className="bg-transparent text-[var(--yellow)] font-bold focus:outline-none cursor-pointer max-w-[180px] truncate"
+                  >
+                    <option value="custom" className="bg-[var(--panel)] text-[var(--text)]">
+                      New Custom Specification
+                    </option>
+                    {products.map(p => (
+                      <option key={p.id} value={p.id} className="bg-[var(--panel)] text-[var(--text)]">
+                        {p.name} ({p.size || '18"'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setBlueprintStudioProduct(currentBlueprintProduct)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] font-bold text-xs transition cursor-pointer whitespace-nowrap"
+                >
+                  <Maximize2 size={13} className="text-[var(--yellow)]" />
+                  <span>Fullscreen Studio</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Factory Engineering Presets */}
+            <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-[var(--steel-line)]/60">
+              <span className="text-[11px] text-[var(--text-dim)] mr-1 whitespace-nowrap">Quick Specs:</span>
+              {[
+                { label: '18" Std Ceiling (16G)', rodType: 'ceiling' as const, lengthInches: 18, od: '3/4"', gauge: '16 Gauge', clampGauge: '16 Gauge', topClamp: true, bottomClamp: true, loadKg: 35 },
+                { label: '24" Heavy Ceiling (14G)', rodType: 'ceiling' as const, lengthInches: 24, od: '3/4"', gauge: '14 Gauge', clampGauge: '14 Gauge', topClamp: true, bottomClamp: true, loadKg: 50 },
+                { label: '36" Hall Industrial', rodType: 'ceiling' as const, lengthInches: 36, od: '1"', gauge: '14 Gauge', clampGauge: '14 Gauge', topClamp: true, bottomClamp: true, loadKg: 50 },
+                { label: '48" Warehouse Long', rodType: 'ceiling' as const, lengthInches: 48, od: '1"', gauge: '14 Gauge', clampGauge: '12 Gauge', topClamp: true, bottomClamp: true, loadKg: 75 },
+                { label: '20" Pedestal Column', rodType: 'pedestal' as const, lengthInches: 20, od: '1"', gauge: '16 Gauge', clampGauge: '16 Gauge', topClamp: false, bottomClamp: true, loadKg: 35 }
+              ].map(preset => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => applyEngineeringPreset(preset)}
+                  className="px-2.5 py-1 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[11px] text-[var(--text-dim)] hover:text-[var(--text)] transition whitespace-nowrap cursor-pointer"
+                >
+                  {preset.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          {/* Main 2-Column Workshop: Detailed Tabs on Left, Live Vector Blueprint on Right */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-6">
-            {/* LEFT COLUMN: 6 Detailed Engineering Tabs */}
+          {/* 2-Column CAD Workshop */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-5">
+            {/* LEFT COLUMN: 6 Engineering Tabs */}
             <div className="lg:col-span-7 flex flex-col space-y-4">
-              {/* Tab Navigation Strip */}
-              <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono font-bold">
+              <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-bold">
                 {[
-                  { id: 'dimensions', label: '1. Dimensions & Tube', icon: Ruler },
+                  { id: 'dimensions', label: '1. Dimensions', icon: Ruler },
                   { id: 'clamps', label: '2. Clamps', icon: Wrench },
                   { id: 'holes', label: '3. Holes & Slits', icon: Sliders },
-                  { id: 'threads', label: '4. Lathe Threads', icon: Settings2 },
+                  { id: 'threads', label: '4. Threads', icon: Settings2 },
                   { id: 'cotter_pin', label: '5. Cotter Pin', icon: Shield },
                   { id: 'finish_qa', label: '6. Finish & QA', icon: Sparkles }
-                ].map(t => {
-                  const Icon = t.icon;
-                  const isSel = designerTab === t.id;
+                ].map(tabItem => {
+                  const Icon = tabItem.icon;
+                  const isSel = designerTab === tabItem.id;
                   return (
                     <button
-                      key={t.id}
+                      key={tabItem.id}
                       type="button"
-                      onClick={() => setDesignerTab(t.id as any)}
-                      className={`flex-1 min-w-[110px] sm:min-w-0 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition text-[11px] cursor-pointer ${
+                      onClick={() => setDesignerTab(tabItem.id as any)}
+                      className={`flex-1 min-w-[100px] sm:min-w-0 flex items-center justify-center gap-1 py-2 px-2 rounded-lg transition text-[11px] whitespace-nowrap cursor-pointer ${
                         isSel
-                          ? 'bg-[var(--yellow)] text-black shadow-sm font-extrabold'
-                          : 'text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel)]'
+                          ? 'bg-[var(--yellow)] text-black font-extrabold'
+                          : 'text-[var(--text-dim)] hover:text-[var(--text)]'
                       }`}
                     >
-                      <Icon size={12} className={isSel ? 'text-black' : 'text-amber-400'} />
-                      <span className="truncate">{t.label}</span>
+                      <Icon size={12} />
+                      <span>{tabItem.label}</span>
                     </button>
                   );
                 })}
               </div>
 
-              {/* TAB 1: DIMENSIONS & TUBE GEOMETRY */}
               {designerTab === 'dimensions' && (
-                <div className="space-y-4 animate-in fade-in duration-150">
-                  {/* Application Type */}
+                <div className="space-y-4">
                   <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2">
-                    <label className="text-[10px] uppercase text-[var(--text-dim)] font-mono font-bold block">
-                      Application Type
-                    </label>
-                    <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                    <label className="text-[10px] uppercase text-[var(--text-dim)] font-bold block">Application Type</label>
+                    <div className="grid grid-cols-2 gap-2 text-xs">
                       <button
                         type="button"
                         onClick={() => {
@@ -1548,15 +2163,15 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                         }}
                         className={`p-2.5 rounded-xl border text-left flex items-center justify-between transition cursor-pointer ${
                           calcRodType === 'ceiling'
-                            ? 'bg-amber-500/20 border-amber-400 text-amber-300 font-bold ring-1 ring-amber-400'
+                            ? 'bg-[var(--yellow)]/15 border-[var(--yellow)] text-[var(--text)] font-bold'
                             : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
                         }`}
                       >
                         <div>
                           <span className="block font-bold">Ceiling Fan Down-Rod</span>
-                          <span className="text-[10px] text-zinc-400">Standard suspended ceiling installation</span>
+                          <span className="text-[10px] text-[var(--text-dim)]">Standard suspended ceiling rod</span>
                         </div>
-                        {calcRodType === 'ceiling' && <Check size={14} className="text-amber-400" />}
+                        {calcRodType === 'ceiling' && <Check size={14} className="text-[var(--yellow)]" />}
                       </button>
 
                       <button
@@ -1569,321 +2184,268 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                         }}
                         className={`p-2.5 rounded-xl border text-left flex items-center justify-between transition cursor-pointer ${
                           calcRodType === 'pedestal'
-                            ? 'bg-amber-500/20 border-amber-400 text-amber-300 font-bold ring-1 ring-amber-400'
+                            ? 'bg-[var(--yellow)]/15 border-[var(--yellow)] text-[var(--text)] font-bold'
                             : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
                         }`}
                       >
                         <div>
-                          <span className="block font-bold">Pedestal Fan Extension Rod</span>
-                          <span className="text-[10px] text-zinc-400">Heavy telescopic column / bracket tube</span>
+                          <span className="block font-bold">Pedestal Extension Rod</span>
+                          <span className="text-[10px] text-[var(--text-dim)]">Telescopic / bracket column tube</span>
                         </div>
-                        {calcRodType === 'pedestal' && <Check size={14} className="text-amber-400" />}
+                        {calcRodType === 'pedestal' && <Check size={14} className="text-[var(--yellow)]" />}
                       </button>
                     </div>
                   </div>
 
-                  {/* Pipe Length (1" to 240") */}
+                  {/* Length */}
                   <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3">
-                    <div className="flex items-center justify-between flex-wrap gap-2 text-xs font-mono">
+                    <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
                       <div>
-                        <span className="font-bold uppercase text-[var(--text)] block">
-                          Pipe Length (Range: 1&quot; to 240&quot;)
-                        </span>
-                        <span className="text-[11px] text-[var(--text-dim)]">
-                          {(calcDiameter / 12).toFixed(1)} feet · Standard or custom factory cut
+                        <span className="font-bold uppercase text-[var(--text)] block">Pipe Length (1&quot; to 240&quot;)</span>
+                        <span className="text-[11px] text-[var(--text-dim)] tabular-nums">
+                          {(calcDiameter / 12).toFixed(1)} ft · {Math.round(calcDiameter * 25.4)} mm
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <div className="flex items-center rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] px-2 py-1">
-                          <input
-                            type="number"
-                            min="1"
-                            max="240"
-                            step="1"
-                            value={calcDiameter}
-                            onChange={e => {
-                              const val = parseInt(e.target.value, 10);
-                              if (!isNaN(val)) setCalcDiameter(Math.max(1, Math.min(240, val)));
-                            }}
-                            className="w-14 bg-transparent text-right font-mono font-bold text-amber-300 text-sm focus:outline-none"
-                          />
-                          <span className="text-amber-300 font-mono font-bold text-sm ml-0.5">&quot;</span>
-                        </div>
-                        <span className="px-2 py-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold text-xs">
-                          {Math.round(calcDiameter * 25.4)} mm
-                          {calcDiameter >= 39.37 ? ` / ${(calcDiameter * 0.0254).toFixed(2)}m` : ''}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Steppers & Slider */}
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setCalcDiameter(prev => Math.max(1, prev - 12))}
-                          className="px-2.5 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-zinc-300 hover:text-white text-xs font-bold transition active:scale-95 cursor-pointer"
-                          title="Minus 1 Foot (-12 inches)"
-                        >
-                          -12&quot;
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCalcDiameter(prev => Math.max(1, prev - 1))}
-                          className="px-2.5 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-zinc-300 hover:text-white text-xs font-bold transition active:scale-95 cursor-pointer"
-                          title="Minus 1 inch"
-                        >
-                          -1&quot;
-                        </button>
-
+                      <div className="flex items-center rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] px-2.5 py-1">
                         <input
-                          type="range"
+                          type="number"
                           min="1"
                           max="240"
                           step="1"
                           value={calcDiameter}
-                          onChange={e => setCalcDiameter(parseInt(e.target.value, 10) || 1)}
-                          className="flex-1 accent-[var(--yellow)] cursor-pointer h-2 bg-[var(--panel)] rounded-lg"
+                          onChange={e => {
+                            const val = parseInt(e.target.value, 10);
+                            if (!isNaN(val)) setCalcDiameter(Math.max(1, Math.min(240, val)));
+                          }}
+                          className="w-14 bg-transparent text-right font-bold tabular-nums text-[var(--yellow)] text-sm focus:outline-none"
                         />
-
-                        <button
-                          type="button"
-                          onClick={() => setCalcDiameter(prev => Math.min(240, prev + 1))}
-                          className="px-2.5 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-zinc-300 hover:text-white text-xs font-bold transition active:scale-95 cursor-pointer"
-                          title="Plus 1 inch"
-                        >
-                          +1&quot;
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCalcDiameter(prev => Math.min(240, prev + 12))}
-                          className="px-2.5 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-zinc-300 hover:text-white text-xs font-bold transition active:scale-95 cursor-pointer"
-                          title="Plus 1 Foot (+12 inches)"
-                        >
-                          +12&quot;
-                        </button>
+                        <span className="text-[var(--yellow)] font-bold text-sm ml-0.5">&quot;</span>
                       </div>
+                    </div>
 
-                      {/* Presets */}
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {[1, 6, 12, 18, 20, 24, 30, 36, 48, 60, 72, 96, 120, 144, 240].map(l => (
-                          <button
-                            key={l}
-                            type="button"
-                            onClick={() => setCalcDiameter(l)}
-                            className={`px-2 py-1 rounded text-xs font-mono transition cursor-pointer ${
-                              calcDiameter === l
-                                ? 'bg-[var(--yellow)] text-black font-bold ring-2 ring-yellow-300 shadow-sm'
-                                : 'bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-white'
-                            }`}
-                          >
-                            {l}&quot;{l >= 36 ? ` (${(l / 12).toFixed(l % 12 === 0 ? 0 : 1)}ft)` : ''}
-                          </button>
-                        ))}
-                      </div>
+                    <div className="flex items-center gap-2">
+                      {[-12, -1].map(delta => (
+                        <button
+                          key={delta}
+                          type="button"
+                          onClick={() => setCalcDiameter(prev => Math.max(1, prev + delta))}
+                          className="px-2.5 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] text-xs font-bold cursor-pointer"
+                        >
+                          {delta}&quot;
+                        </button>
+                      ))}
+                      <input
+                        type="range"
+                        min="1"
+                        max="240"
+                        step="1"
+                        value={calcDiameter}
+                        onChange={e => setCalcDiameter(parseInt(e.target.value, 10) || 1)}
+                        className="flex-1 accent-[var(--yellow)] cursor-pointer h-2"
+                      />
+                      {[1, 12].map(delta => (
+                        <button
+                          key={delta}
+                          type="button"
+                          onClick={() => setCalcDiameter(prev => Math.min(240, prev + delta))}
+                          className="px-2.5 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] text-xs font-bold cursor-pointer"
+                        >
+                          +{delta}&quot;
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {[6, 12, 18, 20, 24, 30, 36, 48, 60, 72, 96, 120].map(l => (
+                        <button
+                          key={l}
+                          type="button"
+                          onClick={() => setCalcDiameter(l)}
+                          className={`px-2 py-1 rounded text-xs tabular-nums transition cursor-pointer ${
+                            calcDiameter === l
+                              ? 'bg-[var(--yellow)] text-black font-bold'
+                              : 'bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {l}&quot;
+                        </button>
+                      ))}
                     </div>
                   </div>
 
-                  {/* Outer Diameter (OD) & Inner Diameter (ID) */}
+                  {/* Outer Diameter */}
                   <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3">
-                    <div className="flex items-center justify-between flex-wrap gap-2 text-xs font-mono">
-                      <div>
-                        <label className="font-bold uppercase text-[var(--text)] block">
-                          Pipe Outer Diameter (OD)
-                        </label>
-                        <span className="text-[11px] text-[var(--text-dim)]">
-                          From thin 1/8&quot; bore up to 3&quot; heavy industrial tubing
-                        </span>
-                      </div>
-                      <span className="px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/30 font-bold">
+                    <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
+                      <label className="font-bold uppercase text-[var(--text)]">Pipe Outer Diameter (OD)</label>
+                      <span className="font-bold text-[var(--yellow)] tabular-nums">
                         Ø {calcClampSize} ({formatDiameterMm(calcClampSize)} mm)
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-xs font-mono">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-xs">
                       {STANDARD_DIAMETER_OPTIONS.map(dia => (
                         <button
                           key={dia}
                           type="button"
                           onClick={() => setCalcClampSize(dia)}
-                          className={`p-2 rounded-xl border text-center transition cursor-pointer flex flex-col items-center justify-center ${
+                          className={`p-2 rounded-xl border text-center transition cursor-pointer ${
                             calcClampSize === dia
-                              ? 'bg-sky-500/25 border-sky-400 text-sky-200 font-bold ring-2 ring-sky-400 shadow-sm'
-                              : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-white'
+                              ? 'bg-[var(--yellow)] text-black border-[var(--yellow)] font-bold'
+                              : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
                           }`}
                         >
-                          <span className="text-xs font-bold">Ø {dia}</span>
-                          <span className="text-[10px] text-zinc-400 font-mono mt-0.5">
-                            {formatDiameterMm(dia)} mm
-                          </span>
+                          <span className="block font-bold">Ø {dia}</span>
+                          <span className="text-[10px] opacity-80 tabular-nums">{formatDiameterMm(dia)} mm</span>
                         </button>
                       ))}
                     </div>
 
-                    {/* Custom OD */}
-                    <div className="pt-2 border-t border-[var(--steel-line)] flex items-center gap-2 text-xs font-mono">
-                      <span className="text-[var(--text-dim)] shrink-0">Custom Tooling OD:</span>
+                    <div className="pt-2 border-t border-[var(--steel-line)] flex items-center gap-2 text-xs">
+                      <span className="text-[var(--text-dim)] shrink-0">Custom OD:</span>
                       <input
                         type="text"
-                        placeholder="e.g. 1-3/4&quot;, 22mm, 1.2&quot;"
+                        placeholder='e.g. 1-3/4", 22mm'
                         value={customDiameterInput}
                         onChange={e => setCustomDiameterInput(e.target.value)}
-                        className="flex-1 px-3 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-white focus:outline-none focus:border-sky-400"
+                        className="flex-1 px-3 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text)] focus:outline-none focus:border-[var(--yellow)]"
                       />
                       <button
                         type="button"
                         onClick={() => {
                           if (customDiameterInput.trim()) {
-                            const clean = customDiameterInput.trim().endsWith('"') ? customDiameterInput.trim() : `${customDiameterInput.trim()}"`;
+                            const clean = customDiameterInput.trim().endsWith('"')
+                              ? customDiameterInput.trim()
+                              : `${customDiameterInput.trim()}"`;
                             setCalcClampSize(clean);
                             setCustomDiameterInput('');
                           }
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-sky-500 text-black font-bold hover:bg-sky-400 transition cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-[var(--yellow)] text-black font-bold cursor-pointer whitespace-nowrap"
                       >
-                        Apply OD
+                        Apply
                       </button>
                     </div>
                   </div>
 
-                  {/* Steel Wall Thickness & Gauge + End Cut */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono">
+                  {/* Gauge & End Cut */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1.5">
-                      <label className="font-bold uppercase text-[var(--text)] block">
-                        Pipe Steel Gauge (Wall Thickness)
-                      </label>
+                      <label className="font-bold uppercase text-[var(--text)] block">Pipe Steel Gauge</label>
                       <select
                         value={calcGauge}
                         onChange={e => setCalcGauge(e.target.value)}
-                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-2 text-white focus:border-[var(--yellow)] focus:outline-none"
+                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-2 text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
                       >
-                        <option value="14 Gauge">14 Gauge (2.0 mm Heavy Duty)</option>
-                        <option value="16 Gauge">16 Gauge (1.6 mm Standard Commercial)</option>
-                        <option value="18 Gauge">18 Gauge (1.2 mm Light Duty)</option>
+                        <option value="14 Gauge">14 Gauge (2.0 mm Heavy)</option>
+                        <option value="16 Gauge">16 Gauge (1.6 mm Commercial)</option>
+                        <option value="18 Gauge">18 Gauge (1.2 mm Light)</option>
                         <option value="20 Gauge">20 Gauge (0.9 mm Extra Light)</option>
                       </select>
-                      <div className="text-[10px] text-amber-400 pt-1">
-                        Est. Pipe ID: {Math.max(2, Math.round((parseFloat(formatDiameterMm(calcClampSize)) - 2 * (calcGauge === '14 Gauge' ? 2.0 : calcGauge === '16 Gauge' ? 1.6 : calcGauge === '18 Gauge' ? 1.2 : 0.9)) * 10) / 10)} mm
+                      <div className="text-[10px] text-[var(--text-dim)] tabular-nums">
+                        Est. Pipe ID: {Math.max(2, Math.round((parseFloat(formatDiameterMm(calcClampSize)) - 2 * wallMmVal) * 10) / 10)} mm
                       </div>
                     </div>
 
                     <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1.5">
-                      <label className="font-bold uppercase text-[var(--text)] block">
-                        Pipe End Cut & Deburring
-                      </label>
+                      <label className="font-bold uppercase text-[var(--text)] block">Pipe End Cut</label>
                       <select
                         value={calcPipeEndCut}
                         onChange={e => setCalcPipeEndCut(e.target.value as any)}
-                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-2 text-white focus:border-[var(--yellow)] focus:outline-none"
+                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-2 text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
                       >
-                        <option value="square_deburred">Square Cut & Deburred (Standard)</option>
-                        <option value="chamfer_45">45° Internal/External Chamfer</option>
+                        <option value="square_deburred">Square Cut & Deburred</option>
+                        <option value="chamfer_45">45° Chamfer</option>
                         <option value="beveled">30° Weld Bevel Cut</option>
                         <option value="slotted">Axial Safety Slotted End</option>
                       </select>
-                      <div className="text-[10px] text-[var(--text-dim)] pt-1">
-                        CNC tolerance: {calcToleranceMm === 0.05 ? '±0.05 mm High Precision' : '±0.10 mm (ISO 2768-m)'}
+                      <div className="text-[10px] text-[var(--text-dim)] tabular-nums">
+                        Tolerance: ±{calcToleranceMm.toFixed(2)} mm
                       </div>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* TAB 2: MOUNTING CLAMPS & SHACKLES */}
               {designerTab === 'clamps' && (
-                <div className="space-y-4 animate-in fade-in duration-150">
-                  {/* Clamp Presets */}
-                  <div className="space-y-2">
-                    <label className="text-[10px] uppercase text-[var(--text-dim)] font-mono font-bold block">
-                      Mounting Clamp Configuration
-                    </label>
-                    <div className="grid grid-cols-2 gap-2 text-xs font-mono">
-                      {[
-                        { label: 'Dual Clamps (Top + Bottom)', desc: 'Ceiling shackle + motor coupler', top: true, bottom: true, icon: Check },
-                        { label: 'Without Clamps (Bare Pipe)', desc: 'Hollow plain tube ends', top: false, bottom: false, icon: Circle },
-                        { label: 'Top Clamp Only', desc: 'Ceiling shackle only', top: true, bottom: false, icon: Check },
-                        { label: 'Bottom Clamp Only', desc: 'Motor coupler only', top: false, bottom: true, icon: Check }
-                      ].map(opt => {
-                        const isSel = calcHasTopClamp === opt.top && calcHasBottomClamp === opt.bottom;
-                        return (
-                          <button
-                            key={opt.label}
-                            type="button"
-                            onClick={() => {
-                              setCalcHasTopClamp(opt.top);
-                              setCalcHasBottomClamp(opt.bottom);
-                            }}
-                            className={`p-3 rounded-xl border text-left flex items-center justify-between transition cursor-pointer ${
-                              isSel
-                                ? 'bg-emerald-500/15 border-emerald-400 text-emerald-300 ring-1 ring-emerald-400 font-bold'
-                                : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)]'
-                            }`}
-                          >
-                            <div>
-                              <span className="block">{opt.label}</span>
-                              <span className="text-[10px] text-zinc-400 font-normal">{opt.desc}</span>
-                            </div>
-                            {isSel && <Check size={14} className="text-emerald-400" />}
-                          </button>
-                        );
-                      })}
-                    </div>
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    {[
+                      { label: 'Dual Clamps (Top + Bottom)', desc: 'Ceiling shackle + motor coupler', top: true, bottom: true },
+                      { label: 'Without Clamps (Bare Pipe)', desc: 'Hollow plain tube ends', top: false, bottom: false },
+                      { label: 'Top Clamp Only', desc: 'Ceiling shackle only', top: true, bottom: false },
+                      { label: 'Bottom Clamp Only', desc: 'Motor coupler only', top: false, bottom: true }
+                    ].map(opt => {
+                      const isSel = calcHasTopClamp === opt.top && calcHasBottomClamp === opt.bottom;
+                      return (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => {
+                            setCalcHasTopClamp(opt.top);
+                            setCalcHasBottomClamp(opt.bottom);
+                          }}
+                          className={`p-3 rounded-xl border text-left flex items-center justify-between transition cursor-pointer ${
+                            isSel
+                              ? 'bg-[var(--yellow)]/15 border-[var(--yellow)] text-[var(--text)] font-bold'
+                              : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)]'
+                          }`}
+                        >
+                          <div>
+                            <span className="block">{opt.label}</span>
+                            <span className="text-[10px] opacity-75 font-normal">{opt.desc}</span>
+                          </div>
+                          {isSel && <Check size={14} className="text-[var(--yellow)]" />}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  {/* Clamp Style & Thickness */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1.5">
-                      <label className="font-bold uppercase text-[var(--text)] block">
-                        Clamp Fabrication Style
-                      </label>
+                      <label className="font-bold uppercase text-[var(--text)] block">Clamp Style</label>
                       <select
                         value={calcClampStyle}
                         onChange={e => setCalcClampStyle(e.target.value as any)}
-                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-2 text-white focus:border-[var(--yellow)] focus:outline-none"
+                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-2 text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
                       >
-                        <option value="standard">Standard Stamped Heavy Steel</option>
-                        <option value="heavy_duty">Forged Heavy-Duty Cast Iron</option>
+                        <option value="standard">Standard Stamped Steel</option>
+                        <option value="heavy_duty">Forged Heavy-Duty Cast</option>
                         <option value="ring_collar">Split Ring Locking Collar</option>
-                        <option value="welded_flange">Welded Heavy Base Flange</option>
+                        <option value="welded_flange">Welded Base Flange</option>
                         <option value="telescopic_sleeve">Telescopic Sleeve (Pedestal)</option>
                       </select>
                     </div>
 
                     <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1.5">
-                      <label className="font-bold uppercase text-[var(--text)] block">
-                        Clamp Gauge (Stamping Thickness)
-                      </label>
+                      <label className="font-bold uppercase text-[var(--text)] block">Clamp Stamping Gauge</label>
                       <select
                         value={calcClampGauge}
                         onChange={e => setCalcClampGauge(e.target.value)}
-                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-2 text-white focus:border-[var(--yellow)] focus:outline-none"
+                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-2 text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
                       >
-                        <option value="12 Gauge">12 Gauge (2.6 mm Heavy Duty)</option>
-                        <option value="14 Gauge">14 Gauge (2.0 mm Standard Heavy)</option>
+                        <option value="12 Gauge">12 Gauge (2.6 mm Heavy)</option>
+                        <option value="14 Gauge">14 Gauge (2.0 mm Std Heavy)</option>
                         <option value="16 Gauge">16 Gauge (1.6 mm Commercial)</option>
-                        <option value="18 Gauge">18 Gauge (1.2 mm Light Duty)</option>
+                        <option value="18 Gauge">18 Gauge (1.2 mm Light)</option>
                       </select>
                     </div>
                   </div>
 
-                  {/* Fastener Hardware: Bolt & Ear Width */}
-                  <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2 text-xs font-mono">
-                    <span className="font-bold uppercase text-[var(--text)] block">
-                      Fastener Hardware & Ear Geometry
-                    </span>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2 text-xs">
+                    <span className="font-bold uppercase text-[var(--text)] block">Fastener Bolt & Ear Spacing</span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <span className="text-[10px] text-[var(--text-dim)] block mb-1">Fastener Bolt Size</span>
+                        <span className="text-[10px] text-[var(--text-dim)] block mb-1">Bolt Size</span>
                         <div className="flex gap-1">
                           {(['M6', 'M8', 'M10'] as const).map(b => (
                             <button
                               key={b}
                               type="button"
                               onClick={() => setCalcClampBoltSize(b)}
-                              className={`flex-1 py-1.5 rounded-lg border text-center font-bold ${
+                              className={`flex-1 py-1.5 rounded-lg border font-bold cursor-pointer ${
                                 calcClampBoltSize === b
-                                  ? 'bg-amber-400 text-black border-amber-400'
+                                  ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
                                   : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
                               }`}
                             >
@@ -1892,18 +2454,17 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                           ))}
                         </div>
                       </div>
-
                       <div>
-                        <span className="text-[10px] text-[var(--text-dim)] block mb-1">Ear Width Spacing</span>
+                        <span className="text-[10px] text-[var(--text-dim)] block mb-1">Ear Width</span>
                         <div className="flex gap-1">
                           {[18, 22, 25, 30].map(w => (
                             <button
                               key={w}
                               type="button"
                               onClick={() => setCalcClampEarWidthMm(w)}
-                              className={`flex-1 py-1.5 rounded-lg border text-center font-bold ${
+                              className={`flex-1 py-1.5 rounded-lg border font-bold cursor-pointer ${
                                 calcClampEarWidthMm === w
-                                  ? 'bg-sky-400 text-black border-sky-400'
+                                  ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
                                   : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
                               }`}
                             >
@@ -1912,26 +2473,18 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                           ))}
                         </div>
                       </div>
-
-                      <div className="col-span-2 sm:col-span-1 flex flex-col justify-end">
-                        <div className="p-2 rounded bg-black/30 border border-white/5 text-[11px] text-zinc-300">
-                          Locknut: <span className="text-emerald-400 font-bold">Nylon Insert</span> DIN 985
-                        </div>
-                      </div>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* TAB 3: HOLE DRILLING & SAFETY SLITS */}
               {designerTab === 'holes' && (
-                <div className="space-y-4 animate-in fade-in duration-150">
-                  {/* Through-Hole Diameter */}
+                <div className="space-y-4">
                   <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2">
-                    <label className="text-[10px] uppercase text-[var(--text-dim)] font-mono font-bold block">
+                    <label className="text-[10px] uppercase text-[var(--text-dim)] font-bold block">
                       Fastener Through-Hole Diameter
                     </label>
-                    <div className="grid grid-cols-4 gap-2 text-xs font-mono">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                       {[6, 8, 10, 12].map(size => (
                         <button
                           key={size}
@@ -1939,25 +2492,26 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                           onClick={() => setCalcHoleSizeMm(size)}
                           className={`p-2.5 rounded-xl border text-center transition cursor-pointer ${
                             calcHoleSizeMm === size
-                              ? 'bg-sky-500/25 border-sky-400 text-sky-200 font-bold ring-1 ring-sky-400'
-                              : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-white'
+                              ? 'bg-[var(--yellow)] text-black border-[var(--yellow)] font-bold'
+                              : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
                           }`}
                         >
                           <span className="block text-sm font-bold">Ø {size} mm</span>
-                          <span className="text-[9px] text-[var(--text-dim)]">
-                            {size === 6 ? 'M6 Bolt' : size === 8 ? 'Standard M8' : size === 10 ? 'Heavy M10' : '12mm Shackle'}
+                          <span className="text-[9px] opacity-80">
+                            {size === 6 ? 'M6' : size === 8 ? 'Std M8' : size === 10 ? 'M10' : '12mm'}
                           </span>
                         </button>
                       ))}
                     </div>
                   </div>
 
-                  {/* Top & Bottom Hole Counts + Offsets */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-[var(--text)] uppercase">Top Safety Holes</span>
-                        <span className="text-amber-400 font-bold">{calcTopHoleCount} holes · {calcTopHoleOffsetMm}mm off</span>
+                      <div className="flex items-center justify-between tabular-nums">
+                        <span className="font-bold text-[var(--text)] uppercase">Top Holes</span>
+                        <span className="text-[var(--yellow)] font-bold">
+                          {calcTopHoleCount} · {calcTopHoleOffsetMm}mm
+                        </span>
                       </div>
                       <div className="grid grid-cols-3 gap-1">
                         {[0, 1, 2].map(cnt => (
@@ -1965,9 +2519,9 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                             key={cnt}
                             type="button"
                             onClick={() => setCalcTopHoleCount(cnt)}
-                            className={`py-1.5 rounded-lg border font-bold ${
+                            className={`py-1.5 rounded-lg border font-bold cursor-pointer ${
                               calcTopHoleCount === cnt
-                                ? 'bg-amber-400 text-black border-amber-400'
+                                ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
                                 : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
                             }`}
                           >
@@ -1975,31 +2529,30 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                           </button>
                         ))}
                       </div>
-                      <div className="pt-1">
-                        <span className="text-[10px] text-[var(--text-dim)] block mb-1">Offset from Top Edge:</span>
-                        <div className="grid grid-cols-4 gap-1">
-                          {[10, 15, 20, 25].map(off => (
-                            <button
-                              key={off}
-                              type="button"
-                              onClick={() => setCalcTopHoleOffsetMm(off)}
-                              className={`py-1 rounded border text-[10px] font-bold ${
-                                calcTopHoleOffsetMm === off
-                                  ? 'bg-sky-400 text-black border-sky-400'
-                                  : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
-                              }`}
-                            >
-                              {off}mm
-                            </button>
-                          ))}
-                        </div>
+                      <div className="grid grid-cols-4 gap-1 pt-1">
+                        {[10, 15, 20, 25].map(off => (
+                          <button
+                            key={off}
+                            type="button"
+                            onClick={() => setCalcTopHoleOffsetMm(off)}
+                            className={`py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                              calcTopHoleOffsetMm === off
+                                ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
+                                : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
+                            }`}
+                          >
+                            {off}mm
+                          </button>
+                        ))}
                       </div>
                     </div>
 
                     <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-[var(--text)] uppercase">Bottom Motor Holes</span>
-                        <span className="text-amber-400 font-bold">{calcBottomHoleCount} holes · {calcBottomHoleOffsetMm}mm off</span>
+                      <div className="flex items-center justify-between tabular-nums">
+                        <span className="font-bold text-[var(--text)] uppercase">Bottom Holes</span>
+                        <span className="text-[var(--yellow)] font-bold">
+                          {calcBottomHoleCount} · {calcBottomHoleOffsetMm}mm
+                        </span>
                       </div>
                       <div className="grid grid-cols-3 gap-1">
                         {[0, 1, 2].map(cnt => (
@@ -2007,9 +2560,9 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                             key={cnt}
                             type="button"
                             onClick={() => setCalcBottomHoleCount(cnt)}
-                            className={`py-1.5 rounded-lg border font-bold ${
+                            className={`py-1.5 rounded-lg border font-bold cursor-pointer ${
                               calcBottomHoleCount === cnt
-                                ? 'bg-amber-400 text-black border-amber-400'
+                                ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
                                 : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
                             }`}
                           >
@@ -2017,269 +2570,235 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                           </button>
                         ))}
                       </div>
-                      <div className="pt-1">
-                        <span className="text-[10px] text-[var(--text-dim)] block mb-1">Offset from Bottom Edge:</span>
-                        <div className="grid grid-cols-4 gap-1">
-                          {[15, 20, 30, 40].map(off => (
-                            <button
-                              key={off}
-                              type="button"
-                              onClick={() => setCalcBottomHoleOffsetMm(off)}
-                              className={`py-1 rounded border text-[10px] font-bold ${
-                                calcBottomHoleOffsetMm === off
-                                  ? 'bg-sky-400 text-black border-sky-400'
-                                  : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
-                              }`}
-                            >
-                              {off}mm
-                            </button>
-                          ))}
-                        </div>
+                      <div className="grid grid-cols-4 gap-1 pt-1">
+                        {[15, 20, 30, 40].map(off => (
+                          <button
+                            key={off}
+                            type="button"
+                            onClick={() => setCalcBottomHoleOffsetMm(off)}
+                            className={`py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                              calcBottomHoleOffsetMm === off
+                                ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
+                                : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
+                            }`}
+                          >
+                            {off}mm
+                          </button>
+                        ))}
                       </div>
                     </div>
                   </div>
 
-                  {/* Safety Slits & Internal Wiring Channel */}
-                  <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3 text-xs font-mono">
+                  <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3 text-xs">
                     <label className="flex items-center justify-between cursor-pointer">
                       <div>
                         <span className="font-bold text-[var(--text)] block">Safety Cotter Pin Slit</span>
                         <span className="text-[11px] text-[var(--text-dim)]">
-                          Slot cut {calcSlitWidthMm}mm × {calcSlitLengthMm}mm for secondary safety locking
+                          Slot cut {calcSlitWidthMm}mm × {calcSlitLengthMm}mm
                         </span>
                       </div>
                       <input
                         type="checkbox"
                         checked={calcHasMono}
                         onChange={e => setCalcHasMono(e.target.checked)}
-                        className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
+                        className="w-4 h-4 accent-[var(--yellow)] cursor-pointer"
                       />
                     </label>
-
                     <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-[var(--steel-line)]">
                       <div>
-                        <span className="font-bold text-[var(--text)] block">Internal Hollow Wiring Conduit</span>
-                        <span className="text-[11px] text-[var(--text-dim)]">
-                          Continuous tubular conduit for up to {calcMaxWiringCables} isolated copper wire lines
-                        </span>
+                        <span className="font-bold text-[var(--text)] block">Internal Wiring Conduit</span>
+                        <span className="text-[11px] text-[var(--text-dim)]">Hollow bore for up to {calcMaxWiringCables} cables</span>
                       </div>
                       <input
                         type="checkbox"
                         checked={calcHasWireConduit}
                         onChange={e => setCalcHasWireConduit(e.target.checked)}
-                        className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
+                        className="w-4 h-4 accent-[var(--yellow)] cursor-pointer"
                       />
                     </label>
                   </div>
                 </div>
               )}
 
-              {/* TAB 4: THREADING & CNC LATHE TOOLING */}
               {designerTab === 'threads' && (
-                <div className="space-y-4 animate-in fade-in duration-150">
-                  <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3 text-xs font-mono">
-                    <label className="text-[10px] uppercase text-[var(--text-dim)] font-bold block">
-                      CNC Lathe Threading Operations
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      {[
-                        { id: 'without_thread', label: 'Without Thread (Plain Tube)', desc: 'Smooth bore for shackle through-bolts' },
-                        { id: 'both_ends', label: 'With Threads (Both Ends)', desc: 'Threaded top & bottom motor coupler' },
-                        { id: 'top_only', label: 'With Thread (Top End Only)', desc: 'Threaded into ceiling collar' },
-                        { id: 'bottom_only', label: 'With Thread (Bottom End Only)', desc: 'Threaded into fan motor body' }
-                      ].map(t => {
-                        const isSel = calcThreadType === t.id;
-                        return (
+                <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3 text-xs">
+                  <label className="text-[10px] uppercase text-[var(--text-dim)] font-bold block">
+                    Lathe Threading Operations
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { id: 'without_thread', label: 'Without Thread', desc: 'Plain through-bolt bore' },
+                      { id: 'both_ends', label: 'Both Ends Threaded', desc: 'Top + bottom motor coupler' },
+                      { id: 'top_only', label: 'Top End Threaded', desc: 'Ceiling collar end only' },
+                      { id: 'bottom_only', label: 'Bottom End Threaded', desc: 'Motor spindle end only' }
+                    ].map(th => {
+                      const isSel = calcThreadType === th.id;
+                      return (
+                        <button
+                          key={th.id}
+                          type="button"
+                          onClick={() => setCalcThreadType(th.id as any)}
+                          className={`p-2.5 rounded-xl border text-left flex items-center justify-between transition cursor-pointer ${
+                            isSel
+                              ? 'bg-[var(--yellow)] text-black border-[var(--yellow)] font-bold'
+                              : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          <div>
+                            <span className="block font-bold">{th.label}</span>
+                            <span className="text-[10px] opacity-80 font-normal">{th.desc}</span>
+                          </div>
+                          {isSel && <Check size={14} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {calcThreadType !== 'without_thread' && (
+                    <div className="pt-2 border-t border-[var(--steel-line)] flex items-center justify-between">
+                      <span className="text-[11px] text-[var(--text-dim)]">Thread Pitch Standard:</span>
+                      <div className="flex gap-1.5">
+                        {(['BSPT', 'Metric'] as const).map(std => (
                           <button
-                            key={t.id}
+                            key={std}
                             type="button"
-                            onClick={() => setCalcThreadType(t.id as any)}
-                            className={`p-2.5 rounded-xl border text-left flex items-center justify-between transition cursor-pointer ${
-                              isSel
-                                ? 'bg-amber-400 text-black font-bold border-amber-400 shadow-sm'
-                                : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-white'
+                            onClick={() => setCalcThreadStandard(std)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                              calcThreadStandard === std
+                                ? 'bg-[var(--yellow)] text-black'
+                                : 'bg-[var(--panel)] text-[var(--text-dim)] border border-[var(--steel-line)]'
                             }`}
                           >
-                            <div>
-                              <span className="block font-bold">{t.label}</span>
-                              <span className="text-[10px] text-zinc-500 font-normal">{t.desc}</span>
-                            </div>
-                            {isSel && <Check size={14} />}
+                            {std === 'BSPT' ? 'BSPT (14 TPI)' : 'Metric (M25×1.5)'}
                           </button>
-                        );
-                      })}
+                        ))}
+                      </div>
                     </div>
-
-                    {calcThreadType !== 'without_thread' && (
-                      <div className="pt-2 border-t border-[var(--steel-line)] space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] text-[var(--text-dim)]">Thread Standard & Pitch:</span>
-                          <div className="flex gap-1.5">
-                            {(['BSPT', 'Metric', 'NPT'] as const).map(std => (
-                              <button
-                                key={std}
-                                type="button"
-                                onClick={() => setCalcThreadStandard(std as any)}
-                                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                                  calcThreadStandard === std
-                                    ? 'bg-sky-400 text-black'
-                                    : 'bg-[var(--panel)] text-[var(--text-dim)] border border-[var(--steel-line)]'
-                                }`}
-                              >
-                                {std === 'BSPT' ? 'BSPT (14 TPI Pipe)' : std === 'Metric' ? 'Metric (M25×1.5)' : 'NPT (US Taper)'}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                  )}
                 </div>
               )}
 
-              {/* TAB 5: SAFETY COTTER / GARTER PIN */}
               {designerTab === 'cotter_pin' && (
-                <div className="space-y-4 animate-in fade-in duration-150">
-                  <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3 text-xs font-mono">
-                    <label className="flex items-center justify-between cursor-pointer">
-                      <div>
-                        <span className="font-bold text-[var(--text)] block">Include Safety Cotter / Garter Pin</span>
-                        <span className="text-[11px] text-[var(--text-dim)]">
-                          Mechanical locking pin to prevent bolt slippage under fan vibration
-                        </span>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={calcHasGarterPin}
-                        onChange={e => setCalcHasGarterPin(e.target.checked)}
-                        className="w-4 h-4 accent-amber-400 rounded cursor-pointer"
-                      />
-                    </label>
+                <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3 text-xs">
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <div>
+                      <span className="font-bold text-[var(--text)] block">Include Safety Cotter / Garter Pin</span>
+                      <span className="text-[11px] text-[var(--text-dim)]">Prevents bolt loosening under rotation</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={calcHasGarterPin}
+                      onChange={e => setCalcHasGarterPin(e.target.checked)}
+                      className="w-4 h-4 accent-[var(--yellow)] cursor-pointer"
+                    />
+                  </label>
 
-                    {calcHasGarterPin && (
-                      <div className="space-y-3 pt-2 border-t border-[var(--steel-line)]">
+                  {calcHasGarterPin && (
+                    <div className="space-y-3 pt-2 border-t border-[var(--steel-line)]">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {[
+                          { id: 'split_cotter', label: 'Split Cotter Pin' },
+                          { id: 'hairpin_r_clip', label: 'R-Clip Hairpin' },
+                          { id: 'through_bolt_locknut', label: 'Bolt & Locknut' }
+                        ].map(pt => (
+                          <button
+                            key={pt.id}
+                            type="button"
+                            onClick={() => setCalcGarterPinType(pt.id as any)}
+                            className={`p-2 rounded-xl border text-center font-bold cursor-pointer ${
+                              calcGarterPinType === pt.id
+                                ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
+                                : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
+                            }`}
+                          >
+                            {pt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block mb-1">
-                            Cotter Pin Type
-                          </span>
-                          <div className="grid grid-cols-3 gap-2">
-                            {[
-                              { id: 'split_cotter', label: 'Split Cotter Pin', desc: 'DIN 94 dual leg' },
-                              { id: 'hairpin_r_clip', label: 'R-Clip Hairpin', desc: 'DIN 11024 spring' },
-                              { id: 'through_bolt_locknut', label: 'Bolt & Locknut', desc: 'M6 nyloc assembly' }
-                            ].map(pt => (
+                          <span className="text-[10px] text-[var(--text-dim)] block mb-1">Pin Ø (mm)</span>
+                          <div className="grid grid-cols-4 gap-1">
+                            {[2.5, 3.2, 4.0, 5.0].map(dia => (
                               <button
-                                key={pt.id}
+                                key={dia}
                                 type="button"
-                                onClick={() => setCalcGarterPinType(pt.id as any)}
-                                className={`p-2 rounded-xl border text-left font-bold ${
-                                  calcGarterPinType === pt.id
-                                    ? 'bg-amber-400 text-black border-amber-400 shadow-sm'
+                                onClick={() => setCalcGarterPinDiameterMm(dia)}
+                                className={`py-1 rounded border font-bold cursor-pointer ${
+                                  calcGarterPinDiameterMm === dia
+                                    ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
                                     : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
                                 }`}
                               >
-                                <span className="block text-xs">{pt.label}</span>
-                                <span className="text-[9px] text-zinc-500 font-normal">{pt.desc}</span>
+                                {dia}
                               </button>
                             ))}
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block mb-1">
-                              Pin Diameter (mm)
-                            </span>
-                            <div className="grid grid-cols-4 gap-1">
-                              {[2.5, 3.2, 4.0, 5.0].map(dia => (
-                                <button
-                                  key={dia}
-                                  type="button"
-                                  onClick={() => setCalcGarterPinDiameterMm(dia)}
-                                  className={`py-1.5 rounded-lg border text-center font-bold ${
-                                    calcGarterPinDiameterMm === dia
-                                      ? 'bg-sky-400 text-black border-sky-400'
-                                      : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
-                                  }`}
-                                >
-                                  Ø{dia}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div>
-                            <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block mb-1">
-                              Pin Length (mm)
-                            </span>
-                            <div className="grid grid-cols-4 gap-1">
-                              {[35, 45, 55, 65].map(len => (
-                                <button
-                                  key={len}
-                                  type="button"
-                                  onClick={() => setCalcGarterPinLengthMm(len)}
-                                  className={`py-1.5 rounded-lg border text-center font-bold ${
-                                    calcGarterPinLengthMm === len
-                                      ? 'bg-sky-400 text-black border-sky-400'
-                                      : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
-                                  }`}
-                                >
-                                  {len}mm
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-
                         <div>
-                          <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block mb-1">
-                            Pin Material Specification
-                          </span>
-                          <div className="grid grid-cols-3 gap-2">
-                            {[
-                              { id: 'zinc_plated_steel', label: 'Zinc Plated Steel' },
-                              { id: 'stainless_steel', label: 'Stainless Steel 304' },
-                              { id: 'brass', label: 'Corrosion-Resistant Brass' }
-                            ].map(mat => (
+                          <span className="text-[10px] text-[var(--text-dim)] block mb-1">Pin Length (mm)</span>
+                          <div className="grid grid-cols-4 gap-1">
+                            {[35, 45, 55, 65].map(len => (
                               <button
-                                key={mat.id}
+                                key={len}
                                 type="button"
-                                onClick={() => setCalcGarterPinMaterial(mat.id as any)}
-                                className={`py-1.5 px-2 rounded-lg border text-center font-bold text-[11px] ${
-                                  calcGarterPinMaterial === mat.id
-                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400'
+                                onClick={() => setCalcGarterPinLengthMm(len)}
+                                className={`py-1 rounded border font-bold cursor-pointer ${
+                                  calcGarterPinLengthMm === len
+                                    ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
                                     : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
                                 }`}
                               >
-                                {mat.label}
+                                {len}
                               </button>
                             ))}
                           </div>
                         </div>
                       </div>
-                    )}
-                  </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        {[
+                          { id: 'zinc_plated_steel', label: 'Zinc Plated Steel' },
+                          { id: 'stainless_steel', label: 'Stainless 304' },
+                          { id: 'brass', label: 'Brass Alloy' }
+                        ].map(mat => (
+                          <button
+                            key={mat.id}
+                            type="button"
+                            onClick={() => setCalcGarterPinMaterial(mat.id as any)}
+                            className={`py-1.5 px-2 rounded-lg border font-bold text-[11px] cursor-pointer ${
+                              calcGarterPinMaterial === mat.id
+                                ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
+                                : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
+                            }`}
+                          >
+                            {mat.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* TAB 6: FINISH, LOAD RATING & QA SIGN-OFF */}
               {designerTab === 'finish_qa' && (
-                <div className="space-y-4 animate-in fade-in duration-150">
-                  {/* Colors */}
-                  <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2 text-xs font-mono">
+                <div className="space-y-4 text-xs">
+                  <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2">
                     <label className="text-[10px] uppercase text-[var(--text-dim)] font-bold block">
-                      Electrostatic Powder Coating Finish (80 Micron)
+                      Powder Coating & Surface Finish
                     </label>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {[
                         { name: 'Matt Black', colorHex: '#18181b' },
                         { name: 'Pure White', colorHex: '#f8fafc' },
                         { name: 'Smoke Grey', colorHex: '#64748b' },
-                        { name: 'Precision Silver', colorHex: '#cbd5e1' },
-                        { name: 'Antique Gold', colorHex: '#ca8a04' },
-                        { name: 'Hammered Copper', colorHex: '#b45309' },
-                        { name: 'Royal Ivory', colorHex: '#fef3c7' },
-                        { name: 'Raw Steel', colorHex: '#334155' }
+                        { name: 'Silver', colorHex: '#cbd5e1' },
+                        { name: 'Golden', colorHex: '#ca8a04' },
+                        { name: 'Antique Brass', colorHex: '#b45309' },
+                        { name: 'Off-White', colorHex: '#fef3c7' },
+                        { name: 'None (Without Colour / Raw)', colorHex: '#475569' }
                       ].map(c => (
                         <button
                           key={c.name}
@@ -2287,91 +2806,87 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                           onClick={() => setCalcColor(c.name)}
                           className={`p-2 rounded-xl border flex items-center gap-2 transition cursor-pointer ${
                             calcColor === c.name
-                              ? 'bg-amber-500/20 border-amber-400 text-amber-300 font-bold ring-1 ring-amber-400'
+                              ? 'bg-[var(--yellow)]/15 border-[var(--yellow)] text-[var(--text)] font-bold'
                               : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)]'
                           }`}
                         >
-                          <span className="w-3.5 h-3.5 rounded-full border border-white/20 shrink-0" style={{ backgroundColor: c.colorHex }} />
-                          <span className="truncate">{c.name}</span>
+                          <span className="w-3.5 h-3.5 rounded-full border border-black/20 shrink-0" style={{ backgroundColor: c.colorHex }} />
+                          <span className="truncate">{isRawFinish(c.name) ? 'Raw Steel' : c.name}</span>
                         </button>
                       ))}
                     </div>
                   </div>
 
-                  {/* QA & Engineering Sign-Off */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1">
-                      <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block">CAD Drawing Revision</span>
+                      <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block">Revision</span>
                       <select
                         value={calcCadRevision}
                         onChange={e => setCalcCadRevision(e.target.value)}
-                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2 py-1.5 text-white"
+                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2 py-1.5 text-[var(--text)]"
                       >
-                        <option value="Rev A">Rev A (Initial Production)</option>
-                        <option value="Rev B">Rev B (Reinforced Clamps)</option>
-                        <option value="Rev C">Rev C (Heavy Duty Certified)</option>
+                        <option value="Rev A">Rev A (Initial)</option>
+                        <option value="Rev B">Rev B (Reinforced)</option>
+                        <option value="Rev C">Rev C (Industrial)</option>
                       </select>
                     </div>
 
                     <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1">
-                      <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block">Certified Working Load</span>
+                      <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block">Load Rating</span>
                       <select
                         value={calcLoadRatingKg}
                         onChange={e => setCalcLoadRatingKg(parseInt(e.target.value, 10))}
-                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2 py-1.5 text-white"
+                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2 py-1.5 text-[var(--text)]"
                       >
-                        <option value="25">25 kg (Light Ceiling Fans)</option>
-                        <option value="35">35 kg (Standard 56&quot; Fans)</option>
-                        <option value="50">50 kg (Commercial Heavy Duty)</option>
-                        <option value="75">75 kg (Industrial High-CFM)</option>
+                        <option value="25">25 kg (Light)</option>
+                        <option value="35">35 kg (Standard 56&quot;)</option>
+                        <option value="50">50 kg (Commercial)</option>
+                        <option value="75">75 kg (Industrial)</option>
                       </select>
                     </div>
 
                     <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1">
-                      <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block">Lead Engineer Sign-Off</span>
+                      <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block">Engineer Sign-Off</span>
                       <input
                         type="text"
                         value={calcEngineerSignOff}
                         onChange={e => setCalcEngineerSignOff(e.target.value)}
-                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2 py-1.5 text-white font-mono text-xs focus:outline-none"
+                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2 py-1.5 text-[var(--text)] text-xs focus:outline-none"
                       />
                     </div>
                   </div>
 
-                  {/* Notes */}
-                  <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1 text-xs font-mono">
-                    <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block">Workshop Fabrication Notes</span>
+                  <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1">
+                    <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block">Fabrication Notes</span>
                     <input
                       type="text"
                       value={calcNotes}
                       onChange={e => setCalcNotes(e.target.value)}
-                      placeholder="e.g. Pre-drill 8mm holes before powder coating, apply zinc wash"
-                      className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-3 py-1.5 text-white font-mono text-xs focus:outline-none focus:border-amber-400"
+                      className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-3 py-1.5 text-[var(--text)] text-xs focus:outline-none focus:border-[var(--yellow)]"
                     />
                   </div>
                 </div>
               )}
             </div>
 
-            {/* RIGHT COLUMN: Live Multi-Angle CAD Vector Blueprint Overlay & BOM */}
+            {/* RIGHT COLUMN: Live CAD Vector Canvas & Batch Run BOM */}
             <div className="lg:col-span-5 flex flex-col justify-between space-y-4">
-              {/* CAD Multi-Angle View Switcher */}
-              <div className="flex items-center justify-between gap-1 p-1 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono">
+              <div className="flex items-center justify-between gap-1 p-1 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs">
                 {[
-                  { id: 'assembly', label: '📐 Assembly' },
-                  { id: 'rod', label: '📏 Tube' },
-                  { id: 'clamps', label: '🔩 Clamps' },
-                  { id: 'garter_pin', label: '🧷 Cotter Pin' },
-                  { id: 'exploded', label: '⚙️ Exploded' }
+                  { id: 'assembly', label: 'Assembly' },
+                  { id: 'rod', label: 'Tube' },
+                  { id: 'clamps', label: 'Clamps' },
+                  { id: 'garter_pin', label: 'Cotter Pin' },
+                  { id: 'exploded', label: 'Exploded' }
                 ].map(v => (
                   <button
                     key={v.id}
                     type="button"
                     onClick={() => setDesignerCadViewMode(v.id as any)}
-                    className={`flex-1 py-1 px-1.5 rounded-lg text-center font-bold text-[10px] transition cursor-pointer ${
+                    className={`flex-1 py-1.5 px-1.5 rounded-lg text-center font-bold text-[10px] transition whitespace-nowrap cursor-pointer ${
                       designerCadViewMode === v.id
-                        ? 'bg-sky-400 text-black shadow-xs font-black'
-                        : 'text-[var(--text-dim)] hover:text-white'
+                        ? 'bg-[var(--yellow)] text-black'
+                        : 'text-[var(--text-dim)] hover:text-[var(--text)]'
                     }`}
                   >
                     {v.label}
@@ -2379,24 +2894,13 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                 ))}
               </div>
 
-              {/* High-Precision Interactive SVG Blueprint Canvas */}
-              <div className="rounded-xl overflow-hidden border border-[var(--steel-line)] bg-zinc-950 p-2 shadow-inner">
-                {/* Live Dimension & Spec Badges */}
-                <div className="flex items-center justify-between flex-wrap gap-1.5 mb-2 px-1 text-[10px] font-mono">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="px-2 py-0.5 rounded-md bg-sky-500/25 text-sky-300 border border-sky-500/40 font-bold">
-                      OD: Ø {calcClampSize} ({formatDiameterMm(calcClampSize)} mm)
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
-                      ID: Ø {Math.max(1, Math.round((parseFloat(formatDiameterMm(calcClampSize)) - 2 * wallMmVal) * 10) / 10)} mm
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                      L: {calcDiameter}&quot;
-                    </span>
-                  </div>
-                  <span className="text-zinc-400 font-bold bg-black/40 px-2 py-0.5 rounded border border-white/10">
-                    Net: {totalEstimatedWeightKg} kg
+              <div className="rounded-xl overflow-hidden border border-[var(--steel-line)] bg-[#060c18] p-2.5">
+                <div className="flex items-center justify-between flex-wrap gap-2 mb-1.5 px-1 text-[10px] text-slate-300 tabular-nums">
+                  <span>
+                    OD Ø{calcClampSize} ({formatDiameterMm(calcClampSize)}mm) · ID Ø
+                    {Math.max(1, Math.round((parseFloat(formatDiameterMm(calcClampSize)) - 2 * wallMmVal) * 10) / 10)}mm · L {calcDiameter}&quot;
                   </span>
+                  <span className="font-bold text-amber-300">Net {totalEstimatedWeightKg} kg</span>
                 </div>
 
                 <RodBlueprintSvgOverlay
@@ -2408,126 +2912,99 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                 />
               </div>
 
-              {/* Calculated Bill of Materials (BOM) & Pricing Box */}
-              <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-4 space-y-3 font-mono">
-                <div className="flex items-center justify-between">
+              {/* BOM & Batch Estimator */}
+              <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <h4 className="font-bold text-xs uppercase text-[var(--yellow)] flex items-center gap-1.5">
                     <Scale size={14} />
-                    <span>Calculated Bill of Materials</span>
+                    <span>BOM & Production Run Estimator</span>
                   </h4>
-                  <span className="text-[10px] text-zinc-400 font-bold">
-                    Factor of Safety: 5:1
-                  </span>
+                  <select
+                    value={designerBatchQty}
+                    onChange={e => setDesignerBatchQty(parseInt(e.target.value, 10) || 1)}
+                    className="px-2 py-1 rounded-md bg-[var(--panel)] border border-[var(--steel-line)] text-[11px] font-bold text-[var(--text)] tabular-nums"
+                  >
+                    {[1, 25, 50, 100, 250, 500, 1000].map(q => (
+                      <option key={q} value={q}>
+                        Run: {q} pcs
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
-                  <div className="p-2 rounded bg-black/30 border border-white/5">
-                    <span className="text-[9px] text-[var(--text-dim)] block">Steel Pipe</span>
-                    <span className="font-bold text-[var(--text)]">{estimatedPipeWeightKg} kg</span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs tabular-nums">
+                  <div className="p-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
+                    <span className="text-[10px] text-[var(--text-dim)] block">Steel Pipe</span>
+                    <span className="font-bold text-[var(--text)]">
+                      {(estimatedPipeWeightKg * designerBatchQty).toFixed(1)} kg
+                    </span>
                   </div>
-                  <div className="p-2 rounded bg-black/30 border border-white/5">
-                    <span className="text-[9px] text-[var(--text-dim)] block">Fittings & Pin</span>
-                    <span className="font-bold text-[var(--text)]">{estimatedFittingsWeightKg} kg</span>
+                  <div className="p-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
+                    <span className="text-[10px] text-[var(--text-dim)] block">Fittings</span>
+                    <span className="font-bold text-[var(--text)]">
+                      {(estimatedFittingsWeightKg * designerBatchQty).toFixed(1)} kg
+                    </span>
                   </div>
-                  <div className="p-2 rounded bg-black/30 border border-white/5">
-                    <span className="text-[9px] text-[var(--text-dim)] block">Net Assembly</span>
-                    <span className="font-bold text-amber-400">{totalEstimatedWeightKg} kg</span>
+                  <div className="p-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
+                    <span className="text-[10px] text-[var(--text-dim)] block">Unit Weight</span>
+                    <span className="font-bold text-[var(--yellow)]">{totalEstimatedWeightKg} kg</span>
                   </div>
-                  <div className="p-2 rounded bg-black/30 border border-white/5">
-                    <span className="text-[9px] text-[var(--text-dim)] block">Wholesale Rate</span>
-                    <span className="font-bold text-emerald-400">Rs {fmt(estimatedWholesalePrice)}</span>
+                  <div className="p-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
+                    <span className="text-[10px] text-[var(--text-dim)] block">Run Value</span>
+                    <span className="font-bold text-[var(--green)]">
+                      Rs {fmt(estimatedWholesalePrice * designerBatchQty)}
+                    </span>
                   </div>
                 </div>
 
-                {/* All Action Buttons */}
                 <div className="space-y-2 pt-1">
-                  {/* Send to POS Cart */}
                   <button
                     type="button"
                     onClick={() => {
-                      const customItem: Product = {
-                        id: Date.now(),
-                        name: `Fan Rod ${calcDiameter}" × Ø${calcClampSize} [${calcGauge.replace(' Gauge', 'G')} · ${calcColor}]`,
-                        price: estimatedWholesalePrice,
-                        cat: calcRodType === 'pedestal' ? 'Pedestal Extension Rod' : 'Ceiling Fan Down Rod',
-                        color: calcColor,
-                        size: `${calcDiameter}" × Ø${calcClampSize}`,
-                        gauge: calcGauge,
-                        weight: `${totalEstimatedWeightKg} kg`,
-                        stock: 1,
-                        reorderLevel: 5,
-                        blueprintSpecs: currentBlueprintSpecs
-                      };
-                      onAddToCart(customItem, calcColor, `${calcDiameter}" × Ø${calcClampSize}`);
+                      onAddToCart(currentBlueprintProduct, calcColor, `${calcDiameter} inch`, designerBatchQty);
                       setCustomCartAdded(true);
                       setTimeout(() => setCustomCartAdded(false), 2200);
                     }}
-                    className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl font-bold text-xs shadow transition active:scale-95 cursor-pointer ${
-                      customCartAdded
-                        ? 'bg-emerald-500 text-white shadow-emerald-500/20'
-                        : 'bg-[var(--yellow)] text-black hover:brightness-110'
+                    className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl font-bold text-xs transition cursor-pointer ${
+                      customCartAdded ? 'bg-[var(--green)] text-white' : 'bg-[var(--yellow)] text-black hover:opacity-90'
                     }`}
                   >
-                    {customCartAdded ? (
-                      <>
-                        <Check size={14} className="stroke-[3]" />
-                        <span>Added to POS Invoice Cart!</span>
-                      </>
-                    ) : (
-                      <>
-                        <ShoppingCart size={14} />
-                        <span>Send Spec Rod Directly to POS Cart</span>
-                      </>
-                    )}
+                    {customCartAdded ? <Check size={14} /> : <ShoppingCart size={14} />}
+                    <span>
+                      {customCartAdded
+                        ? `Added ${designerBatchQty} pcs to POS Cart`
+                        : `Send ${designerBatchQty} pcs to POS Cart (Rs ${fmt(estimatedWholesalePrice)}/pc)`}
+                    </span>
                   </button>
 
-                  {/* Save to Catalog & Save as New Buttons */}
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       onClick={() => handleSaveBlueprintToCatalog(false)}
-                      className="flex-1 min-w-[140px] flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold text-xs hover:bg-emerald-500 hover:text-black transition cursor-pointer active:scale-95 whitespace-nowrap"
+                      className="flex-1 min-w-[140px] flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--green)] text-[var(--green)] font-bold text-xs transition cursor-pointer whitespace-nowrap"
                     >
-                      {designerSaveSuccess ? (
-                        <>
-                          <CheckCircle2 size={13} className="text-emerald-400" />
-                          <span>Specs Saved to Catalog!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Save size={13} />
-                          <span>Save Blueprint Specs</span>
-                        </>
-                      )}
+                      {designerSaveSuccess ? <CheckCircle2 size={13} /> : <Save size={13} />}
+                      <span>{designerSaveSuccess ? 'Saved to Catalog' : 'Save Blueprint'}</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => handleSaveBlueprintToCatalog(true)}
-                      className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-white font-bold text-xs transition cursor-pointer active:scale-95"
-                      title="Add this customized fan rod as a new inventory item in the catalog"
+                      className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] font-bold text-xs transition cursor-pointer whitespace-nowrap"
                     >
                       <Plus size={13} />
-                      <span>Add as New Item</span>
+                      <span>Save as New Rod</span>
                     </button>
                   </div>
 
-                  {/* High-Res Exports & Print */}
                   <div className="grid grid-cols-3 gap-2">
                     <button
                       type="button"
                       onClick={handleExportDesignerPDF}
                       disabled={isExportingPdf}
-                      className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-300 font-bold text-[11px] hover:bg-sky-500 hover:text-black transition disabled:opacity-50 cursor-pointer active:scale-95"
-                      title="Export official high-resolution CAD Blueprint PDF specification sheet"
+                      className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] font-bold text-[11px] transition disabled:opacity-50 cursor-pointer"
                     >
-                      {isExportingPdf ? (
-                        <Loader2 size={12} className="animate-spin" />
-                      ) : pdfSuccess ? (
-                        <CheckCircle2 size={12} className="text-emerald-400" />
-                      ) : (
-                        <FileDown size={12} />
-                      )}
+                      {isExportingPdf ? <Loader2 size={12} className="animate-spin" /> : pdfSuccess ? <CheckCircle2 size={12} className="text-[var(--green)]" /> : <FileDown size={12} />}
                       <span>CAD PDF</span>
                     </button>
 
@@ -2535,22 +3012,16 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                       type="button"
                       onClick={handleExportCustomBlueprintJPG}
                       disabled={isExportingBlueprint}
-                      className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold text-[11px] hover:bg-amber-500 hover:text-black transition disabled:opacity-50 cursor-pointer active:scale-95"
-                      title="Export high-resolution Blueprint JPG drawing"
+                      className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] font-bold text-[11px] transition disabled:opacity-50 cursor-pointer"
                     >
-                      {isExportingBlueprint ? (
-                        <Loader2 size={12} className="animate-spin" />
-                      ) : (
-                        <ImageIcon size={12} />
-                      )}
+                      {isExportingBlueprint ? <Loader2 size={12} className="animate-spin" /> : <ImageIcon size={12} />}
                       <span>CAD JPG</span>
                     </button>
 
                     <button
                       type="button"
-                      onClick={handlePrintSpecSheet}
-                      className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-white font-bold text-[11px] transition cursor-pointer active:scale-95"
-                      title="Print Technical Spec Sheet"
+                      onClick={() => handlePrintSpecSheet(currentBlueprintProduct)}
+                      className="flex items-center justify-center gap-1 py-2 px-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] font-bold text-[11px] transition cursor-pointer"
                     >
                       <Printer size={12} />
                       <span>Print</span>
@@ -2563,227 +3034,510 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
         </div>
       )}
 
-      {/* Export Gallery & Archive Tab */}
+      {/* TAB 3: EXPORT GALLERY & ARCHIVE VAULT */}
       {activeTab === 'exports' && (
-        <div className="space-y-6">
-          {/* Summary Statistics Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 font-mono">
-            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 flex items-center justify-between">
-              <div>
-                <span className="text-[10px] uppercase text-[var(--text-dim)] font-bold block">Total Exports</span>
-                <span className="text-xl sm:text-2xl font-black text-[var(--text)]">{exportedItems.length}</span>
-              </div>
-              <div className="w-10 h-10 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-center text-[var(--yellow)]">
-                <Download size={20} />
-              </div>
-            </div>
-
-            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 flex items-center justify-between">
-              <div>
-                <span className="text-[10px] uppercase text-amber-400/90 font-bold block">JPG Images</span>
-                <span className="text-xl sm:text-2xl font-black text-amber-400">
-                  {exportedItems.filter(i => i.format === 'jpg').length}
+        <div className="space-y-5">
+          {/* Vault Telemetry & Format Breakdown */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[10px] uppercase text-[var(--text-dim)] font-bold block">Vault Storage</span>
+                <span className="text-lg sm:text-xl font-black tabular-nums text-[var(--text)]">
+                  {exportedItems.length} Files
+                </span>
+                <span className="text-[11px] font-mono text-[var(--text-dim)] block tabular-nums">
+                  {exportVaultMetrics.storageLabel} archived
                 </span>
               </div>
-              <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                <ImageIcon size={20} />
-              </div>
+              <Database size={18} className="text-[var(--yellow)] shrink-0" />
             </div>
 
-            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 flex items-center justify-between">
-              <div>
-                <span className="text-[10px] uppercase text-rose-400/90 font-bold block">PDF Documents</span>
-                <span className="text-xl sm:text-2xl font-black text-rose-400">
-                  {exportedItems.filter(i => i.format === 'pdf').length}
+            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[10px] uppercase text-[var(--text-dim)] font-bold block">JPG Graphics</span>
+                <span className="text-lg sm:text-xl font-black tabular-nums text-[var(--yellow)]">
+                  {exportVaultMetrics.jpgCount} Images
+                </span>
+                <span className="text-[11px] font-mono text-[var(--text-dim)] block tabular-nums">
+                  Invoices & CAD Blueprints
                 </span>
               </div>
-              <div className="w-10 h-10 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400">
-                <FileText size={20} />
-              </div>
+              <ImageIcon size={18} className="text-[var(--yellow)] shrink-0" />
             </div>
 
-            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 flex items-center justify-between">
-              <div>
-                <span className="text-[10px] uppercase text-emerald-400/90 font-bold block">CSV Sheets</span>
-                <span className="text-xl sm:text-2xl font-black text-emerald-400">
-                  {exportedItems.filter(i => i.format === 'csv').length}
+            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[10px] uppercase text-[var(--text-dim)] font-bold block">Docs & Data</span>
+                <span className="text-lg sm:text-xl font-black tabular-nums text-[var(--text)]">
+                  {exportVaultMetrics.pdfCount + exportVaultMetrics.csvCount + exportVaultMetrics.jsonCount} Files
+                </span>
+                <span className="text-[11px] font-mono text-[var(--text-dim)] block tabular-nums">
+                  {exportVaultMetrics.pdfCount} PDF · {exportVaultMetrics.csvCount} CSV · {exportVaultMetrics.jsonCount} JSON
                 </span>
               </div>
-              <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                <FileSpreadsheet size={20} />
+              <FileText size={18} className="text-[var(--red)] shrink-0" />
+            </div>
+
+            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[10px] uppercase text-[var(--text-dim)] font-bold block">Archived Value</span>
+                <span className="text-lg sm:text-xl font-black tabular-nums text-[var(--green)]">
+                  Rs {fmt(exportVaultMetrics.totalValue)}
+                </span>
+                <span className="text-[11px] font-mono text-[var(--text-dim)] block">
+                  Invoiced & receipt records
+                </span>
               </div>
+              <FileSpreadsheet size={18} className="text-[var(--green)] shrink-0" />
             </div>
           </div>
 
-          {/* Filter & Search Bar */}
+          {/* Instant Studio Export Generator Bar */}
+          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h3 className="font-serif font-bold text-sm text-[var(--text)]">Instant Export Studio</h3>
+              <p className="text-[11px] font-mono text-[var(--text-dim)]">
+                Generate fresh rate sheets, BOM spreadsheets, JSON snapshots, or vault manifests directly into your archive.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 font-mono">
+              <button
+                type="button"
+                onClick={handleQuickCatalogPdf}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--red)] text-xs font-bold text-[var(--text)] transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {quickExportFeedback === 'pdf' ? <Check size={13} className="text-[var(--green)]" /> : <FileText size={13} className="text-[var(--red)]" />}
+                <span>{quickExportFeedback === 'pdf' ? 'PDF Saved' : 'Catalog Rate PDF'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleQuickCatalogCsv}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--green)] text-xs font-bold text-[var(--text)] transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {quickExportFeedback === 'csv' ? <Check size={13} className="text-[var(--green)]" /> : <FileSpreadsheet size={13} className="text-[var(--green)]" />}
+                <span>{quickExportFeedback === 'csv' ? 'CSV Saved' : 'Catalog BOM CSV'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleQuickCatalogJson}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-bold text-[var(--text)] transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {quickExportFeedback === 'json' ? <Check size={13} className="text-[var(--green)]" /> : <Database size={13} className="text-[var(--yellow)]" />}
+                <span>{quickExportFeedback === 'json' ? 'JSON Saved' : 'Catalog JSON'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isGeneratingSampleJpg}
+                onClick={handleGenerateSampleJpg}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--yellow)] text-black hover:opacity-90 text-xs font-bold transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {isGeneratingSampleJpg ? <Loader2 size={13} className="animate-spin" /> : <ImageIcon size={13} />}
+                <span>Sample Invoice JPG</span>
+              </button>
+
+              {filteredExports.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportVaultManifestCsv}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-bold text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer whitespace-nowrap shrink-0"
+                  title="Download CSV index of currently filtered exports"
+                >
+                  {quickExportFeedback === 'manifest' ? <Check size={13} className="text-[var(--green)]" /> : <Download size={13} />}
+                  <span>{quickExportFeedback === 'manifest' ? 'Manifest Saved' : 'Export Index CSV'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Search, View Mode, Format, Date Range & Category Filter Bar */}
           <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 space-y-3 font-sans">
-            <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-              {/* Search */}
-              <div className="relative flex-1 min-w-[240px]">
+            <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-0 w-full sm:min-w-[220px]">
                 <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
                 <input
                   type="text"
                   value={exportSearch}
                   onChange={e => setExportSearch(e.target.value)}
-                  placeholder="Search exported files by title, filename, customer..."
-                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl pl-9 pr-8 py-2 text-xs text-[var(--text)] placeholder-[var(--text-dim)] focus:outline-none focus:border-[var(--yellow)] font-mono"
+                  placeholder="Search exported files by title, filename, customer, description..."
+                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl pl-9 pr-8 py-2 text-xs text-[var(--text)] placeholder:text-[var(--text-dim)] focus:outline-none focus:border-[var(--yellow)] font-mono"
                 />
                 {exportSearch && (
                   <button
+                    type="button"
                     onClick={() => setExportSearch('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-[var(--text-dim)] hover:text-[var(--text)]"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
                   >
-                    ✕
+                    <X size={13} />
                   </button>
                 )}
               </div>
 
-              {/* Header Actions */}
-              <div className="flex items-center gap-2 self-end md:self-auto flex-wrap">
-                <button
-                  type="button"
-                  disabled={isGeneratingSampleJpg}
-                  onClick={handleGenerateSampleJpg}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400 hover:bg-amber-500 hover:text-black text-xs font-mono font-bold transition cursor-pointer active:scale-95 disabled:opacity-50"
-                  title="Generate high-resolution sample JPG invoice to test export and gallery rendering"
+              <div className="flex items-center gap-2 flex-wrap font-mono">
+                <select
+                  value={exportSort}
+                  onChange={e => setExportSort(e.target.value as ExportSortKey)}
+                  className="px-2.5 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
                 >
-                  {isGeneratingSampleJpg ? (
-                    <>
-                      <Loader2 size={13} className="animate-spin" />
-                      <span>Exporting JPG...</span>
-                    </>
-                  ) : (
-                    <>
-                      <ImageIcon size={13} />
-                      <span>+ Sample JPG Invoice</span>
-                    </>
-                  )}
-                </button>
+                  <option value="newest">Sort: Newest First</option>
+                  <option value="oldest">Sort: Oldest First</option>
+                  <option value="amount_desc">Sort: Highest Amount</option>
+                  <option value="title">Sort: Title (A–Z)</option>
+                </select>
 
-                {/* Clear All Exports Button */}
+                {/* View Switcher: Gallery Grid vs Compact Table */}
+                <div className="flex items-center bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setExportViewMode('grid')}
+                    className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      exportViewMode === 'grid' ? 'bg-[var(--yellow)] text-black' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                    title="Gallery Cards View"
+                  >
+                    <LayoutGrid size={13} />
+                    <span>Cards</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExportViewMode('table')}
+                    className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      exportViewMode === 'table' ? 'bg-[var(--yellow)] text-black' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                    title="Compact Vault Table"
+                  >
+                    <Table2 size={13} />
+                    <span>Table</span>
+                  </button>
+                </div>
+
+                {filteredExports.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={toggleSelectAllFilteredExports}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-bold text-[var(--text)] transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {filteredExports.length > 0 && filteredExports.every(i => selectedExportIds.includes(i.id)) ? (
+                      <CheckSquare size={13} className="text-[var(--yellow)]" />
+                    ) : (
+                      <Square size={13} />
+                    )}
+                    <span>
+                      {filteredExports.every(i => selectedExportIds.includes(i.id)) ? 'Unselect All' : 'Select All'}
+                    </span>
+                  </button>
+                )}
+
                 {exportedItems.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setShowClearAllConfirm(true)}
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/25 text-red-400 hover:bg-red-500/20 text-xs font-mono font-bold transition"
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--red)]/10 border border-[var(--red)]/30 text-[var(--red)] hover:bg-[var(--red)]/20 text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Trash2 size={13} />
-                    <span>Clear All Exports</span>
+                    <span>Clear Vault</span>
                   </button>
                 )}
               </div>
             </div>
 
-            {/* Filter Row */}
+            {/* Format, Date Range & Category Filter Rows */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--steel-line)]/50 text-xs font-mono">
-              {/* Format Filters */}
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-[11px] text-[var(--text-dim)] mr-1 flex items-center gap-1">
                   <Filter size={12} /> Format:
                 </span>
-                {(['all', 'jpg', 'pdf', 'csv'] as const).map(fmt => (
+                {(['all', 'jpg', 'pdf', 'csv', 'json'] as const).map(f => (
                   <button
-                    key={fmt}
+                    key={f}
                     type="button"
-                    onClick={() => setExportFilterFormat(fmt)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase transition ${
-                      exportFilterFormat === fmt
-                        ? fmt === 'jpg'
-                          ? 'bg-amber-500 text-black shadow'
-                          : fmt === 'pdf'
-                          ? 'bg-rose-500 text-white shadow'
-                          : fmt === 'csv'
-                          ? 'bg-emerald-500 text-white shadow'
-                          : 'bg-[var(--yellow)] text-black shadow'
+                    onClick={() => setExportFilterFormat(f)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      exportFilterFormat === f
+                        ? 'bg-[var(--yellow)] text-black'
                         : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
                     }`}
                   >
-                    {fmt === 'all' ? 'All Formats' : fmt.toUpperCase()}
+                    {f === 'all' ? 'All' : f.toUpperCase()}
                   </button>
                 ))}
               </div>
 
-              {/* Category Filters */}
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[11px] text-[var(--text-dim)] mr-1">Type:</span>
-                {(['all', 'invoice', 'report', 'blueprint', 'receipt'] as const).map(cat => (
+                <span className="text-[11px] text-[var(--text-dim)] mr-1 flex items-center gap-1">
+                  <Calendar size={12} /> Window:
+                </span>
+                {(
+                  [
+                    { id: 'all', label: 'All Time' },
+                    { id: 'today', label: 'Today' },
+                    { id: '7d', label: '7 Days' },
+                    { id: '30d', label: '30 Days' }
+                  ] as const
+                ).map(d => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setExportDateRange(d.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      exportDateRange === d.id
+                        ? 'bg-[var(--yellow)] text-black font-bold'
+                        : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[11px] text-[var(--text-dim)] mr-1">Category:</span>
+                {(['all', 'invoice', 'report', 'blueprint', 'receipt', 'backup'] as const).map(cat => (
                   <button
                     key={cat}
                     type="button"
                     onClick={() => setExportFilterCategory(cat)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] transition ${
+                    className={`px-2.5 py-1 rounded-lg text-[11px] transition cursor-pointer whitespace-nowrap shrink-0 ${
                       exportFilterCategory === cat
-                        ? 'bg-[var(--yellow)] text-black font-bold shadow'
+                        ? 'bg-[var(--yellow)] text-black font-bold'
                         : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
                     }`}
                   >
                     {cat === 'all'
-                      ? 'All Categories'
+                      ? 'All'
                       : cat === 'invoice'
                       ? 'Invoices'
                       : cat === 'report'
                       ? 'Reports'
                       : cat === 'blueprint'
                       ? 'Blueprints'
-                      : 'Receipts'}
+                      : cat === 'receipt'
+                      ? 'Receipts'
+                      : 'Backups'}
                   </button>
                 ))}
               </div>
             </div>
-          </div>
 
-          {/* Exported Items Grid */}
-          {filteredExports.length === 0 ? (
-            <div className="text-center py-16 border-2 border-dashed border-[var(--steel-line)] rounded-2xl p-8 bg-[var(--panel)]">
-              <div className="w-16 h-16 rounded-2xl bg-[var(--panel-raised)] border border-[var(--steel-line)] mx-auto flex items-center justify-center text-[var(--text-dim)] mb-4">
-                <ImageIcon size={32} />
-              </div>
-              <h3 className="font-serif font-bold text-lg text-[var(--text)]">No Exported Files Found</h3>
-              <p className="text-xs text-[var(--text-dim)] max-w-md mx-auto mt-2 font-mono">
-                {exportedItems.length === 0
-                  ? 'All invoices, reports, blueprints, and ledgers exported in JPG, PDF, or CSV format are automatically archived here with instant preview, re-download, and deletion capabilities.'
-                  : 'No exported files match your current search or format filters.'}
-              </p>
-              {exportedItems.length === 0 && (
-                <div className="mt-5 flex justify-center">
+            {/* Bulk Action Selection Ribbon */}
+            {selectedExportIds.length > 0 && (
+              <div className="pt-3 border-t border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-2 font-mono">
+                <div className="text-xs font-bold text-[var(--text)] tabular-nums">
+                  {selectedExportIds.length} export{selectedExportIds.length === 1 ? '' : 's'} selected
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
-                    disabled={isGeneratingSampleJpg}
-                    onClick={handleGenerateSampleJpg}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--yellow)] text-black font-mono font-bold text-xs uppercase shadow hover:bg-amber-400 transition cursor-pointer active:scale-95 disabled:opacity-50"
+                    disabled={bulkActionBusy}
+                    onClick={handleBatchDownloadSelected}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--yellow)] text-black text-xs font-bold hover:opacity-90 transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
-                    {isGeneratingSampleJpg ? (
-                      <>
-                        <Loader2 size={14} className="animate-spin" />
-                        <span>Rendering High-Res JPG...</span>
-                      </>
-                    ) : (
-                      <>
-                        <ImageIcon size={14} />
-                        <span>Generate Sample Invoice (JPG)</span>
-                      </>
-                    )}
+                    {bulkActionBusy ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                    <span>Batch Download ({selectedExportIds.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBulkDeleteConfirm(true)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--red)]/10 border border-[var(--red)]/30 text-[var(--red)] hover:bg-[var(--red)]/20 text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 size={13} />
+                    <span>Delete Selected</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedExportIds([])}
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Clear Selection
                   </button>
                 </div>
-              )}
+              </div>
+            )}
+          </div>
+
+          {/* Export Archive Grid / Table */}
+          {filteredExports.length === 0 ? (
+            <div className="text-center py-14 border-2 border-dashed border-[var(--steel-line)] rounded-2xl p-8 bg-[var(--panel)]">
+              <div className="w-14 h-14 rounded-2xl bg-[var(--panel-raised)] border border-[var(--steel-line)] mx-auto flex items-center justify-center text-[var(--text-dim)] mb-3">
+                <ImageIcon size={28} />
+              </div>
+              <h3 className="font-serif font-bold text-lg text-[var(--text)]">No Exported Files Found</h3>
+              <p className="text-xs text-[var(--text-dim)] max-w-md mx-auto mt-1.5">
+                {exportedItems.length === 0
+                  ? 'Exported invoices, reports, blueprints, CSV spreadsheets, and JSON backups appear here for preview, sharing, and re-download.'
+                  : 'No archived exports match your active format, date range, or category filters.'}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 font-mono">
+                {exportedItems.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportFilterFormat('all');
+                      setExportFilterCategory('all');
+                      setExportDateRange('all');
+                      setExportSearch('');
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer"
+                  >
+                    Reset Archive Filters
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleQuickCatalogPdf}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] font-bold text-xs cursor-pointer"
+                    >
+                      <FileText size={14} className="text-[var(--red)]" />
+                      <span>Export Catalog PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isGeneratingSampleJpg}
+                      onClick={handleGenerateSampleJpg}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {isGeneratingSampleJpg ? <Loader2 size={14} className="animate-spin" /> : <ImageIcon size={14} />}
+                      <span>Generate Sample Invoice JPG</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          ) : exportViewMode === 'table' ? (
+            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs font-mono">
+                  <thead className="bg-[var(--panel-raised)] border-b border-[var(--steel-line)] text-[11px] uppercase text-[var(--text-dim)]">
+                    <tr>
+                      <th className="py-3 px-3 w-10">
+                        <button
+                          type="button"
+                          onClick={toggleSelectAllFilteredExports}
+                          className="text-[var(--text-dim)] hover:text-[var(--yellow)] cursor-pointer"
+                          title="Select all visible"
+                        >
+                          {filteredExports.every(i => selectedExportIds.includes(i.id)) ? (
+                            <CheckSquare size={14} className="text-[var(--yellow)]" />
+                          ) : (
+                            <Square size={14} />
+                          )}
+                        </button>
+                      </th>
+                      <th className="py-3 px-3">Document & Filename</th>
+                      <th className="py-3 px-3">Format</th>
+                      <th className="py-3 px-3">Category</th>
+                      <th className="py-3 px-3 text-right">Size / Rows</th>
+                      <th className="py-3 px-3 text-right">Amount</th>
+                      <th className="py-3 px-3">Created</th>
+                      <th className="py-3 px-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--steel-line)]/60 tabular-nums">
+                    {filteredExports.map(item => {
+                      const isSelected = selectedExportIds.includes(item.id);
+                      return (
+                        <tr
+                          key={item.id}
+                          className={`hover:bg-[var(--panel-raised)]/60 transition ${
+                            isSelected ? 'bg-[var(--yellow)]/5' : ''
+                          }`}
+                        >
+                          <td className="py-2.5 px-3">
+                            <button
+                              type="button"
+                              onClick={() => toggleSelectExport(item.id)}
+                              className="text-[var(--text-dim)] hover:text-[var(--yellow)] cursor-pointer"
+                            >
+                              {isSelected ? <CheckSquare size={14} className="text-[var(--yellow)]" /> : <Square size={14} />}
+                            </button>
+                          </td>
+                          <td className="py-2.5 px-3 max-w-[260px]">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenPreview(item)}
+                              className="text-left hover:text-[var(--yellow)] transition cursor-pointer block w-full"
+                            >
+                              <div className="font-serif font-bold text-[var(--text)] truncate">{item.title}</div>
+                              <div className="text-[11px] text-[var(--text-dim)] truncate">{item.fileName}</div>
+                            </button>
+                          </td>
+                          <td className="py-2.5 px-3 uppercase font-bold text-[var(--yellow)]">{item.format}</td>
+                          <td className="py-2.5 px-3 capitalize text-[var(--text)]">{item.category}</td>
+                          <td className="py-2.5 px-3 text-right text-[var(--text-dim)]">
+                            {item.fileSize || `${Math.round(parseFileSizeKb(item))} KB`}
+                            {item.recordCount !== undefined ? ` · ${item.recordCount} rows` : ''}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-bold text-[var(--green)]">
+                            {item.totalAmount !== undefined ? `Rs ${fmt(item.totalAmount)}` : '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-[var(--text-dim)] whitespace-nowrap">
+                            {new Date(item.createdAt).toLocaleDateString()}
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenPreview(item)}
+                                className="p-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] cursor-pointer"
+                                title="Preview"
+                              >
+                                <Eye size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleShareItem(item)}
+                                className="p-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--green)] text-[var(--text)] cursor-pointer"
+                                title="Share"
+                              >
+                                {sharingFeedbackId === item.id ? <Check size={13} className="text-[var(--green)]" /> : <Share2 size={13} />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadItem(item)}
+                                className="p-1.5 rounded-lg bg-[var(--yellow)] text-black cursor-pointer"
+                                title="Download"
+                              >
+                                {downloadFeedbackId === item.id ? <Check size={13} /> : <Download size={13} />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setItemToDelete(item)}
+                                className="p-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--red)] text-[var(--text-dim)] hover:text-[var(--red)] cursor-pointer"
+                                title="Delete"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 font-sans">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 font-sans">
               {filteredExports.map(item => {
                 const isJpg = item.format === 'jpg';
                 const isPdf = item.format === 'pdf';
-                const isCsv = item.format === 'csv';
+                const isJson = item.format === 'json';
+                const isSelected = selectedExportIds.includes(item.id);
 
                 return (
                   <div
                     key={item.id}
-                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl overflow-hidden shadow-sm hover:border-[var(--yellow)]/60 transition group flex flex-col justify-between"
+                    className={`bg-[var(--panel)] border rounded-2xl overflow-hidden transition group flex flex-col justify-between ${
+                      isSelected ? 'border-[var(--yellow)]' : 'border-[var(--steel-line)] hover:border-[var(--yellow)]/60'
+                    }`}
                   >
                     <div>
-                      {/* Visual Preview Banner */}
                       <div
-                        onClick={() => setPreviewItem(item)}
-                        className="relative h-52 w-full bg-[#070b12] border-b border-[var(--steel-line)] overflow-hidden cursor-pointer flex items-center justify-center p-2.5 group-hover:opacity-95 transition"
+                        onClick={() => handleOpenPreview(item)}
+                        className="relative h-48 w-full bg-[#070b12] border-b border-[var(--steel-line)] overflow-hidden cursor-pointer flex items-center justify-center p-2.5"
                       >
                         {isJpg ? (
                           item.dataUrl && !imageErrors[item.id] ? (
@@ -2791,164 +3545,120 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                               src={item.dataUrl}
                               alt={item.title}
                               onError={() => setImageErrors(prev => ({ ...prev, [item.id]: true }))}
-                              className="max-h-full max-w-full object-contain rounded transition duration-300 group-hover:scale-[1.02] shadow-md"
+                              className="max-h-full max-w-full object-contain rounded transition duration-300 group-hover:scale-[1.02]"
                               loading="lazy"
                             />
                           ) : (
-                            <div className="flex flex-col items-center justify-center gap-2 p-4 text-center bg-gradient-to-b from-[#181a20] to-[#0f1115] w-full h-full">
-                              <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400 shadow">
-                                <ImageIcon size={28} />
-                              </div>
-                              <div className="space-y-0.5">
-                                <span className="font-mono text-[11px] text-amber-300 uppercase tracking-wider font-bold block">
-                                  High-Resolution JPG
-                                </span>
-                                <span className="text-[10px] text-[var(--text-dim)] font-mono block">
-                                  {item.category === 'invoice'
-                                    ? 'Invoice Memo Document'
-                                    : item.category === 'blueprint'
-                                    ? 'CAD Technical Drawing'
-                                    : 'Report Table Archive'}
-                                </span>
-                              </div>
+                            <div className="flex flex-col items-center justify-center gap-1.5 text-center text-amber-300">
+                              <ImageIcon size={28} />
+                              <span className="font-mono text-[11px] font-bold uppercase">
+                                {item.dataUrl ? 'High-Res JPG' : 'Click to Load Preview'}
+                              </span>
                             </div>
                           )
                         ) : isPdf ? (
-                          <div className="flex flex-col items-center justify-center gap-2 p-4 text-center">
-                            <div className="w-14 h-14 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400 shadow">
-                              <FileText size={28} />
-                            </div>
-                            <span className="font-mono text-[10px] text-rose-300 uppercase tracking-widest font-bold">
-                              PDF Document Export
-                            </span>
+                          <div className="flex flex-col items-center justify-center gap-1.5 text-rose-400">
+                            <FileText size={30} />
+                            <span className="font-mono text-[11px] font-bold uppercase">PDF Document</span>
+                          </div>
+                        ) : isJson ? (
+                          <div className="flex flex-col items-center justify-center gap-1.5 text-sky-400">
+                            <Database size={30} />
+                            <span className="font-mono text-[11px] font-bold uppercase">JSON Snapshot</span>
                           </div>
                         ) : (
-                          <div className="flex flex-col items-center justify-center gap-2 p-4 text-center">
-                            <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow">
-                              <FileSpreadsheet size={28} />
-                            </div>
-                            <span className="font-mono text-[10px] text-emerald-300 uppercase tracking-widest font-bold">
-                              Spreadsheet CSV Export
-                            </span>
+                          <div className="flex flex-col items-center justify-center gap-1.5 text-emerald-400">
+                            <FileSpreadsheet size={30} />
+                            <span className="font-mono text-[11px] font-bold uppercase">CSV Data Sheet</span>
                           </div>
                         )}
 
-                        {/* Format Badge Overlay Top Left */}
-                        <div className="absolute top-2.5 left-2.5">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-black uppercase shadow-md ${
-                              isJpg
-                                ? 'bg-amber-500 text-black'
-                                : isPdf
-                                ? 'bg-rose-500 text-white'
-                                : 'bg-emerald-500 text-white'
-                            }`}
-                          >
-                            {item.format.toUpperCase()}
-                          </span>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            toggleSelectExport(item.id);
+                          }}
+                          className="absolute top-2.5 left-2.5 p-1 rounded bg-black/75 text-white hover:text-amber-300 cursor-pointer"
+                          title={isSelected ? 'Deselect file' : 'Select for batch action'}
+                        >
+                          {isSelected ? <CheckSquare size={14} className="text-amber-300" /> : <Square size={14} />}
+                        </button>
 
-                        {/* Category Badge Top Right */}
-                        <div className="absolute top-2.5 right-2.5">
-                          <span className="px-2 py-0.5 rounded bg-black/70 backdrop-blur-md border border-white/10 text-[10px] font-mono uppercase text-zinc-300">
-                            {item.category}
-                          </span>
-                        </div>
-
-                        {/* Hover Overlay */}
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center gap-2 text-white text-xs font-mono font-bold">
-                          <Eye size={16} />
-                          <span>Click to Inspect</span>
-                        </div>
+                        <span className="absolute top-2.5 right-2.5 font-mono text-[10px] font-bold uppercase text-slate-200 bg-black/70 px-2 py-0.5 rounded">
+                          {item.format.toUpperCase()}
+                        </span>
                       </div>
 
-                      {/* Details Body */}
-                      <div className="p-4 space-y-2.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <h4 className="font-serif font-bold text-sm text-[var(--text)] line-clamp-1" title={item.title}>
-                            {item.title}
-                          </h4>
+                      {/* Clean Unboxed Metadata */}
+                      <div className="p-4 space-y-1.5 font-mono">
+                        <div className="text-[10px] uppercase tracking-wider text-[var(--yellow)] font-semibold tabular-nums">
+                          {item.category}
+                          {item.fileSize ? ` · ${item.fileSize}` : ''}
+                          {item.recordCount !== undefined ? ` · ${item.recordCount} rows` : ''}
                         </div>
-
-                        <p className="font-mono text-[11px] text-[var(--text-dim)] truncate" title={item.fileName}>
+                        <h4 className="font-serif font-bold text-sm text-[var(--text)] line-clamp-1" title={item.title}>
+                          {item.title}
+                        </h4>
+                        <p className="text-[11px] text-[var(--text-dim)] truncate" title={item.fileName}>
                           {item.fileName}
                         </p>
-
-                        {/* Metadata Tags */}
-                        <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-[var(--text-dim)] pt-1">
-                          <span className="flex items-center gap-1 bg-[var(--panel-raised)] px-2 py-0.5 rounded border border-[var(--steel-line)]">
+                        <div className="flex items-center justify-between text-[11px] text-[var(--text-dim)] pt-1 tabular-nums">
+                          <span className="flex items-center gap-1">
                             <Clock size={11} />
-                            <span>{new Date(item.createdAt).toLocaleDateString()} {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                            {new Date(item.createdAt).toLocaleDateString()}
                           </span>
-
-                          {item.fileSize && (
-                            <span className="bg-[var(--panel-raised)] px-2 py-0.5 rounded border border-[var(--steel-line)] text-zinc-400">
-                              {item.fileSize}
-                            </span>
-                          )}
-
-                          {item.recordCount !== undefined && (
-                            <span className="bg-[var(--panel-raised)] px-2 py-0.5 rounded border border-[var(--steel-line)] text-[var(--yellow)]">
-                              {item.recordCount} records
-                            </span>
-                          )}
-
                           {item.totalAmount !== undefined && (
-                            <span className="bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20 text-emerald-400 font-bold">
-                              Rs {fmt(item.totalAmount)}
-                            </span>
+                            <span className="text-[var(--green)] font-bold">Rs {fmt(item.totalAmount)}</span>
                           )}
                         </div>
                       </div>
                     </div>
 
-                    {/* Action Buttons Footer */}
-                    <div className="p-3 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
+                    <div className="p-3 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex items-center justify-between gap-1.5 font-mono text-xs">
                       <button
                         type="button"
-                        onClick={() => setPreviewItem(item)}
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] text-[11px] font-bold transition cursor-pointer"
+                        onClick={() => handleOpenPreview(item)}
+                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <Eye size={13} />
                         <span>Preview</span>
                       </button>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => handleShareItem(item)}
-                          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition active:scale-95 cursor-pointer ${
+                          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
                             sharingFeedbackId === item.id
-                              ? 'bg-emerald-500 text-white shadow'
-                              : 'bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500 hover:text-black text-emerald-400'
+                              ? 'bg-[var(--green)] text-white'
+                              : 'bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text)] hover:border-[var(--green)]'
                           }`}
-                          title="Share to WhatsApp, Gmail, or device apps"
                         >
-                          {sharingFeedbackId === item.id ? <Check size={13} /> : <Share2 size={13} />}
-                          <span>{sharingFeedbackId === item.id ? 'Shared!' : 'Share'}</span>
+                          {sharingFeedbackId === item.id ? <Check size={12} /> : <Share2 size={12} />}
+                          <span>{sharingFeedbackId === item.id ? 'Shared' : 'Share'}</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => handleDownloadItem(item)}
-                          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold shadow transition active:scale-95 cursor-pointer ${
+                          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
                             downloadFeedbackId === item.id
-                              ? 'bg-emerald-500 text-white'
-                              : 'bg-[var(--yellow)] text-black hover:brightness-110'
+                              ? 'bg-[var(--green)] text-white'
+                              : 'bg-[var(--yellow)] text-black hover:opacity-90'
                           }`}
-                          title="Download exported file to device"
                         >
-                          {downloadFeedbackId === item.id ? <Check size={13} /> : <Download size={13} />}
-                          <span>{downloadFeedbackId === item.id ? 'Saved!' : 'Download'}</span>
+                          {downloadFeedbackId === item.id ? <Check size={12} /> : <Download size={12} />}
+                          <span>{downloadFeedbackId === item.id ? 'Saved' : 'Save'}</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => setItemToDelete(item)}
-                          className="p-1.5 rounded-lg bg-red-500/10 border border-red-500/25 text-red-400 hover:bg-red-500/20 transition cursor-pointer"
-                          title="Delete from Gallery"
+                          className="p-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--red)] hover:border-[var(--red)] transition cursor-pointer shrink-0"
+                          title="Delete export"
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={13} />
                         </button>
                       </div>
                     </div>
@@ -2960,23 +3670,25 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
         </div>
       )}
 
-
       {/* Blueprint Detail Inspection Modal */}
       {selectedProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-150">
-          <div className="w-full max-w-2xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-            {/* Modal Header */}
+        <div
+          onClick={() => setSelectedProduct(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-2xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+          >
             <div className="p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)]">
                   <FileText size={16} />
                 </div>
                 <div>
-                  <h3 className="font-serif font-bold text-base text-[var(--text)]">
-                    {selectedProduct.name}
-                  </h3>
+                  <h3 className="font-serif font-bold text-base text-[var(--text)]">{selectedProduct.name}</h3>
                   <span className="text-[10px] font-mono text-[var(--yellow)] uppercase">
-                    {selectedProduct.cat} • Technical Specification Blueprint
+                    {selectedProduct.cat} · Technical Specification
                   </span>
                 </div>
               </div>
@@ -2984,56 +3696,60 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedProduct(null)}
-                className="w-7 h-7 rounded-lg border border-[var(--steel-line)] bg-[var(--panel)] hover:bg-red-500/10 hover:border-red-500 hover:text-red-400 text-[var(--text-dim)] flex items-center justify-center transition"
+                className="p-1.5 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
               >
-                ✕
+                <X size={16} />
               </button>
             </div>
 
-            {/* Modal Content */}
             <div className="p-5 overflow-y-auto space-y-5">
-              {/* Wireframe view */}
-              <FanRodWireframe
-                sizeInches={parseInt(selectedProduct.size || '18', 10) || 18}
-                colorName={selectedProduct.color || 'Black'}
-                isInspecting={true}
-              />
+              {(() => {
+                const detailSpec = customBlueprints[selectedProduct.id] || selectedProduct.blueprintSpecs;
+                return (
+                  <FanRodWireframe
+                    sizeInches={detailSpec?.lengthInches || extractLengthNumber(selectedSizes[selectedProduct.id] || selectedProduct.size)}
+                    colorName={selectedColors[selectedProduct.id] || detailSpec?.finishColor || selectedProduct.color || 'Matt Black'}
+                    wireGauge={detailSpec?.gauge || selectedProduct.gauge || '16 Gauge'}
+                    specs={detailSpec}
+                    isInspecting={true}
+                  />
+                );
+              })()}
 
-              {/* Technical Specifications Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
                 <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
-                  <span className="text-[9px] text-[var(--text-dim)] uppercase block">Length</span>
-                  <span className="font-bold text-[var(--text)]">{selectedProduct.size || '18 inch'}</span>
+                  <span className="text-[10px] text-[var(--text-dim)] uppercase block">Length</span>
+                  <span className="font-bold text-[var(--text)]">{selectedSizes[selectedProduct.id] || selectedProduct.size || '18 inch'}</span>
                 </div>
                 <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
-                  <span className="text-[9px] text-[var(--text-dim)] uppercase block">Weight</span>
-                  <span className="font-bold text-[var(--text)]">{selectedProduct.weight || '0.75 kg'}</span>
+                  <span className="text-[10px] text-[var(--text-dim)] uppercase block">Weight / Gauge</span>
+                  <span className="font-bold text-[var(--text)]">
+                    {selectedProduct.weight || '0.85 kg'} · {selectedProduct.gauge || '16G'}
+                  </span>
                 </div>
                 <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
-                  <span className="text-[9px] text-[var(--text-dim)] uppercase block">Color Coating</span>
-                  <span className="font-bold text-[var(--text)]">{selectedProduct.color || 'Black'}</span>
+                  <span className="text-[10px] text-[var(--text-dim)] uppercase block">Surface Finish</span>
+                  <span className="font-bold text-[var(--text)]">
+                    {selectedColors[selectedProduct.id] || selectedProduct.color || 'Raw'}
+                  </span>
                 </div>
                 <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
-                  <span className="text-[9px] text-[var(--text-dim)] uppercase block">Wholesale Rate</span>
-                  <span className="font-bold text-emerald-400">Rs {fmt(selectedProduct.price)}</span>
+                  <span className="text-[10px] text-[var(--text-dim)] uppercase block">Wholesale Rate</span>
+                  <span className="font-bold text-[var(--green)]">Rs {fmt(selectedProduct.price)}</span>
                 </div>
               </div>
 
-              {/* Bill of Materials (Recipe Breakdown) */}
               <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-4">
-                <h4 className="font-serif font-bold text-xs uppercase text-[var(--yellow)] mb-3 flex items-center gap-1.5">
+                <h4 className="font-serif font-bold text-xs uppercase text-[var(--yellow)] mb-2.5 flex items-center gap-1.5">
                   <Layers size={14} />
-                  <span>Factory Bill of Materials (Recipe Items)</span>
+                  <span>Bill of Materials (Per Unit)</span>
                 </h4>
 
                 {selectedProduct.recipe && selectedProduct.recipe.length > 0 ? (
-                  <div className="space-y-1.5 text-xs">
+                  <div className="divide-y divide-[var(--steel-line)]/50 text-xs tabular-nums">
                     {selectedProduct.recipe.map((r: RecipeItem, idx: number) => (
-                      <div
-                        key={idx}
-                        className="flex items-center justify-between py-1.5 px-2 rounded bg-black/20 border border-white/5"
-                      >
-                        <span className="font-mono text-[var(--text)]">{r.material}</span>
+                      <div key={idx} className="flex items-center justify-between py-1.5">
+                        <span className="text-[var(--text)]">{r.material}</span>
                         <span className="font-bold text-[var(--yellow)]">
                           {r.weightPerUnit ? `${r.weightPerUnit} kg` : `${r.itemsPerUnit} pcs`}
                         </span>
@@ -3041,44 +3757,35 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                     ))}
                   </div>
                 ) : (
-                  <p className="text-xs text-[var(--text-dim)] italic">
-                    Standard fabrication recipe: Prime M.S. Steel Tube (16 Gauge), Pre-drilled safety cotter pin holes, hanging clamp fitting.
+                  <p className="text-xs text-[var(--text-dim)]">
+                    Standard fabrication specification: Prime M.S. Steel Pipe ({selectedProduct.gauge || '16 Gauge'}), pre-drilled cotter holes & clamp fitting.
                   </p>
                 )}
               </div>
             </div>
 
-            {/* Modal Actions */}
-            <div className="p-4 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex items-center justify-between gap-3 flex-wrap">
+            <div className="p-4 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex items-center justify-between gap-2 flex-wrap">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handleExportProductBlueprintJPG(selectedProduct)}
                   disabled={isExportingBlueprint}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-bold hover:bg-amber-500/20 transition disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] text-xs font-bold transition cursor-pointer disabled:opacity-50"
                 >
                   {isExportingBlueprint ? (
-                    <>
-                      <Loader2 size={14} className="animate-spin" />
-                      <span>Exporting CAD...</span>
-                    </>
+                    <Loader2 size={14} className="animate-spin" />
                   ) : blueprintSuccess ? (
-                    <>
-                      <CheckCircle2 size={14} className="text-emerald-400" />
-                      <span className="text-emerald-400">Saved to Gallery!</span>
-                    </>
+                    <CheckCircle2 size={14} className="text-[var(--green)]" />
                   ) : (
-                    <>
-                      <ImageIcon size={14} />
-                      <span>Export Blueprint (JPG)</span>
-                    </>
+                    <ImageIcon size={14} />
                   )}
+                  <span>{blueprintSuccess ? 'Saved to Archive' : 'Export JPG'}</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={handlePrintSpecSheet}
-                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--text)] hover:border-[var(--yellow)] transition"
+                  onClick={() => handlePrintSpecSheet(selectedProduct)}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text)] hover:border-[var(--yellow)] transition cursor-pointer"
                 >
                   <Printer size={14} />
                   <span>Print Spec Sheet</span>
@@ -3089,7 +3796,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedProduct(null)}
-                  className="px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text)] hover:bg-[var(--panel-raised)] transition"
+                  className="px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
                 >
                   Close
                 </button>
@@ -3099,7 +3806,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                     handleAddWithFeedback(selectedProduct);
                     setSelectedProduct(null);
                   }}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs hover:brightness-110 active:scale-95 shadow transition"
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer"
                 >
                   <ShoppingCart size={14} />
                   <span>Add to POS Order</span>
@@ -3110,230 +3817,336 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
         </div>
       )}
 
-      {/* Export File High-Resolution Preview Modal */}
+      {/* Export File High-Resolution Multi-Format Preview Modal */}
       {previewItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-in fade-in duration-150">
-          <div className="w-full max-w-4xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-            {/* Modal Header */}
+        <div
+          onClick={() => setPreviewItem(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-4xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+          >
             <div className="p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <span
-                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-black uppercase ${
-                    previewItem.format === 'jpg'
-                      ? 'bg-amber-500 text-black'
-                      : previewItem.format === 'pdf'
-                      ? 'bg-rose-500 text-white'
-                      : 'bg-emerald-500 text-white'
-                  }`}
-                >
-                  {previewItem.format.toUpperCase()}
-                </span>
-                <div>
-                  <h3 className="font-serif font-bold text-base text-[var(--text)] line-clamp-1">
-                    {previewItem.title}
-                  </h3>
-                  <p className="font-mono text-[11px] text-[var(--text-dim)]">
-                    {previewItem.fileName} • Exported on {new Date(previewItem.createdAt).toLocaleString()}
-                  </p>
-                </div>
+              <div className="min-w-0">
+                <h3 className="font-serif font-bold text-base text-[var(--text)] line-clamp-1">
+                  [{previewItem.format.toUpperCase()}] {previewItem.title}
+                </h3>
+                <p className="font-mono text-[11px] text-[var(--text-dim)] truncate tabular-nums">
+                  {previewItem.fileName} · {new Date(previewItem.createdAt).toLocaleString()}
+                  {previewItem.fileSize ? ` · ${previewItem.fileSize}` : ''}
+                </p>
               </div>
 
               <button
                 type="button"
                 onClick={() => setPreviewItem(null)}
-                className="w-8 h-8 rounded-lg border border-[var(--steel-line)] bg-[var(--panel)] hover:bg-red-500/10 hover:border-red-500 hover:text-red-400 text-[var(--text-dim)] flex items-center justify-center transition"
+                className="p-1.5 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer shrink-0"
               >
-                ✕
+                <X size={16} />
               </button>
             </div>
 
-            {/* Modal Body */}
-            <div className="p-4 overflow-y-auto max-h-[70vh] flex items-center justify-center bg-[#070b12]">
-              {previewItem.format === 'jpg' ? (
-                previewItem.dataUrl && !imageErrors[previewItem.id] ? (
-                  <div className="flex flex-col items-center justify-center w-full">
-                    <img
-                      src={previewItem.dataUrl}
-                      alt={previewItem.title}
-                      onError={() => setImageErrors(prev => ({ ...prev, [previewItem.id]: true }))}
-                      className="max-w-full max-h-[66vh] object-contain rounded-lg shadow-2xl border border-white/10"
-                    />
-                    <p className="mt-2 font-mono text-[11px] text-[var(--text-dim)]">
-                      Full High-Resolution Graphic Archive • Click download to save raw image
-                    </p>
-                  </div>
-                ) : (
-                  <div className="p-8 text-center space-y-4 max-w-md">
-                    <div className="w-20 h-20 rounded-3xl mx-auto flex items-center justify-center bg-amber-500/15 border border-amber-500/35 text-amber-400">
-                      <ImageIcon size={40} />
-                    </div>
-                    <div>
-                      <h4 className="font-serif font-bold text-lg text-[var(--text)]">{previewItem.title}</h4>
-                      <p className="text-xs text-[var(--text-dim)] font-mono mt-1">
-                        {previewItem.description || 'Graphical JPG export archived'}
-                      </p>
-                    </div>
-                    <div className="bg-[var(--panel)] p-4 rounded-xl border border-[var(--steel-line)] text-xs font-mono space-y-1.5 text-left">
-                      <div className="flex justify-between">
-                        <span className="text-[var(--text-dim)]">Format:</span>
-                        <span className="font-bold uppercase text-amber-400">{previewItem.format}</span>
+            {(() => {
+              const decodedText =
+                previewItem.format === 'csv' || previewItem.format === 'json'
+                  ? decodeArchiveText(previewItem.dataUrl)
+                  : '';
+              const csvData = previewItem.format === 'csv' && decodedText ? parseCsvPreviewData(decodedText) : null;
+              const filteredCsvRows =
+                csvData && previewCsvSearch.trim()
+                  ? csvData.rows.filter(r =>
+                      r.some(c => c.toLowerCase().includes(previewCsvSearch.trim().toLowerCase()))
+                    )
+                  : csvData?.rows || [];
+
+              return (
+                <>
+                  <div className="p-4 overflow-y-auto flex-1 max-h-[70vh] flex flex-col items-center justify-center bg-[#070b12]">
+                    {isHydratingPreview ? (
+                      <div className="py-12 flex flex-col items-center gap-2 text-slate-300 font-mono text-xs">
+                        <Loader2 size={24} className="animate-spin text-amber-400" />
+                        <span>Loading full document from IndexedDB vault...</span>
                       </div>
-                      <div className="flex justify-between">
-                        <span className="text-[var(--text-dim)]">File Name:</span>
-                        <span className="font-bold text-[var(--text)] truncate max-w-[200px]">{previewItem.fileName}</span>
+                    ) : previewItem.format === 'jpg' && previewItem.dataUrl && !imageErrors[previewItem.id] ? (
+                      <img
+                        src={previewItem.dataUrl}
+                        alt={previewItem.title}
+                        onError={() => setImageErrors(prev => ({ ...prev, [previewItem.id]: true }))}
+                        className="max-w-full max-h-[65vh] object-contain rounded-lg shadow-2xl border border-white/10"
+                      />
+                    ) : previewItem.format === 'pdf' && previewItem.dataUrl ? (
+                      <object
+                        data={previewItem.dataUrl}
+                        type="application/pdf"
+                        className="w-full h-[62vh] rounded-lg bg-white border border-slate-700"
+                      >
+                        <div className="p-8 text-center space-y-3 text-slate-200">
+                          <FileText size={32} className="mx-auto text-rose-400" />
+                          <h4 className="font-serif font-bold text-base">{previewItem.title}</h4>
+                          <p className="text-xs text-slate-400 max-w-md mx-auto">
+                            {previewItem.description || 'PDF embedded view unavailable in this browser container. Use Download PDF or Print below.'}
+                          </p>
+                        </div>
+                      </object>
+                    ) : previewItem.format === 'csv' && csvData && csvData.headers.length > 0 ? (
+                      <div className="w-full flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+                          <div className="relative flex-1 min-w-[180px]">
+                            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                            <input
+                              type="text"
+                              value={previewCsvSearch}
+                              onChange={e => setPreviewCsvSearch(e.target.value)}
+                              placeholder="Filter spreadsheet rows..."
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 font-mono"
+                            />
+                          </div>
+                          <span className="text-[11px] font-mono text-emerald-300 tabular-nums">
+                            {filteredCsvRows.length} rows · {csvData.headers.length} cols
+                          </span>
+                        </div>
+
+                        <div className="w-full max-h-[52vh] overflow-auto border border-slate-800 rounded-xl bg-slate-950">
+                          <table className="w-full text-left text-xs font-mono border-collapse">
+                            <thead className="sticky top-0 bg-slate-900 text-amber-300 border-b border-slate-700">
+                              <tr>
+                                <th className="py-2 px-2.5 border-r border-slate-800 text-slate-400 w-10">#</th>
+                                {csvData.headers.map((h, i) => (
+                                  <th key={i} className="py-2 px-3 border-r border-slate-800 whitespace-nowrap font-bold">
+                                    {h}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/70 tabular-nums">
+                              {filteredCsvRows.map((row, rIdx) => (
+                                <tr key={rIdx} className="hover:bg-slate-900/60">
+                                  <td className="py-1.5 px-2.5 border-r border-slate-800/70 text-slate-500">{rIdx + 1}</td>
+                                  {row.map((cell, cIdx) => (
+                                    <td key={cIdx} className="py-1.5 px-3 border-r border-slate-800/70 text-slate-200 whitespace-nowrap">
+                                      {cell}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {csvData.footer && (
+                          <div className="p-2.5 rounded-lg bg-emerald-950/50 border border-emerald-500/30 text-emerald-300 font-mono text-xs">
+                            {csvData.footer}
+                          </div>
+                        )}
                       </div>
-                      {previewItem.fileSize && (
-                        <div className="flex justify-between">
-                          <span className="text-[var(--text-dim)]">Estimated Size:</span>
-                          <span className="text-[var(--text)]">{previewItem.fileSize}</span>
-                        </div>
-                      )}
-                      {previewItem.recordCount !== undefined && (
-                        <div className="flex justify-between">
-                          <span className="text-[var(--text-dim)]">Rows / Records:</span>
-                          <span className="text-[var(--text)]">{previewItem.recordCount}</span>
-                        </div>
-                      )}
-                      {previewItem.totalAmount !== undefined && (
-                        <div className="flex justify-between">
-                          <span className="text-[var(--text-dim)]">Total Amount:</span>
-                          <span className="font-bold text-emerald-400">Rs {fmt(previewItem.totalAmount)}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )
-              ) : (
-                <div className="p-8 text-center space-y-4 max-w-md">
-                  <div className="w-20 h-20 rounded-3xl mx-auto flex items-center justify-center bg-[var(--panel-raised)] border border-[var(--steel-line)]">
-                    {previewItem.format === 'pdf' ? (
-                      <FileText size={40} className="text-rose-400" />
+                    ) : previewItem.format === 'json' && decodedText ? (
+                      <pre className="w-full max-h-[60vh] overflow-auto p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-sky-200 whitespace-pre-wrap break-all">
+                        {decodedText}
+                      </pre>
                     ) : (
-                      <FileSpreadsheet size={40} className="text-emerald-400" />
-                    )}
-                  </div>
-                  <div>
-                    <h4 className="font-serif font-bold text-lg text-[var(--text)]">{previewItem.title}</h4>
-                    <p className="text-xs text-[var(--text-dim)] font-mono mt-1">{previewItem.description || 'Export document archived'}</p>
-                  </div>
-                  <div className="bg-[var(--panel)] p-4 rounded-xl border border-[var(--steel-line)] text-xs font-mono space-y-1.5 text-left">
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-dim)]">Format:</span>
-                      <span className="font-bold uppercase text-[var(--yellow)]">{previewItem.format}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-dim)]">File Name:</span>
-                      <span className="font-bold text-[var(--text)] truncate max-w-[200px]">{previewItem.fileName}</span>
-                    </div>
-                    {previewItem.fileSize && (
-                      <div className="flex justify-between">
-                        <span className="text-[var(--text-dim)]">Estimated Size:</span>
-                        <span className="text-[var(--text)]">{previewItem.fileSize}</span>
-                      </div>
-                    )}
-                    {previewItem.recordCount !== undefined && (
-                      <div className="flex justify-between">
-                        <span className="text-[var(--text-dim)]">Rows / Records:</span>
-                        <span className="text-[var(--text)]">{previewItem.recordCount}</span>
-                      </div>
-                    )}
-                    {previewItem.totalAmount !== undefined && (
-                      <div className="flex justify-between">
-                        <span className="text-[var(--text-dim)]">Total Amount:</span>
-                        <span className="font-bold text-emerald-400">Rs {fmt(previewItem.totalAmount)}</span>
+                      <div className="p-8 text-center space-y-4 max-w-md text-slate-200">
+                        <div className="w-16 h-16 rounded-2xl mx-auto flex items-center justify-center bg-white/5 border border-white/10">
+                          {previewItem.format === 'pdf' ? (
+                            <FileText size={32} className="text-rose-400" />
+                          ) : previewItem.format === 'csv' ? (
+                            <FileSpreadsheet size={32} className="text-emerald-400" />
+                          ) : previewItem.format === 'json' ? (
+                            <Database size={32} className="text-sky-400" />
+                          ) : (
+                            <ImageIcon size={32} className="text-amber-400" />
+                          )}
+                        </div>
+                        <div>
+                          <h4 className="font-serif font-bold text-lg">{previewItem.title}</h4>
+                          <p className="text-xs text-slate-400 mt-1">{previewItem.description || 'Export document archived'}</p>
+                        </div>
                       </div>
                     )}
                   </div>
-                </div>
-              )}
-            </div>
 
-            {/* Modal Actions */}
-            <div className="p-4 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-3 font-mono">
-              <button
-                type="button"
-                onClick={() => {
-                  setItemToDelete(previewItem);
-                }}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 hover:bg-red-500/20 text-xs font-bold transition"
-              >
-                <Trash2 size={14} />
-                <span>Delete from Archive</span>
-              </button>
+                  <div className="p-4 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-2 font-mono">
+                    <button
+                      type="button"
+                      onClick={() => setItemToDelete(previewItem)}
+                      className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--red)]/10 border border-[var(--red)]/30 text-[var(--red)] text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Trash2 size={14} />
+                      <span>Delete</span>
+                    </button>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPreviewItem(null)}
-                  className="px-4 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text)] hover:bg-[var(--panel-raised)] transition cursor-pointer"
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleShareItem(previewItem)}
-                  className={`flex items-center gap-1.5 px-4 py-2 rounded-xl font-bold text-xs transition active:scale-95 cursor-pointer ${
-                    sharingFeedbackId === previewItem.id
-                      ? 'bg-emerald-500 text-white shadow'
-                      : 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500 hover:text-black'
-                  }`}
-                  title="Share to WhatsApp, Gmail, or device apps"
-                >
-                  {sharingFeedbackId === previewItem.id ? <Check size={14} /> : <Share2 size={14} />}
-                  <span>{sharingFeedbackId === previewItem.id ? 'Shared!' : 'Share (WhatsApp)'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDownloadItem(previewItem)}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-xs shadow transition active:scale-95 cursor-pointer ${
-                    downloadFeedbackId === previewItem.id
-                      ? 'bg-emerald-500 text-white'
-                      : 'bg-[var(--yellow)] text-black hover:brightness-110'
-                  }`}
-                >
-                  {downloadFeedbackId === previewItem.id ? <Check size={14} /> : <Download size={14} />}
-                  <span>{downloadFeedbackId === previewItem.id ? 'Saved to Device!' : `Download ${previewItem.format.toUpperCase()}`}</span>
-                </button>
-              </div>
-            </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(previewItem.format === 'csv' || previewItem.format === 'json') && decodedText && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(decodedText);
+                              setPreviewCopied(true);
+                              setTimeout(() => setPreviewCopied(false), 2000);
+                            } catch {}
+                          }}
+                          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text)] hover:border-[var(--yellow)] cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {previewCopied ? <Check size={14} className="text-[var(--green)]" /> : <Copy size={14} />}
+                          <span>{previewCopied ? 'Copied' : `Copy ${previewItem.format.toUpperCase()}`}</span>
+                        </button>
+                      )}
+
+                      {previewItem.format === 'jpg' && previewItem.dataUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            triggerDirectPrint({
+                              html: `<div style="text-align:center;padding:16px;"><img src="${previewItem.dataUrl}" style="max-width:100%;height:auto;" /></div>`,
+                              title: previewItem.title
+                            })
+                          }
+                          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text)] hover:border-[var(--yellow)] cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Printer size={14} />
+                          <span>Print Image</span>
+                        </button>
+                      )}
+
+                      {previewItem.format === 'csv' && csvData && csvData.headers.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const th = csvData.headers.map(h => `<th style="padding:7px 8px;border:1px solid #cbd5e1;background:#f1f5f9;text-align:left;">${escapeHtmlText(h)}</th>`).join('');
+                            const tb = filteredCsvRows
+                              .map(r => `<tr>${r.map(c => `<td style="padding:6px 8px;border:1px solid #e2e8f0;">${escapeHtmlText(c)}</td>`).join('')}</tr>`)
+                              .join('');
+                            triggerDirectPrint({
+                              html: `<div style="font-family:Arial,sans-serif;padding:20px;"><h2 style="margin:0 0 8px 0;">${escapeHtmlText(previewItem.title)}</h2><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`,
+                              title: previewItem.title
+                            });
+                          }}
+                          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text)] hover:border-[var(--yellow)] cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Printer size={14} />
+                          <span>Print Table</span>
+                        </button>
+                      )}
+
+                      {previewItem.format === 'pdf' && previewItem.dataUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            triggerDirectPrint({
+                              html: `<div style="text-align:center;padding:8px;"><iframe src="${previewItem.dataUrl}" style="width:100%;height:92vh;border:0;"></iframe></div>`,
+                              title: previewItem.title
+                            })
+                          }
+                          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text)] hover:border-[var(--yellow)] cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Printer size={14} />
+                          <span>Print PDF</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleShareItem(previewItem)}
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text)] hover:border-[var(--green)] cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Share2 size={14} />
+                        <span>{sharingFeedbackId === previewItem.id ? 'Shared' : 'Share'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadItem(previewItem)}
+                        className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {downloadFeedbackId === previewItem.id ? <Check size={14} /> : <Download size={14} />}
+                        <span>Download {previewItem.format.toUpperCase()}</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
 
       {/* Delete Confirmation Modal */}
       {itemToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-150 font-sans">
-          <div className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4">
-            <div className="flex items-center gap-3 text-red-400">
-              <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/30 flex items-center justify-center">
-                <AlertTriangle size={20} />
-              </div>
+        <div
+          onClick={() => setItemToDelete(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-3 text-[var(--red)]">
+              <AlertTriangle size={20} />
               <div>
                 <h3 className="font-serif font-bold text-base text-[var(--text)]">Delete Exported File?</h3>
-                <p className="text-xs text-[var(--text-dim)] font-mono">This will remove the file from your gallery archive.</p>
+                <p className="text-xs text-[var(--text-dim)] font-mono">Removes the archive entry from local storage.</p>
               </div>
             </div>
-
-            <div className="p-3 bg-[var(--panel-raised)] rounded-xl border border-[var(--steel-line)] text-xs font-mono space-y-1">
+            <div className="p-3 bg-[var(--panel-raised)] rounded-xl border border-[var(--steel-line)] text-xs font-mono">
               <p className="font-bold text-[var(--text)] line-clamp-1">{itemToDelete.title}</p>
               <p className="text-[var(--text-dim)] text-[11px] truncate">{itemToDelete.fileName}</p>
             </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1 font-mono text-xs">
+            <div className="flex items-center justify-end gap-2 font-mono text-xs">
               <button
                 type="button"
                 onClick={() => setItemToDelete(null)}
-                className="px-4 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] hover:bg-[var(--panel)] transition"
+                className="px-4 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleDeleteConfirmed}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold transition shadow"
+                className="px-4 py-2 rounded-xl bg-[var(--red)] text-white font-bold cursor-pointer"
               >
-                <Trash2 size={13} />
-                <span>Confirm Delete</span>
+                Confirm Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Delete Selected Confirmation Modal */}
+      {showBulkDeleteConfirm && (
+        <div
+          onClick={() => setShowBulkDeleteConfirm(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-3 text-[var(--red)]">
+              <Trash2 size={20} />
+              <div>
+                <h3 className="font-serif font-bold text-base text-[var(--text)]">
+                  Delete {selectedExportIds.length} Selected File{selectedExportIds.length === 1 ? '' : 's'}?
+                </h3>
+                <p className="text-xs text-[var(--text-dim)] font-mono">
+                  Removes the selected export archive entries from local storage and IndexedDB.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 font-mono text-xs">
+              <button
+                type="button"
+                onClick={() => setShowBulkDeleteConfirm(false)}
+                className="px-4 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleBatchDeleteConfirmed}
+                className="px-4 py-2 rounded-xl bg-[var(--red)] text-white font-bold cursor-pointer"
+              >
+                Delete Selected ({selectedExportIds.length})
               </button>
             </div>
           </div>
@@ -3342,37 +4155,37 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
 
       {/* Clear All Confirmation Modal */}
       {showClearAllConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-in fade-in duration-150 font-sans">
-          <div className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4">
-            <div className="flex items-center gap-3 text-red-400">
-              <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/30 flex items-center justify-center">
-                <Trash2 size={20} />
-              </div>
+        <div
+          onClick={() => setShowClearAllConfirm(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-3 text-[var(--red)]">
+              <Trash2 size={20} />
               <div>
-                <h3 className="font-serif font-bold text-base text-[var(--text)]">Clear All Gallery Exports?</h3>
-                <p className="text-xs text-[var(--text-dim)] font-mono">This will permanently remove all {exportedItems.length} exported files from storage.</p>
+                <h3 className="font-serif font-bold text-base text-[var(--text)]">Clear All Exported Files?</h3>
+                <p className="text-xs text-[var(--text-dim)] font-mono">
+                  Removes all {exportedItems.length} files from the gallery archive.
+                </p>
               </div>
             </div>
-
-            <p className="text-xs text-[var(--text-dim)]">
-              You can always re-export invoices, reports, or blueprints anytime from the Point of Sale, Ledgers, or Blueprint Designer.
-            </p>
-
-            <div className="flex items-center justify-end gap-2 pt-2 font-mono text-xs">
+            <div className="flex items-center justify-end gap-2 font-mono text-xs">
               <button
                 type="button"
                 onClick={() => setShowClearAllConfirm(false)}
-                className="px-4 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] hover:bg-[var(--panel)] transition"
+                className="px-4 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleClearAllConfirmed}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold transition shadow"
+                className="px-4 py-2 rounded-xl bg-[var(--red)] text-white font-bold cursor-pointer"
               >
-                <Trash2 size={13} />
-                <span>Clear All Files</span>
+                Clear All Files
               </button>
             </div>
           </div>
@@ -3391,7 +4204,6 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           onAddToCart={onAddToCart}
         />
       )}
-
     </div>
   );
 };

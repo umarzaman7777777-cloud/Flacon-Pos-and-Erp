@@ -32,13 +32,20 @@ import {
   ShieldAlert,
   ArrowRight,
   XCircle,
-  CheckCircle2
+  CheckCircle2,
+  PackagePlus,
+  Banknote,
+  FileBarChart2,
+  SlidersHorizontal
 } from 'lucide-react';
-import { AppState, AppLanguage } from '../types';
+import { AppState, AppLanguage, OverviewQuickActionId, ProductReturn } from '../types';
 import { fmt, parseDMY } from '../utils/helpers';
 import { computeSystemFinancials, computeCustomerLedgerDetails } from '../utils/mathEngine';
 import { extractAllCheques } from '../utils/chequeManager';
 import { ChequeManagementWidget } from './ChequeManagementWidget';
+import { ReturnsSummaryWidget } from './ReturnsSummaryWidget';
+import { OVERVIEW_QUICK_ACTIONS, isQuickActionVisible } from '../utils/quickActionsConfig';
+import { openExportModal } from '../utils/exportSettingsHelper';
 
 interface OverviewViewProps {
   state: AppState;
@@ -46,6 +53,8 @@ interface OverviewViewProps {
   onNavigate: (view: any) => void;
   onOpenCustomerLedger: (factoryName: string) => void;
   onUpdateState?: (newState: AppState) => void;
+  onLogReturn?: (entry: Omit<ProductReturn, 'id' | 'status'>) => boolean | void;
+  onConfigureQuickActions?: () => void;
 }
 
 export type DateRangePreset = 
@@ -62,7 +71,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   language,
   onNavigate,
   onOpenCustomerLedger,
-  onUpdateState
+  onUpdateState,
+  onLogReturn,
+  onConfigureQuickActions
 }) => {
   const [calendarExpanded, setCalendarExpanded] = useState(false);
   const [salesPeriod, setSalesPeriod] = useState('monthly');
@@ -617,105 +628,198 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       </div>
 
       {/* ========================================================================= */}
-      {/* SECTION: WORKSHOP QUICK ACTIONS COMMAND BAR (1-TAP FACTORY SHORTCUTS)    */}
+      {/* SECTION: WORKSHOP QUICK ACTIONS COMMAND BAR (CONFIGURABLE IN SETTINGS)    */}
       {/* ========================================================================= */}
-      <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-2.5 shadow-xs">
-        <div className="flex items-center justify-between mb-2 px-1 text-[11px] font-mono text-[var(--text-dim)]">
-          <span className="font-bold uppercase tracking-wider text-[var(--text)]">Factory Floor Quick Actions (فوری کارروائی)</span>
-          <span className="hidden sm:inline opacity-70">1-Tap Direct Operational Shortcuts</span>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-          {/* Action 1: New Order */}
-          <button
-            type="button"
-            onClick={() => onNavigate('sales')}
-            className="flex items-center gap-2 p-2 rounded-lg bg-[var(--panel)] hover:bg-amber-500/10 border border-[var(--steel-line)] hover:border-amber-500/40 text-left transition group cursor-pointer"
-          >
-            <div className="w-7 h-7 rounded-md bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-              <PlusCircle size={15} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-[var(--text)] group-hover:text-amber-300 truncate">Book Order</div>
-              <div className="font-serif text-[10px] text-[var(--text-dim)] truncate">نیا بل بنائیں</div>
-            </div>
-          </button>
+      {(() => {
+        const visibleQuickActions = OVERVIEW_QUICK_ACTIONS.filter(item =>
+          isQuickActionVisible(state.visualSettings, item.id)
+        );
 
-          {/* Action 2: Gate Passes */}
-          <button
-            type="button"
-            onClick={() => onNavigate('transactions')}
-            className="flex items-center gap-2 p-2 rounded-lg bg-[var(--panel)] hover:bg-cyan-500/10 border border-[var(--steel-line)] hover:border-cyan-500/40 text-left transition group cursor-pointer"
-          >
-            <div className="w-7 h-7 rounded-md bg-cyan-500/15 text-cyan-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-              <Truck size={15} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-[var(--text)] group-hover:text-cyan-300 truncate">Gate Passes</div>
-              <div className="font-serif text-[10px] text-[var(--text-dim)] truncate">ڈسپیچ اور گیٹ پاس</div>
-            </div>
-          </button>
+        const getActionStyles = (accent: string) => {
+          switch (accent) {
+            case 'amber':
+              return {
+                cardHover: 'hover:bg-amber-500/10 hover:border-amber-500/40',
+                iconBg: 'bg-amber-500/15 text-amber-400',
+                titleHover: 'group-hover:text-amber-300'
+              };
+            case 'indigo':
+              return {
+                cardHover: 'hover:bg-indigo-500/10 hover:border-indigo-500/40',
+                iconBg: 'bg-indigo-500/15 text-indigo-400',
+                titleHover: 'group-hover:text-indigo-300'
+              };
+            case 'cyan':
+              return {
+                cardHover: 'hover:bg-cyan-500/10 hover:border-cyan-500/40',
+                iconBg: 'bg-cyan-500/15 text-cyan-400',
+                titleHover: 'group-hover:text-cyan-300'
+              };
+            case 'emerald':
+              return {
+                cardHover: 'hover:bg-emerald-500/10 hover:border-emerald-500/40',
+                iconBg: 'bg-emerald-500/15 text-emerald-400',
+                titleHover: 'group-hover:text-emerald-300'
+              };
+            case 'rose':
+              return {
+                cardHover: 'hover:bg-rose-500/10 hover:border-rose-500/40',
+                iconBg: 'bg-rose-500/15 text-rose-400',
+                titleHover: 'group-hover:text-rose-300'
+              };
+            case 'purple':
+              return {
+                cardHover: 'hover:bg-purple-500/10 hover:border-purple-500/40',
+                iconBg: 'bg-purple-500/15 text-purple-400',
+                titleHover: 'group-hover:text-purple-300'
+              };
+            default:
+              return {
+                cardHover: 'hover:bg-sky-500/10 hover:border-sky-500/40',
+                iconBg: 'bg-sky-500/15 text-sky-400',
+                titleHover: 'group-hover:text-sky-300'
+              };
+          }
+        };
 
-          {/* Action 3: Inward Steel Pipe */}
-          <button
-            type="button"
-            onClick={() => onNavigate('raw_material')}
-            className="flex items-center gap-2 p-2 rounded-lg bg-[var(--panel)] hover:bg-emerald-500/10 border border-[var(--steel-line)] hover:border-emerald-500/40 text-left transition group cursor-pointer"
-          >
-            <div className="w-7 h-7 rounded-md bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-              <Boxes size={15} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-[var(--text)] group-hover:text-emerald-300 truncate">Inward Pipe</div>
-              <div className="font-serif text-[10px] text-[var(--text-dim)] truncate">خام لوہا پائپ آمد</div>
-            </div>
-          </button>
+        const renderActionIcon = (id: OverviewQuickActionId) => {
+          switch (id) {
+            case 'book_order':
+              return <PlusCircle size={15} />;
+            case 'add_product':
+              return <PackagePlus size={15} />;
+            case 'record_payment':
+              return <Banknote size={15} />;
+            case 'generate_report':
+              return <FileBarChart2 size={15} />;
+            case 'gate_passes':
+              return <Truck size={15} />;
+            case 'inward_pipe':
+              return <Boxes size={15} />;
+            case 'daily_expense':
+              return <Receipt size={15} />;
+            case 'customer_khata':
+              return <Layers size={15} />;
+            case 'labour_wages':
+              return <Users size={15} />;
+          }
+        };
 
-          {/* Action 4: Add Expense */}
-          <button
-            type="button"
-            onClick={() => onNavigate('expenses')}
-            className="flex items-center gap-2 p-2 rounded-lg bg-[var(--panel)] hover:bg-rose-500/10 border border-[var(--steel-line)] hover:border-rose-500/40 text-left transition group cursor-pointer"
-          >
-            <div className="w-7 h-7 rounded-md bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-              <Receipt size={15} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-[var(--text)] group-hover:text-rose-300 truncate">Daily Expense</div>
-              <div className="font-serif text-[10px] text-[var(--text-dim)] truncate">ورکشاپ اخراجات</div>
-            </div>
-          </button>
+        const handleQuickActionTrigger = (id: OverviewQuickActionId) => {
+          switch (id) {
+            case 'book_order':
+              onNavigate('sales');
+              break;
+            case 'add_product':
+              onNavigate('products');
+              break;
+            case 'record_payment':
+              onNavigate('transactions');
+              break;
+            case 'generate_report':
+              openExportModal({
+                title: 'Business Overview Financial Summary',
+                headers: ['Metric', 'Category', 'Value'],
+                rows: [
+                  ['Today Revenue', 'Daily POS', fmt(todayMetrics.revenue)],
+                  ['Today Orders', 'Daily POS', `${todayMetrics.count} orders (${todayMetrics.pieces} pcs)`],
+                  ['Monthly Sales Total', 'Revenue', fmt(fin.periodSalesTotal)],
+                  ['Monthly Expenses', 'Expenditure', fmt(fin.periodExpensesTotal)],
+                  ['Net Profit / Balance', 'Summary', fmt(fin.periodNetProfit)],
+                  ['Total Receivables Owed', 'Customer Khata', fmt(fin.totalReceivables)],
+                  ['Finished Rods Inventory', 'Stock Value', `${fmt(finishedRodsTotals.totalValue)} (${finishedRodsTotals.totalPieces} pcs)`],
+                  ['Raw Steel Pipe Stock', 'Raw Material', `${rawMaterialsSummary.pipeKg} kg`],
+                  ['Pending Gate Passes', 'Dispatch', `${operationsAlerts.pendingPassesCount}`],
+                  ['Overdue / Bounced Cheques', 'Audit', `${chequeIssueSummary.totalIssueCount} (${fmt(chequeIssueSummary.totalIssueAmount)})`]
+                ],
+                filename: `Overview_Report_${new Date().toISOString().slice(0, 10)}`,
+                companyName: state.companyName || 'Falcon Rod Maker',
+                subtitle: 'Real-Time Business Overview & Operations Summary',
+                balanceFooterText: `Net Receivables: ${fmt(fin.totalReceivables)} · Inventory Valuation: ${fmt(finishedRodsTotals.totalValue)}`,
+                defaultFormat: 'pdf'
+              });
+              break;
+            case 'gate_passes':
+              onNavigate('transactions');
+              break;
+            case 'inward_pipe':
+              onNavigate('raw_material');
+              break;
+            case 'daily_expense':
+              onNavigate('expenses');
+              break;
+            case 'customer_khata':
+              onNavigate('factories');
+              break;
+            case 'labour_wages':
+              onNavigate('labour_ledger');
+              break;
+          }
+        };
 
-          {/* Action 5: Customer Khata */}
-          <button
-            type="button"
-            onClick={() => onNavigate('factories')}
-            className="flex items-center gap-2 p-2 rounded-lg bg-[var(--panel)] hover:bg-purple-500/10 border border-[var(--steel-line)] hover:border-purple-500/40 text-left transition group cursor-pointer"
-          >
-            <div className="w-7 h-7 rounded-md bg-purple-500/15 text-purple-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-              <Layers size={15} />
+        return (
+          <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-2.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2 mb-2 px-1 text-[11px] font-mono text-[var(--text-dim)]">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-bold uppercase tracking-wider text-[var(--text)] truncate">
+                  Factory Floor Quick Actions (فوری کارروائی)
+                </span>
+                <span className="hidden md:inline opacity-70">· {visibleQuickActions.length} active</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => (onConfigureQuickActions ? onConfigureQuickActions() : onNavigate('settings'))}
+                className="flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--steel-line)] bg-[var(--panel)] hover:border-[var(--yellow)] text-[10.5px] font-sans font-semibold text-[var(--text-dim)] hover:text-[var(--yellow)] transition cursor-pointer shrink-0"
+                title="Customize Quick Actions in Settings"
+              >
+                <SlidersHorizontal size={11} />
+                <span>Configure</span>
+              </button>
             </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-[var(--text)] group-hover:text-purple-300 truncate">Customer Khata</div>
-              <div className="font-serif text-[10px] text-[var(--text-dim)] truncate">فیکٹری کھاتہ جات</div>
-            </div>
-          </button>
 
-          {/* Action 6: Labour & Workers Attendance */}
-          <button
-            type="button"
-            onClick={() => onNavigate('labour_ledger')}
-            className="flex items-center gap-2 p-2 rounded-lg bg-[var(--panel)] hover:bg-sky-500/10 border border-[var(--steel-line)] hover:border-sky-500/40 text-left transition group cursor-pointer"
-          >
-            <div className="w-7 h-7 rounded-md bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-              <Users size={15} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-[var(--text)] group-hover:text-sky-300 truncate">Labour Wages</div>
-              <div className="font-serif text-[10px] text-[var(--text-dim)] truncate">مزدور حاضری و اجر</div>
-            </div>
-          </button>
-        </div>
-      </div>
+            {visibleQuickActions.length > 0 ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                {visibleQuickActions.map(action => {
+                  const st = getActionStyles(action.accent);
+                  return (
+                    <button
+                      key={action.id}
+                      type="button"
+                      onClick={() => handleQuickActionTrigger(action.id)}
+                      className={`flex items-center gap-2 p-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-left transition group cursor-pointer ${st.cardHover}`}
+                    >
+                      <div
+                        className={`w-7 h-7 rounded-md flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform ${st.iconBg}`}
+                      >
+                        {renderActionIcon(action.id)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className={`text-xs font-bold text-[var(--text)] truncate ${st.titleHover}`}>
+                          {action.label}
+                        </div>
+                        <div className="font-serif text-[10px] text-[var(--text-dim)] truncate">
+                          {action.urduLabel}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="px-3 py-2 rounded-lg bg-[var(--panel)] border border-dashed border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-dim)]">
+                <span>All quick actions are hidden from the Overview dashboard.</span>
+                <button
+                  type="button"
+                  onClick={() => (onConfigureQuickActions ? onConfigureQuickActions() : onNavigate('settings'))}
+                  className="text-[var(--yellow)] font-semibold hover:underline cursor-pointer"
+                >
+                  Enable in Settings →
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* ========================================================================= */}
       {/* SECTION: ACTIONABLE OPERATIONS ALERT CAPSULE (GATE PASSES & LOW STOCK)   */}
@@ -2327,6 +2431,22 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* ========================================================================= */}
+      {/* SECTION: RETURNS SUMMARY (30-DAY RETURN TRENDS BY PRODUCT)               */}
+      {/* ========================================================================= */}
+      <div id="returns-summary-widget-section">
+        <ReturnsSummaryWidget
+          returns={(state.productReturns && state.productReturns.length > 0 ? state.productReturns : state.returns) || []}
+          products={state.products}
+          factories={state.factories}
+          transactions={state.transactions}
+          scrapBuyers={state.scrapBuyers}
+          language={language}
+          onNavigate={onNavigate}
+          onLogReturn={onLogReturn}
+        />
       </div>
 
       {/* ========================================================================= */}

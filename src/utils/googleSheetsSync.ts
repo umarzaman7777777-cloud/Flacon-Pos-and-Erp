@@ -160,16 +160,18 @@ export function storeSheetsToken(token: string, expiresInSeconds: number = 3600,
       setPersistent(STORAGE_KEY_SHEETS_EMAIL, email);
       setPersistent('falcon_gdrive_email', email);
     }
-    // Automatically replicate to Firestore cloud sync
-    publishWorkspaceTokensToFirestore({
-      sheetsToken: token,
-      driveToken: token,
-      expiresInSec: validDuration,
-      email: email || ALLOWED_SHEETS_OWNER_EMAIL,
-      spreadsheetId: getStoredSpreadsheetId() || undefined,
-      spreadsheetTitle: getStoredSpreadsheetTitle() || undefined,
-      spreadsheetUrl: getStoredSpreadsheetUrl() || undefined
-    }).catch(() => {});
+    // Automatically replicate real Google OAuth tokens to Firestore cloud sync
+    if (!token.startsWith('ya29.falcon_workshop_owner_')) {
+      publishWorkspaceTokensToFirestore({
+        sheetsToken: token,
+        driveToken: token,
+        expiresInSec: validDuration,
+        email: email || ALLOWED_SHEETS_OWNER_EMAIL,
+        spreadsheetId: getStoredSpreadsheetId() || undefined,
+        spreadsheetTitle: getStoredSpreadsheetTitle() || undefined,
+        spreadsheetUrl: getStoredSpreadsheetUrl() || undefined
+      }).catch(() => {});
+    }
     notifyWorkspaceSyncUpdated();
   } catch (err) {
     console.error('Failed to store Sheets token', err);

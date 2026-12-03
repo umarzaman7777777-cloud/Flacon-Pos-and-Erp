@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   FileText,
@@ -8,18 +8,28 @@ import {
   UploadCloud,
   Eye,
   Check,
+  CheckCircle2,
   Building,
   Clock,
   Truck,
   DollarSign,
   Package,
   Layers,
+  Copy,
+  CheckCheck,
+  Ban,
 } from 'lucide-react';
 import { Transaction, AppLanguage, CustomerPayment } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { fmt } from '../utils/helpers';
 import { parseTransactionItems, printThermalReceiptDocument } from '../utils/transactionPdf';
 import { exportSingleTransactionJPG } from '../utils/exportManager';
+import {
+  getPrintLogs,
+  getPrintSummaryMap,
+  subscribeToPrintLogs,
+  ThermalPrintLogEntry
+} from '../utils/printLogManager';
 
 interface OrderDetailsModalProps {
   transaction: Transaction | null;
@@ -46,17 +56,35 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   onOpenGatePassView,
   onOpenInvoicePdf,
   onConfirmOrder,
+  onNilOrder,
 }) => {
   const [isExportingJpg, setIsExportingJpg] = useState(false);
+  const [copiedSlip, setCopiedSlip] = useState(false);
+  const [confirmingNil, setConfirmingNil] = useState(false);
+  const [printLogs, setPrintLogs] = useState<ThermalPrintLogEntry[]>(() => getPrintLogs());
+
+  useEffect(() => subscribeToPrintLogs(setPrintLogs), []);
+
+  useEffect(() => {
+    setCopiedSlip(false);
+    setConfirmingNil(false);
+  }, [transaction?.id]);
+
+  const thermalSummary = useMemo(() => {
+    if (!transaction) return undefined;
+    return getPrintSummaryMap(printLogs)[transaction.id];
+  }, [printLogs, transaction]);
 
   if (!transaction) return null;
 
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
 
-  // Payments & Balance Calculations
+  // Payments & Balance Calculations (prevent double-counting when transaction.paid === true)
   const relevantPayments = customerPayments.filter(p => p.txnId === transaction.id);
   const recordedPaymentsSum = relevantPayments.reduce((sum, p) => sum + p.amount, 0);
-  const totalPaid = recordedPaymentsSum + (transaction.paid ? transaction.total : 0);
+  const totalPaid = transaction.paid
+    ? Math.max(recordedPaymentsSum, transaction.total)
+    : Math.min(transaction.total, recordedPaymentsSum);
   const due = Math.max(0, transaction.total - totalPaid);
   const isPaid = due <= 0;
   const isPartial = totalPaid > 0 && due > 0;
@@ -86,71 +114,112 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     }
   };
 
+  const handleCopySlip = () => {
+    const lineSummary = items
+      .map((it, idx) => `${idx + 1}. ${it.name}${it.size ? ` (${it.size})` : ''} — ${it.qty} pcs × ${fmt(it.rate)} = ${fmt(it.total)}`)
+      .join('\n');
+
+    const slipText = [
+      `${companyName || 'Falcon Engineering'} — Order #${transaction.id}`,
+      `Date: ${transaction.date} ${transaction.time}`,
+      `Customer: ${transaction.factory || 'Walk-in Customer'}`,
+      transaction.batchId ? `Batch Lot: ${transaction.batchId}` : null,
+      transaction.gateSequenceNo ? `Gate Pass: ${transaction.gateSequenceNo}` : `Gate Pass: ${isDelivered ? 'Verified' : 'Awaiting Pass'}`,
+      '',
+      'Items Booked:',
+      lineSummary,
+      '',
+      `Total: ${fmt(transaction.total)} | Paid: ${fmt(totalPaid)} | Due: ${fmt(due)}`,
+      `Status: ${transaction.confirmed ? 'In Sales' : 'Booked (Pending)'}`
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(slipText).catch(() => {});
+    }
+    setCopiedSlip(true);
+    setTimeout(() => setCopiedSlip(false), 2000);
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-5 backdrop-blur-xs font-mono overflow-y-auto">
-      <div className="relative w-full max-w-3xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl flex flex-col max-h-[94vh] overflow-hidden my-auto animate-in fade-in duration-150">
+      <div className="relative w-full max-w-3xl overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl flex flex-col max-h-[94vh] overflow-hidden my-auto animate-in fade-in duration-150">
         {/* Top Header Bar */}
-        <div className="flex items-center justify-between px-3.5 sm:px-5 py-3 border-b border-[var(--steel-line)] bg-[var(--panel-raised)] shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 text-[var(--yellow)]">
+        <div className="flex items-start sm:items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-[var(--steel-line)] bg-[var(--panel-raised)] shrink-0">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="p-2 rounded-xl bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 text-[var(--yellow)] shrink-0">
               <Package size={20} />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-serif font-black text-lg text-[var(--text)] tracking-tight">
                   Order Details #{transaction.id}
                 </h3>
-                {transaction.confirmed ? (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
-                    <Check size={11} strokeWidth={2.5} /> In Sales
-                  </span>
-                ) : (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30 flex items-center gap-1">
-                    <Clock size={11} /> Booked (Pending)
-                  </span>
-                )}
-                {transaction.isJobWork && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
-                    Job Work
-                  </span>
-                )}
-                {transaction.batchId && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                    Batch: {transaction.batchId}
-                  </span>
-                )}
-                {transaction.trackingNumber && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                    Trk: {transaction.trackingNumber}
-                  </span>
-                )}
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                  transaction.confirmed
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/35'
+                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/35'
+                }`}>
+                  {transaction.confirmed ? <Check size={11} strokeWidth={2.5} /> : <Clock size={11} />}
+                  <span>{transaction.confirmed ? 'In Sales' : 'Booked (Pending)'}</span>
+                </span>
               </div>
-              <p className="text-xs text-[var(--text-dim)] flex items-center gap-2 mt-0.5">
+              <div className="text-xs text-[var(--text-dim)] flex items-center gap-1.5 flex-wrap mt-1 tabular-nums">
                 <span>{transaction.date}</span>
-                <span>·</span>
+                <span aria-hidden="true">·</span>
                 <span>{transaction.time}</span>
-                {transaction.device && (
+                {transaction.isJobWork && (
                   <>
-                    <span>·</span>
-                    <span className="text-[10px] opacity-75">{transaction.device}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-bold text-cyan-700 dark:text-cyan-400">Job Work</span>
                   </>
                 )}
-              </p>
+                {transaction.batchId && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Batch {transaction.batchId}</span>
+                  </>
+                )}
+                {transaction.trackingNumber && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Trk {transaction.trackingNumber}</span>
+                  </>
+                )}
+                {transaction.device && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[11px] opacity-80">{transaction.device}</span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-xl text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel)] transition cursor-pointer"
-            aria-label="Close details"
-          >
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopySlip}
+              className="whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[11px] font-bold text-[var(--text)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] transition cursor-pointer"
+              title="Copy formatted order summary to clipboard for WhatsApp or SMS"
+            >
+              {copiedSlip ? <CheckCheck size={13} className="text-emerald-600 dark:text-emerald-400" /> : <Copy size={13} />}
+              <span>{copiedSlip ? 'Copied!' : 'Copy Slip'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel)] transition cursor-pointer"
+              aria-label="Close details"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Modal Content */}
-        <div className="p-5 overflow-y-auto space-y-5 text-xs">
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-5 text-xs">
           {/* Customer / Factory & Dispatch Status Banner */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* Customer Information Card */}
@@ -164,7 +233,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               <div className="text-sm font-bold text-[var(--text)] font-sans">
                 {transaction.factory || 'Walk-in Customer'}
               </div>
-              <div className="flex items-center gap-2 text-[11px] text-[var(--text-dim)] flex-wrap">
+              <div className="flex items-center gap-2 text-[11px] text-[var(--text-dim)] flex-wrap tabular-nums">
                 <span>Total Items: <strong className="text-[var(--text)]">{totalItemQty || transaction.itemCount || 1} pcs</strong></span>
                 {(() => {
                   const cleanSizes = transaction.sizes
@@ -174,7 +243,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     .join(', ');
                   return cleanSizes ? (
                     <>
-                      <span>·</span>
+                      <span aria-hidden="true">·</span>
                       <span>Sizes: <strong className="text-[var(--text)]">{cleanSizes}</strong></span>
                     </>
                   ) : null;
@@ -187,7 +256,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     .join(', ');
                   return cleanColors ? (
                     <>
-                      <span>·</span>
+                      <span aria-hidden="true">·</span>
                       <span>Colors: <strong className="text-[var(--text)]">{cleanColors}</strong></span>
                     </>
                   ) : null;
@@ -198,8 +267,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             {/* Gate Pass & Dispatch Status Card */}
             <div className={`p-3.5 rounded-xl border space-y-2 ${
               isDelivered
-                ? 'bg-emerald-950/20 border-emerald-500/40'
-                : 'bg-amber-950/20 border-amber-500/40'
+                ? 'bg-emerald-500/10 dark:bg-emerald-950/20 border-emerald-500/40'
+                : 'bg-amber-500/10 dark:bg-amber-950/20 border-amber-500/40'
             }`}>
               <div className="flex items-center justify-between">
                 <span className="text-[10px] uppercase font-bold tracking-wider flex items-center gap-1 text-[var(--text-dim)]">
@@ -216,7 +285,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <div className="space-y-1 text-[11px]">
                   <div className="flex items-center justify-between">
                     <span className="text-[var(--text-dim)]">Sequence No:</span>
-                    <span className="font-bold text-amber-400 font-mono">
+                    <span className="font-bold text-amber-700 dark:text-amber-400 font-mono">
                       {transaction.gateSequenceNo || transaction.gatePass?.gateSequenceNo || 'GP-VERIFIED'}
                     </span>
                   </div>
@@ -236,7 +305,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenGatePassView(transaction)}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 font-bold hover:bg-emerald-500 hover:text-black transition flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/40 font-bold hover:bg-emerald-500 hover:text-black transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Eye size={12} />
                       <span>View Receipt Document ({isPdf ? 'PDF' : 'JPG'})</span>
@@ -245,7 +314,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <p className="text-[11px] text-amber-300 leading-relaxed">
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
                     Physical delivery receipt must be uploaded to confirm dispatch and transfer into sales ledger.
                   </p>
                   <button
@@ -268,8 +337,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <Layers size={13} className="text-[var(--yellow)]" />
                 <span>Booked Items Breakdown</span>
               </span>
-              <span className="text-[10px] text-[var(--text-dim)]">
-                {items.length} {items.length === 1 ? 'item' : 'items'} ({totalItemQty} pcs)
+              <span className="text-[10px] text-[var(--text-dim)] tabular-nums">
+                {items.length} {items.length === 1 ? 'item' : 'items'} · {totalItemQty} pcs
               </span>
             </div>
 
@@ -289,34 +358,27 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <tbody className="divide-y divide-[var(--steel-line)]/50">
                   {items.map((it, idx) => (
                     <tr key={idx} className="hover:bg-[var(--panel)] transition">
-                      <td className="px-3.5 py-2.5 text-[var(--text-dim)]">{idx + 1}</td>
+                      <td className="px-3.5 py-2.5 text-[var(--text-dim)] tabular-nums">{idx + 1}</td>
                       <td className="px-3.5 py-2.5 font-bold text-[var(--text)] font-sans">
                         <div>{it.name}</div>
                         {(it.batchId || it.trackingNumber) && (
-                          <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono font-normal">
-                            {it.batchId && (
-                              <span className="px-1.5 py-0.5 rounded bg-[var(--yellow)]/10 text-[var(--yellow)] border border-[var(--yellow)]/20">
-                                Batch: {it.batchId}
-                              </span>
-                            )}
-                            {it.trackingNumber && (
-                              <span className="px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/20">
-                                Trk: {it.trackingNumber}
-                              </span>
-                            )}
+                          <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono font-normal text-[var(--text-dim)]">
+                            {it.batchId && <span>Batch: {it.batchId}</span>}
+                            {it.batchId && it.trackingNumber && <span aria-hidden="true">·</span>}
+                            {it.trackingNumber && <span>Trk: {it.trackingNumber}</span>}
                           </div>
                         )}
                       </td>
                       <td className="px-3.5 py-2.5 text-[var(--text-dim)]">{it.size || transaction.sizes || '—'}</td>
                       <td className="px-3.5 py-2.5 text-[var(--text-dim)]">{it.color || transaction.colors || '—'}</td>
-                      <td className="px-3.5 py-2.5 text-right font-bold text-[var(--text)]">{it.qty} pcs</td>
-                      <td className="px-3.5 py-2.5 text-right text-[var(--text-dim)]">{fmt(it.rate)}</td>
-                      <td className="px-3.5 py-2.5 text-right font-bold text-[var(--yellow)]">{fmt(it.total)}</td>
+                      <td className="px-3.5 py-2.5 text-right font-bold text-[var(--text)] tabular-nums">{it.qty} pcs</td>
+                      <td className="px-3.5 py-2.5 text-right text-[var(--text-dim)] tabular-nums">{fmt(it.rate)}</td>
+                      <td className="px-3.5 py-2.5 text-right font-bold text-[var(--yellow)] tabular-nums">{fmt(it.total)}</td>
                     </tr>
                   ))}
                 </tbody>
                 <tfoot>
-                  <tr className="border-t-2 border-[var(--steel-line)] bg-[var(--panel)] font-bold text-xs">
+                  <tr className="border-t-2 border-[var(--steel-line)] bg-[var(--panel)] font-bold text-xs tabular-nums">
                     <td colSpan={4} className="px-3.5 py-2.5 text-right uppercase text-[var(--text-dim)]">Total:</td>
                     <td className="px-3.5 py-2.5 text-right text-[var(--text)]">{totalItemQty} pcs</td>
                     <td className="px-3.5 py-2.5 text-right text-[var(--text-dim)]">—</td>
@@ -334,26 +396,30 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <DollarSign size={13} className="text-[var(--yellow)]" />
                 <span>Financial & Payment Status</span>
               </span>
-              <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                isPaid ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : isPartial ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40' : 'bg-red-500/20 text-red-400 border border-red-500/40'
+              <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
+                isPaid
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/40'
+                  : isPartial
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/40'
+                  : 'bg-red-500/15 text-red-700 dark:text-red-400 border-red-500/40'
               }`}>
                 {isPaid ? 'Fully Paid' : isPartial ? 'Partially Paid' : 'Unpaid'}
               </span>
             </div>
 
             {/* Key Figure Stat Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 tabular-nums">
               <div className="p-2.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
                 <div className="text-[10px] uppercase text-[var(--text-dim)]">Gross Amount</div>
                 <div className="text-base font-bold text-[var(--yellow)] mt-0.5">{fmt(transaction.total)}</div>
               </div>
               <div className="p-2.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
                 <div className="text-[10px] uppercase text-[var(--text-dim)]">Amount Paid</div>
-                <div className="text-base font-bold text-emerald-400 mt-0.5">{fmt(totalPaid)}</div>
+                <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">{fmt(totalPaid)}</div>
               </div>
               <div className="p-2.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
                 <div className="text-[10px] uppercase text-[var(--text-dim)]">Balance Due</div>
-                <div className={`text-base font-bold mt-0.5 ${due > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                <div className={`text-base font-bold mt-0.5 ${due > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                   {fmt(due)}
                 </div>
               </div>
@@ -399,16 +465,17 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   {relevantPayments.map(p => (
                     <div
                       key={p.id}
-                      className="flex items-center justify-between p-2 rounded bg-[var(--panel)] border border-[var(--steel-line)]/50 text-[11px]"
+                      className="flex items-center justify-between p-2 rounded bg-[var(--panel)] border border-[var(--steel-line)]/50 text-[11px] tabular-nums"
                     >
                       <div className="flex items-center gap-2">
                         <span className="text-[var(--text-dim)]">{p.date}</span>
-                        <span className="px-1.5 py-0.2 rounded bg-[var(--panel-raised)] text-[var(--yellow)] font-bold text-[10px]">
+                        <span aria-hidden="true" className="text-[var(--text-dim)]">·</span>
+                        <span className="text-[var(--yellow)] font-bold text-[10px]">
                           {p.method}
                         </span>
                         {p.detail && <span className="text-[var(--text-dim)]">({p.detail})</span>}
                       </div>
-                      <div className="font-bold text-emerald-400">+{fmt(p.amount)}</div>
+                      <div className="font-bold text-emerald-600 dark:text-emerald-400">+{fmt(p.amount)}</div>
                     </div>
                   ))}
                 </div>
@@ -424,7 +491,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             <button
               type="button"
               onClick={() => onOpenInvoicePdf(transaction)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)] text-[var(--yellow)] hover:bg-[var(--yellow)] hover:text-black font-bold text-xs uppercase transition cursor-pointer"
+              className="whitespace-nowrap shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)] text-[var(--yellow)] hover:bg-[var(--yellow)] hover:text-black font-bold text-xs uppercase transition cursor-pointer"
             >
               <FileText size={13} />
               <span>Invoice PDF</span>
@@ -434,7 +501,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               type="button"
               disabled={isExportingJpg}
               onClick={handleExportJpg}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400 hover:bg-amber-500 hover:text-black font-bold text-xs uppercase transition cursor-pointer disabled:opacity-50"
+              className="whitespace-nowrap shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500 hover:text-black font-bold text-xs uppercase transition cursor-pointer disabled:opacity-50"
             >
               <ImageIcon size={13} />
               <span>{isExportingJpg ? 'Saving...' : 'Invoice JPG'}</span>
@@ -443,24 +510,64 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             <button
               type="button"
               onClick={() => printThermalReceiptDocument({ transaction, customerPayments, companyName })}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] font-bold text-xs uppercase transition cursor-pointer"
+              className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold text-xs uppercase transition cursor-pointer ${
+                thermalSummary
+                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-black'
+                  : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text)] hover:border-[var(--yellow)] hover:text-[var(--yellow)]'
+              }`}
+              title={
+                thermalSummary
+                  ? `Thermal receipt printed ${thermalSummary.count}x (Last: ${thermalSummary.lastEntry.dateStr} ${thermalSummary.lastEntry.timeStr}) — Click to reprint`
+                  : 'Generate & Print Thermal Receipt'
+              }
             >
-              <Printer size={13} />
+              {thermalSummary ? <CheckCircle2 size={13} /> : <Printer size={13} />}
               <span>Thermal Print</span>
+              {thermalSummary && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded bg-emerald-500/20 dark:bg-black/35 border border-emerald-500/30 text-[10px] font-mono tabular-nums">
+                  {thermalSummary.count}x · {thermalSummary.lastEntry.timeStr}
+                </span>
+              )}
             </button>
           </div>
 
           {/* Right Workflow Actions */}
           <div className="flex items-center gap-2 flex-wrap">
             {due > 0 && (
-              <button
-                type="button"
-                onClick={() => onOpenPayModal(transaction)}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 text-black font-bold text-xs uppercase hover:bg-emerald-400 transition cursor-pointer shadow-sm"
-              >
-                <CreditCard size={13} />
-                <span>Record Payment (Due: {fmt(due)})</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenPayModal(transaction)}
+                  className="whitespace-nowrap shrink-0 flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 text-black font-bold text-xs uppercase hover:bg-emerald-400 transition cursor-pointer shadow-sm tabular-nums"
+                >
+                  <CreditCard size={13} />
+                  <span>Record Payment (Due: {fmt(due)})</span>
+                </button>
+
+                {!confirmingNil ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingNil(true)}
+                    className="whitespace-nowrap shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-red-600 dark:hover:text-red-400 hover:border-red-500/50 text-xs font-bold uppercase transition cursor-pointer"
+                    title="Mark remaining balance as settled/nil"
+                  >
+                    <Ban size={12} />
+                    <span>Write Off (Nil)</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNilOrder(transaction.id);
+                      setConfirmingNil(false);
+                    }}
+                    className="whitespace-nowrap shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold uppercase hover:bg-red-500 transition cursor-pointer"
+                  >
+                    <Check size={12} />
+                    <span>Confirm Nil</span>
+                  </button>
+                )}
+              </>
             )}
 
             {!transaction.confirmed && (
@@ -473,9 +580,9 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     onConfirmOrder(transaction.id);
                   }
                 }}
-                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-bold text-xs uppercase transition cursor-pointer ${
+                className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-bold text-xs uppercase transition cursor-pointer ${
                   isDelivered
-                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500 hover:bg-emerald-500 hover:text-black'
+                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500 hover:bg-emerald-500 hover:text-black'
                     : 'bg-amber-500 text-black hover:bg-amber-400 shadow-sm'
                 }`}
               >
@@ -487,7 +594,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 rounded-lg border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel)] text-xs font-bold uppercase transition cursor-pointer"
+              className="whitespace-nowrap shrink-0 px-3.5 py-1.5 rounded-lg border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel)] text-xs font-bold uppercase transition cursor-pointer"
             >
               Close
             </button>

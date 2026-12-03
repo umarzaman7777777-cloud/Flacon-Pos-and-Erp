@@ -218,8 +218,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <FolderDown size={16} className="shrink-0" />
               {renderBilingual('Exports & Archive', 'محفوظ فائلز و ریکارڈ')}
             </div>
-            <span className={`text-[9px] px-1.5 py-0.2 rounded font-mono font-bold uppercase shrink-0 ml-1 ${
-              currentView === 'exports' ? 'bg-black text-[var(--yellow)]' : 'bg-amber-400/20 text-amber-300'
+            <span className={`text-[10px] font-mono font-bold uppercase shrink-0 ml-1 ${
+              currentView === 'exports' ? 'text-black' : 'text-[var(--yellow)]'
             }`}>
               JPG/PDF
             </span>

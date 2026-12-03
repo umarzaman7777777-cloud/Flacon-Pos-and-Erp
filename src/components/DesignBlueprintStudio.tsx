@@ -2127,7 +2127,7 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                     <label className="text-xs font-mono font-bold uppercase text-[var(--text-dim)] block mb-1.5">
                       Fastener Through-Hole Diameter
                     </label>
-                    <div className="grid grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {HOLE_SIZE_OPTIONS.map(size => (
                         <button
                           key={size}
@@ -2148,7 +2148,7 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1.5">
                       <span className="text-xs font-bold text-[var(--text)] block font-mono">
                         Top Hole Count
@@ -2235,7 +2235,7 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                     <label className="text-xs font-mono font-bold uppercase text-[var(--text-dim)] block mb-1.5">
                       Fan Application Type
                     </label>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() => setSpecs(prev => ({
@@ -2311,7 +2311,7 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
                       <button
                         type="button"
                         onClick={() => setSpecs(prev => ({ ...prev, threadType: 'without_thread' }))}
@@ -2415,7 +2415,7 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                           <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block mb-1">
                             Cotter Pin Type
                           </span>
-                          <div className="grid grid-cols-3 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             {[
                               { id: 'split_cotter', label: 'Split Cotter Pin', desc: 'DIN 94 dual prong' },
                               { id: 'hairpin_r_clip', label: 'R-Clip Hairpin', desc: 'DIN 11024 spring wire' },
@@ -2438,7 +2438,7 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block mb-1">
                               Pin Diameter (mm)
@@ -2488,7 +2488,7 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                           <span className="text-[10px] text-[var(--text-dim)] uppercase font-bold block mb-1">
                             Pin Material Specification
                           </span>
-                          <div className="grid grid-cols-3 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             {[
                               { id: 'zinc_plated_steel', label: 'Zinc Plated Steel' },
                               { id: 'stainless_steel', label: 'Stainless Steel 304' },

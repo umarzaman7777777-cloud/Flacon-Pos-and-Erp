@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Factory as FactoryIcon,
   Phone,
@@ -8,7 +8,18 @@ import {
   Trash2,
   Plus,
   Image as ImageIcon,
-  Sliders
+  Sliders,
+  Search,
+  LayoutGrid,
+  List,
+  ArrowUpDown,
+  Banknote,
+  Calendar,
+  AlertTriangle,
+  CheckCircle2,
+  X,
+  Scale,
+  Receipt
 } from 'lucide-react';
 import {
   Factory,
@@ -48,6 +59,12 @@ interface FactoriesViewProps {
   onOpenCustomLedgerDetail: (cl: CustomLedger) => void;
 }
 
+type DirectoryFilter = 'all' | 'owing' | 'advance' | 'settled';
+type DirectorySort = 'highest_due' | 'lowest_balance' | 'name_asc' | 'most_active';
+type DirectoryLayout = 'cards' | 'table';
+type LedgerEntryMode = 'payment' | 'debit' | 'adjustment';
+type LedgerEntryFilter = 'all' | 'debits' | 'credits';
+
 export const FactoriesView: React.FC<FactoriesViewProps> = ({
   factories = [],
   customerLedgers = [],
@@ -64,14 +81,30 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
   onAddCustomLedger,
   onOpenCustomLedgerDetail
 }) => {
-  // Factory Modal State
+  // Directory Controls
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<DirectoryFilter>('all');
+  const [sortBy, setSortBy] = useState<DirectorySort>('highest_due');
+  const [layoutMode, setLayoutMode] = useState<DirectoryLayout>('cards');
+
+  // Factory Add / Edit Modal State
   const [factoryModalOpen, setFactoryModalOpen] = useState(false);
   const [editingFactory, setEditingFactory] = useState<Factory | null>(null);
   const [fname, setFname] = useState('');
   const [flocation, setFlocation] = useState('');
   const [fcontact, setFcontact] = useState('');
 
-  // Add Entry Form inside Ledger Modal
+  // In-App Delete Factory Confirmation Modal
+  const [confirmDeleteFactoryName, setConfirmDeleteFactoryName] = useState<string | null>(null);
+
+  // Ledger Detail Modal Filters & Entry Composer State
+  const [entryMode, setEntryMode] = useState<LedgerEntryMode>('payment');
+  const [entryFilter, setEntryFilter] = useState<LedgerEntryFilter>('all');
+  const [entrySearch, setEntrySearch] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
+  const [entryDate, setEntryDate] = useState(todayISO());
   const [entryDesc, setEntryDesc] = useState('');
   const [entryDebit, setEntryDebit] = useState('');
   const [entryCredit, setEntryCredit] = useState('');
@@ -83,13 +116,15 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
   const [entryChequeNo, setEntryChequeNo] = useState('');
   const [entryDetail, setEntryDetail] = useState('');
   const [entryTax, setEntryTax] = useState('0');
-  const [entryDate] = useState(todayISO());
+  const [entryErrorMsg, setEntryErrorMsg] = useState<string | null>(null);
   const [showExtendedPaymentFields, setShowExtendedPaymentFields] = useState(false);
 
   // Column Customizer & Studio State
   const [isStudioOpen, setIsStudioOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<CustomerLedgerEntry | null>(null);
-  const [colConfig, setColConfig] = useState<LedgerColumnConfig>(() => getStoredLedgerColumnConfig('customer', DEFAULT_LEDGER_COLUMNS));
+  const [colConfig, setColConfig] = useState<LedgerColumnConfig>(() =>
+    getStoredLedgerColumnConfig('customer', DEFAULT_LEDGER_COLUMNS)
+  );
 
   const handleUpdateColConfig = (newCfg: LedgerColumnConfig) => {
     setColConfig(newCfg);
@@ -102,11 +137,95 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
 
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
 
-  const getFactoryBalance = (name: string) => {
-    const acc = customerLedgers.find(cl => cl.name === name);
-    if (!acc) return 0;
-    return acc.entries.reduce((sum, e) => sum + (e.debit || 0) - (e.credit || 0), 0);
-  };
+  // Enrich factories with live accounting metrics
+  const enrichedFactories = useMemo(() => {
+    return factories.map(f => {
+      const acc = customerLedgers.find(cl => cl.name === f.name);
+      const entries = acc?.entries || [];
+      const details = computeCustomerLedgerDetails(entries);
+      const lastEntry = entries.length > 0 ? entries[entries.length - 1] : null;
+      return {
+        factory: f,
+        entriesCount: entries.length,
+        totalDebit: details.totalDebits,
+        totalCredit: details.totalCredits,
+        balance: details.netBalance,
+        status: details.status,
+        lastDate: lastEntry?.date || null
+      };
+    });
+  }, [factories, customerLedgers]);
+
+  // Portfolio Summary Metrics
+  const portfolioStats = useMemo(() => {
+    let totalReceivable = 0;
+    let owingCount = 0;
+    let totalAdvance = 0;
+    let advanceCount = 0;
+    let totalBilled = 0;
+    let totalCollected = 0;
+
+    enrichedFactories.forEach(item => {
+      totalBilled += item.totalDebit;
+      totalCollected += item.totalCredit;
+      if (item.balance > 0) {
+        totalReceivable += item.balance;
+        owingCount += 1;
+      } else if (item.balance < 0) {
+        totalAdvance += Math.abs(item.balance);
+        advanceCount += 1;
+      }
+    });
+
+    const totalCustomerSteelKg = (customLedgersList || []).reduce(
+      (sum, cl) => sum + (cl.selfWeightStock || 0),
+      0
+    );
+    const collectionPct = totalBilled > 0 ? Math.min(100, Math.round((totalCollected / totalBilled) * 100)) : 0;
+
+    return {
+      totalReceivable,
+      owingCount,
+      totalAdvance,
+      advanceCount,
+      totalBilled,
+      totalCollected,
+      collectionPct,
+      customCount: (customLedgersList || []).length,
+      totalCustomerSteelKg
+    };
+  }, [enrichedFactories, customLedgersList]);
+
+  // Filtered & Sorted Factories
+  const filteredFactories = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return enrichedFactories
+      .filter(item => {
+        if (statusFilter === 'owing' && item.balance <= 0) return false;
+        if (statusFilter === 'advance' && item.balance >= 0) return false;
+        if (statusFilter === 'settled' && item.balance !== 0) return false;
+        if (!q) return true;
+        return (
+          item.factory.name.toLowerCase().includes(q) ||
+          (item.factory.location || '').toLowerCase().includes(q) ||
+          (item.factory.contact || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (sortBy === 'highest_due') return b.balance - a.balance;
+        if (sortBy === 'lowest_balance') return a.balance - b.balance;
+        if (sortBy === 'most_active') return b.entriesCount - a.entriesCount;
+        return a.factory.name.localeCompare(b.factory.name);
+      });
+  }, [enrichedFactories, searchQuery, statusFilter, sortBy]);
+
+  // Filtered Custom Ledgers
+  const filteredCustomLedgers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = customLedgersList || [];
+    if (!q) return list;
+    return list.filter(cl => cl.name.toLowerCase().includes(q));
+  }, [customLedgersList, searchQuery]);
 
   const handleOpenAddFactory = () => {
     setEditingFactory(null);
@@ -125,6 +244,17 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
     setFactoryModalOpen(true);
   };
 
+  const handleOpenFactoryLedger = (factoryName: string, mode: LedgerEntryMode = 'payment') => {
+    setEntryMode(mode);
+    setEntryFilter('all');
+    setEntrySearch('');
+    setDateFrom('');
+    setDateTo('');
+    setEntryDate(todayISO());
+    setEntryErrorMsg(null);
+    onSelectLedgerFactory(factoryName);
+  };
+
   const handleSaveFactorySubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!fname.trim()) return;
@@ -139,21 +269,90 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
     setFactoryModalOpen(false);
   };
 
+  // Active Ledger Account Calculations
+  const activeAccount = customerLedgers.find(cl => cl.name === selectedLedgerFactory);
+  const activeLedgerDetails = useMemo(
+    () => computeCustomerLedgerDetails(activeAccount?.entries || []),
+    [activeAccount]
+  );
+  const activeBalance = activeLedgerDetails.netBalance;
+
+  const filteredLedgerEntries = useMemo(() => {
+    const q = entrySearch.trim().toLowerCase();
+    return activeLedgerDetails.entriesWithBalance.filter(e => {
+      if (entryFilter === 'debits' && !(e.debit > 0)) return false;
+      if (entryFilter === 'credits' && !(e.credit > 0)) return false;
+      if (dateFrom && e.date < dateFrom) return false;
+      if (dateTo && e.date > dateTo) return false;
+      if (!q) return true;
+      return (
+        (e.desc || '').toLowerCase().includes(q) ||
+        (e.method || '').toLowerCase().includes(q) ||
+        (e.bankName || '').toLowerCase().includes(q) ||
+        (e.chequeNo || '').toLowerCase().includes(q) ||
+        (e.paidBy || '').toLowerCase().includes(q) ||
+        (e.paidTo || '').toLowerCase().includes(q) ||
+        (e.detail || '').toLowerCase().includes(q)
+      );
+    });
+  }, [activeLedgerDetails.entriesWithBalance, entryFilter, entrySearch, dateFrom, dateTo]);
+
+  const filteredTotals = useMemo(() => {
+    let debit = 0;
+    let credit = 0;
+    filteredLedgerEntries.forEach(e => {
+      debit += e.debit || 0;
+      credit += e.credit || 0;
+    });
+    return { debit, credit, net: debit - credit };
+  }, [filteredLedgerEntries]);
+
+  const handleSettleFullBalance = () => {
+    if (activeBalance <= 0) return;
+    setEntryMode('payment');
+    setEntryCredit(String(activeBalance));
+    setEntryDebit('');
+    if (!entryDesc.trim()) {
+      setEntryDesc('Full Balance Settlement');
+    }
+    setEntryErrorMsg(null);
+  };
+
   const handleAddEntrySubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLedgerFactory) return;
-    const debit = parseFloat(entryDebit) || 0;
-    const credit = parseFloat(entryCredit) || 0;
-    if (debit <= 0 && credit <= 0) return;
 
-    const taxPercent = parseFloat(entryTax) || 0;
+    const debit = entryMode === 'payment' ? 0 : parseFloat(entryDebit) || 0;
+    const credit = entryMode === 'debit' ? 0 : parseFloat(entryCredit) || 0;
+
+    if (debit <= 0 && credit <= 0) {
+      setEntryErrorMsg(
+        entryMode === 'payment'
+          ? 'Enter a payment amount greater than zero.'
+          : entryMode === 'debit'
+          ? 'Enter a billed/debit amount greater than zero.'
+          : 'Enter either a Debit or Credit amount greater than zero.'
+      );
+      return;
+    }
+
+    setEntryErrorMsg(null);
+    const taxPercent = debit > 0 ? parseFloat(entryTax) || 0 : 0;
     const taxAmt = debit > 0 && taxPercent > 0 ? Math.round((debit * taxPercent) / 100) : 0;
+    const finalDebit = debit > 0 && taxAmt > 0 ? debit + taxAmt : debit;
+
+    const defaultDesc =
+      entryMode === 'payment'
+        ? `Payment Received (${entryMethod})`
+        : entryMode === 'debit'
+        ? 'Invoice / Work Billed'
+        : 'Adjustment entry';
 
     onAddLedgerEntry(selectedLedgerFactory, {
-      date: entryDate,
+      date: entryDate || todayISO(),
       time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
-      desc: entryDesc.trim() || 'Adjustment entry',
-      debit,
+      desc: entryDesc.trim() || defaultDesc,
+      debit: finalDebit,
       credit,
       method: credit > 0 || entryMethod !== 'Cash' ? entryMethod : undefined,
       paidBy: entryPaidBy.trim() || undefined,
@@ -175,34 +374,33 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
     setEntryAccountNumber('');
     setEntryBankName('');
     setEntryChequeNo('');
+    setEntryTax('0');
   };
 
-  const activeAccount = customerLedgers.find(cl => cl.name === selectedLedgerFactory);
-  const activeBalance = activeAccount
-    ? activeAccount.entries.reduce((s, e) => s + (e.debit || 0) - (e.credit || 0), 0)
-    : 0;
+  const getExportEntries = () =>
+    filteredLedgerEntries.length > 0 || entryFilter !== 'all' || entrySearch.trim() || dateFrom || dateTo
+      ? filteredLedgerEntries
+      : activeLedgerDetails.entriesWithBalance;
 
   const handleExportLedgerCSV = (customCols?: LedgerColumnConfig) => {
-    if (!activeAccount) return;
+    if (!selectedLedgerFactory) return;
     const effectiveCols = customCols || colConfig;
-    const details = computeCustomerLedgerDetails(activeAccount.entries);
-    const { headers, rows } = buildLedgerExportTableData(details.entriesWithBalance, effectiveCols);
+    const { headers, rows } = buildLedgerExportTableData(getExportEntries(), effectiveCols);
     const footer = `\r\nTotal Balance Due: ${fmt(activeBalance)}\r\nEnglish: ${amountInWordsEnglish(
       activeBalance
     )}\r\nUrdu: ${amountInWordsUrdu(activeBalance)}`;
-    downloadCSV(`${activeAccount.name}_Ledger`, headers, rows, footer);
+    downloadCSV(`${selectedLedgerFactory}_Ledger`, headers, rows, footer);
   };
 
   const handleExportLedgerPDF = (customCols?: LedgerColumnConfig, exportDocConfig?: Partial<ExportDocumentConfig>) => {
-    if (!activeAccount) return;
+    if (!selectedLedgerFactory) return;
     const effectiveCols = customCols || colConfig;
-    const details = computeCustomerLedgerDetails(activeAccount.entries);
-    const { headers, rows } = buildLedgerExportTableData(details.entriesWithBalance, effectiveCols);
+    const { headers, rows } = buildLedgerExportTableData(getExportEntries(), effectiveCols);
     exportTablePDF(
-      `${activeAccount.name} — Customer Ledger`,
+      `${selectedLedgerFactory} — Customer Ledger`,
       headers,
       rows,
-      `${activeAccount.name}_Ledger`,
+      `${selectedLedgerFactory}_Ledger`,
       exportDocConfig?.orientation || 'landscape',
       companyName,
       exportDocConfig?.subtitle || 'Fan Accessories · Gujrat',
@@ -212,137 +410,430 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
   };
 
   const handleExportLedgerJPG = (customCols?: LedgerColumnConfig, exportDocConfig?: Partial<ExportDocumentConfig>) => {
-    if (!activeAccount) return;
+    if (!selectedLedgerFactory) return;
     const effectiveCols = customCols || colConfig;
-    const details = computeCustomerLedgerDetails(activeAccount.entries);
-    const { headers, rows } = buildLedgerExportTableData(details.entriesWithBalance, effectiveCols);
+    const { headers, rows } = buildLedgerExportTableData(getExportEntries(), effectiveCols);
     exportTableJPG(
-      `${activeAccount.name} — Customer Ledger`,
+      `${selectedLedgerFactory} — Customer Ledger`,
       headers,
       rows,
-      `${activeAccount.name}_Ledger`,
+      `${selectedLedgerFactory}_Ledger`,
       companyName,
       exportDocConfig?.subtitle || 'Authorized Factory Customer Ledger Account',
-      exportDocConfig?.customNote || `Net Balance: ${fmt(activeBalance)} (${activeBalance > 0 ? 'Receivable' : activeBalance < 0 ? 'Advance' : 'Settled'})`,
+      exportDocConfig?.customNote ||
+        `Net Balance: ${fmt(activeBalance)} (${activeBalance > 0 ? 'Receivable' : activeBalance < 0 ? 'Advance' : 'Settled'})`,
       exportDocConfig
     );
   };
 
+  const debitPreviewNum = parseFloat(entryDebit) || 0;
+  const taxPreviewPct = parseFloat(entryTax) || 0;
+  const taxPreviewAmt = debitPreviewNum > 0 && taxPreviewPct > 0 ? Math.round((debitPreviewNum * taxPreviewPct) / 100) : 0;
+
   return (
-    <div className="space-y-6 max-w-full overflow-x-hidden break-words">
+    <div className="space-y-6 max-w-full overflow-x-hidden break-words pb-16">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--steel-line)] pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--steel-line)] pb-4">
         <div>
-          <h2 className="font-serif font-black text-xl text-[var(--text)]">{t('factories_title')}</h2>
-          <p className="text-xs text-[var(--text-dim)]">{t('factories_sub')}</p>
+          <h2 className="font-serif font-black text-xl sm:text-2xl text-[var(--text)] tracking-tight">
+            {t('factories_title')}
+          </h2>
+          <p className="text-xs text-[var(--text-dim)] mt-0.5">{t('factories_sub')}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenAddFactory}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--yellow)] text-black font-bold text-xs uppercase shadow transition active:scale-95"
-        >
-          <Plus size={14} />
-          <span>{t('add_factory')}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCustomLedgerModalOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-[var(--yellow)] text-xs font-semibold text-[var(--text)] transition cursor-pointer whitespace-nowrap"
+          >
+            <Scale size={14} className="text-[var(--yellow)]" />
+            <span>Add Job-Work Ledger</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenAddFactory}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--yellow)] hover:opacity-90 text-black font-bold text-xs shadow-xs transition active:scale-95 cursor-pointer whitespace-nowrap"
+          >
+            <Plus size={14} />
+            <span>{t('add_factory')}</span>
+          </button>
+        </div>
       </div>
 
-      {/* Factories Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-        {factories.map(f => {
-          const bal = getFactoryBalance(f.name);
-          const isOwed = bal > 0;
-          const isAdvance = bal < 0;
+      {/* Portfolio Accounting Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="rounded-xl border border-[var(--steel-line)] bg-[var(--panel)] p-4">
+          <div className="text-[11px] font-medium text-[var(--text-dim)]">Total Receivables Owed</div>
+          <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[var(--red)] mt-1">
+            {fmt(portfolioStats.totalReceivable)}
+          </div>
+          <div className="text-[11px] text-[var(--text-dim)] mt-1">
+            {portfolioStats.owingCount} active owing part{portfolioStats.owingCount === 1 ? 'y' : 'ies'}
+          </div>
+        </div>
 
-          return (
-            <div
-              key={f.name}
-              className="bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] rounded-xl p-4 flex flex-col justify-between gap-3 shadow-sm transition group"
+        <div className="rounded-xl border border-[var(--steel-line)] bg-[var(--panel)] p-4">
+          <div className="text-[11px] font-medium text-[var(--text-dim)]">Advance Credit Held</div>
+          <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[var(--green)] mt-1">
+            {fmt(portfolioStats.totalAdvance)}
+          </div>
+          <div className="text-[11px] text-[var(--text-dim)] mt-1">
+            {portfolioStats.advanceCount} account{portfolioStats.advanceCount === 1 ? '' : 's'} in credit
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[var(--steel-line)] bg-[var(--panel)] p-4">
+          <div className="text-[11px] font-medium text-[var(--text-dim)]">Collection Rate</div>
+          <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[var(--text)] mt-1">
+            {portfolioStats.collectionPct}%
+          </div>
+          <div className="text-[11px] text-[var(--text-dim)] font-mono tabular-nums mt-1 truncate">
+            {fmt(portfolioStats.totalCollected)} / {fmt(portfolioStats.totalBilled)}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[var(--steel-line)] bg-[var(--panel)] p-4">
+          <div className="text-[11px] font-medium text-[var(--text-dim)]">Job-Work Steel Held</div>
+          <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[var(--yellow)] mt-1">
+            {portfolioStats.totalCustomerSteelKg.toFixed(1)} kg
+          </div>
+          <div className="text-[11px] text-[var(--text-dim)] mt-1">
+            {portfolioStats.customCount} specific job ledger{portfolioStats.customCount === 1 ? '' : 's'}
+          </div>
+        </div>
+      </div>
+
+      {/* Unified Search, Filter, Sort & Layout Toolbar */}
+      <div className="rounded-xl border border-[var(--steel-line)] bg-[var(--panel)] p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-1 flex-wrap items-center gap-2 min-w-0">
+          <div className="relative flex-1 min-w-0 w-full sm:min-w-[200px]">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              placeholder="Search factory, location, phone, or specific ledger..."
+              className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-9 pr-8 py-2 text-xs text-[var(--text)] placeholder-[var(--text-dim)] focus:outline-none focus:border-[var(--yellow)]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          {/* Segmented Status Filter */}
+          <div className="inline-flex items-center p-1 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] overflow-x-auto max-w-full">
+            {(
+              [
+                { id: 'all', label: `All (${factories.length})` },
+                { id: 'owing', label: `Owing (${portfolioStats.owingCount})` },
+                { id: 'advance', label: `Advance (${portfolioStats.advanceCount})` },
+                { id: 'settled', label: 'Settled' }
+              ] as const
+            ).map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  statusFilter === tab.id
+                    ? 'bg-[var(--yellow)] text-black font-bold shadow-xs'
+                    : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs">
+            <ArrowUpDown size={12} className="text-[var(--text-dim)]" />
+            <select
+              value={sortBy}
+              onChange={e => setSortBy(e.target.value as DirectorySort)}
+              className="bg-transparent text-xs text-[var(--text)] focus:outline-none cursor-pointer"
             >
-              {/* Card Action Buttons */}
-              <div className="flex items-center justify-between">
-                <div className="w-8 h-8 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-center text-[var(--yellow)]">
-                  <FactoryIcon size={16} />
-                </div>
-                <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100">
-                  <button
-                    type="button"
-                    onClick={e => handleOpenEditFactory(f, e)}
-                    className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:text-[var(--yellow)] transition"
-                    title="Edit"
-                  >
-                    <Edit2 size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (confirm((t('confirm_delete_factory') || 'Delete factory {name}?').replace('{name}', f.name))) {
-                        onDeleteFactory(f.name);
-                      }
-                    }}
-                    className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:text-red-400 transition"
-                    title="Delete"
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                </div>
-              </div>
+              <option value="highest_due" className="bg-[var(--panel)] text-[var(--text)]">Highest Receivable</option>
+              <option value="name_asc" className="bg-[var(--panel)] text-[var(--text)]">Name (A–Z)</option>
+              <option value="most_active" className="bg-[var(--panel)] text-[var(--text)]">Most Entries</option>
+              <option value="lowest_balance" className="bg-[var(--panel)] text-[var(--text)]">Advance / Lowest</option>
+            </select>
+          </div>
 
-              {/* Information */}
-              <div className="space-y-1">
-                <h4 className="font-semibold text-sm text-[var(--text)]">{f.name}</h4>
-                <div className="flex items-center gap-1.5 text-xs text-[var(--text-dim)]">
-                  <MapPin size={12} className="shrink-0 text-[var(--yellow)]" />
-                  <span className="truncate">{f.location}</span>
-                </div>
-                <div className="flex items-center gap-1.5 text-xs text-[var(--text-dim)]">
-                  <Phone size={12} className="shrink-0 text-[var(--yellow)]" />
-                  <span className="truncate">{f.contact}</span>
-                </div>
-              </div>
-
-              {/* Balance & View Ledger trigger */}
-              <div className="pt-2 border-t border-[var(--steel-line)] flex items-center justify-between font-mono">
-                <div className="text-xs">
-                  <span
-                    className={`font-bold ${
-                      isOwed ? 'text-[var(--red)]' : isAdvance ? 'text-[var(--green)]' : 'text-[var(--text-dim)]'
-                    }`}
-                  >
-                    {fmt(Math.abs(bal))}
-                  </span>{' '}
-                  <span className="text-[10px] text-[var(--text-dim)]">
-                    ({isOwed ? t('owed') : isAdvance ? t('advance') : t('settled')})
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => onSelectLedgerFactory(f.name)}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--panel-raised)] hover:bg-[var(--yellow)] hover:text-black border border-[var(--steel-line)] text-xs font-semibold transition"
-                >
-                  <FileText size={11} />
-                  <span>Ledger</span>
-                </button>
-              </div>
-            </div>
-          );
-        })}
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+            <button
+              type="button"
+              onClick={() => setLayoutMode('cards')}
+              className={`p-1.5 rounded-md transition cursor-pointer ${
+                layoutMode === 'cards' ? 'bg-[var(--yellow)] text-black' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+              }`}
+              title="Directory Cards View"
+            >
+              <LayoutGrid size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayoutMode('table')}
+              className={`p-1.5 rounded-md transition cursor-pointer ${
+                layoutMode === 'table' ? 'bg-[var(--yellow)] text-black' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+              }`}
+              title="Compact Accounting Table View"
+            >
+              <List size={14} />
+            </button>
+          </div>
+        </div>
       </div>
 
-      {/* Section: Custom Ledgers (Factory per Labour Ledger) */}
-      <div className="pt-6 border-t border-[var(--steel-line)]">
-        <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+      {/* Factories Directory: Empty State, Cards View, or Accounting Table View */}
+      {filteredFactories.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[var(--steel-line)] bg-[var(--panel)] p-8 text-center space-y-2">
+          <FactoryIcon size={28} className="mx-auto text-[var(--text-dim)] opacity-60" />
+          <div className="text-sm font-bold text-[var(--text)]">
+            {factories.length === 0 ? 'No Customer Factories Added Yet' : 'No Matching Accounts'}
+          </div>
+          <p className="text-xs text-[var(--text-dim)] max-w-md mx-auto">
+            {factories.length === 0
+              ? 'Add your first customer factory account to track invoices, payments, and running Khata balances.'
+              : 'No factory accounts match your current search or balance filter.'}
+          </p>
+          {factories.length === 0 ? (
+            <button
+              type="button"
+              onClick={handleOpenAddFactory}
+              className="mt-2 px-4 py-2 rounded-lg bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer"
+            >
+              Add First Factory
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setStatusFilter('all');
+              }}
+              className="mt-2 px-3.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-semibold text-[var(--text)] cursor-pointer"
+            >
+              Reset Filters
+            </button>
+          )}
+        </div>
+      ) : layoutMode === 'cards' ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+          {filteredFactories.map(({ factory: f, balance, totalDebit, totalCredit, entriesCount, lastDate }) => {
+            const isOwed = balance > 0;
+            const isAdvance = balance < 0;
+
+            return (
+              <div
+                key={f.name}
+                onClick={() => handleOpenFactoryLedger(f.name, isOwed ? 'payment' : 'debit')}
+                className="bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] rounded-xl p-4 flex flex-col justify-between gap-3 transition group cursor-pointer"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h4 className="font-bold text-sm text-[var(--text)] group-hover:text-[var(--yellow)] transition-colors truncate">
+                        {f.name}
+                      </h4>
+                      <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-dim)] mt-0.5 truncate">
+                        <MapPin size={11} className="shrink-0" />
+                        <span className="truncate">{f.location}</span>
+                        <span aria-hidden="true">·</span>
+                        <Phone size={11} className="shrink-0" />
+                        <span className="truncate">{f.contact}</span>
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={e => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={e => handleOpenEditFactory(f, e)}
+                        className="p-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] transition cursor-pointer"
+                        title="Edit factory info"
+                      >
+                        <Edit2 size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteFactoryName(f.name)}
+                        className="p-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-rose-400 transition cursor-pointer"
+                        title="Move factory to Recycle Bin"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Clean Numeric Summary */}
+                  <div className="pt-2 border-t border-[var(--steel-line)]/70 flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                    <div>
+                      <div
+                        className={`text-base font-bold ${
+                          isOwed ? 'text-[var(--red)]' : isAdvance ? 'text-[var(--green)]' : 'text-[var(--text-dim)]'
+                        }`}
+                      >
+                        {fmt(Math.abs(balance))}
+                      </div>
+                      <div className="text-[11px] font-sans text-[var(--text-dim)]">
+                        {isOwed ? `${t('owed')} (Dr)` : isAdvance ? `${t('advance')} (Cr)` : t('settled')}
+                      </div>
+                    </div>
+
+                    <div className="text-right text-[11px] text-[var(--text-dim)]">
+                      <div>{entriesCount} entr{entriesCount === 1 ? 'y' : 'ies'}</div>
+                      <div>{lastDate || 'No activity'}</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Card Actions */}
+                <div
+                  className="pt-2 border-t border-[var(--steel-line)] flex items-center justify-between gap-2"
+                  onClick={e => e.stopPropagation()}
+                >
+                  <div className="text-[10.5px] font-mono tabular-nums text-[var(--text-dim)] truncate">
+                    Dr {fmt(totalDebit)} · Cr {fmt(totalCredit)}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isOwed && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenFactoryLedger(f.name, 'payment')}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500 hover:text-black text-emerald-400 text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                      >
+                        Pay
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenFactoryLedger(f.name, isOwed ? 'payment' : 'debit')}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] hover:bg-[var(--yellow)] hover:text-black border border-[var(--steel-line)] text-xs font-semibold text-[var(--text)] transition cursor-pointer whitespace-nowrap"
+                    >
+                      <FileText size={12} />
+                      <span>Ledger</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* Compact High-Density Accounting Table View */
+        <div className="rounded-xl border border-[var(--steel-line)] bg-[var(--panel)] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse min-w-[780px]">
+              <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] border-b border-[var(--steel-line)] text-[11px]">
+                <tr>
+                  <th className="py-2.5 px-3 font-semibold">Factory / Customer</th>
+                  <th className="py-2.5 px-3 font-semibold">Location & Contact</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">Billed (Dr)</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">Paid (Cr)</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">Net Balance</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">Last Entry</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--steel-line)]">
+                {filteredFactories.map(({ factory: f, balance, totalDebit, totalCredit, entriesCount, lastDate }) => {
+                  const isOwed = balance > 0;
+                  const isAdvance = balance < 0;
+                  return (
+                    <tr
+                      key={f.name}
+                      onClick={() => handleOpenFactoryLedger(f.name, isOwed ? 'payment' : 'debit')}
+                      className="hover:bg-[var(--panel-raised)]/60 transition cursor-pointer"
+                    >
+                      <td className="py-2.5 px-3 font-semibold text-[var(--text)]">
+                        <div>{f.name}</div>
+                        <div className="text-[11px] font-normal text-[var(--text-dim)]">
+                          {entriesCount} ledger entr{entriesCount === 1 ? 'y' : 'ies'}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-[var(--text-dim)]">
+                        <div>{f.location}</div>
+                        <div className="text-[11px] font-mono tabular-nums">{f.contact}</div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--red)]">
+                        {fmt(totalDebit)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--green)]">
+                        {fmt(totalCredit)}
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono tabular-nums font-bold ${
+                          isOwed ? 'text-[var(--red)]' : isAdvance ? 'text-[var(--green)]' : 'text-[var(--text-dim)]'
+                        }`}
+                      >
+                        {fmt(Math.abs(balance))}{' '}
+                        <span className="text-[10px] font-normal">
+                          {isOwed ? 'Dr' : isAdvance ? 'Cr' : 'Nil'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--text-dim)] whitespace-nowrap">
+                        {lastDate || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenFactoryLedger(f.name, 'payment')}
+                            className="px-2.5 py-1 rounded-md bg-[var(--yellow)] text-black font-bold text-[11px] cursor-pointer"
+                          >
+                            Open
+                          </button>
+                          <button
+                            type="button"
+                            onClick={e => handleOpenEditFactory(f, e)}
+                            className="p-1.5 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] cursor-pointer"
+                            title="Edit factory"
+                          >
+                            <Edit2 size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteFactoryName(f.name)}
+                            className="p-1.5 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-rose-400 cursor-pointer"
+                            title="Delete factory"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Section: Custom Job-Work Ledgers */}
+      <div className="pt-6 border-t border-[var(--steel-line)] space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
           <div>
-            <h3 className="font-serif font-bold text-base text-[var(--text)]">
-              {t('custom_ledgers_title')}
-            </h3>
+            <h3 className="font-serif font-bold text-base text-[var(--text)]">{t('custom_ledgers_title')}</h3>
             <p className="text-xs text-[var(--text-dim)]">{t('custom_ledgers_sub')}</p>
           </div>
           <button
             type="button"
             onClick={() => setCustomLedgerModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] text-xs font-mono font-semibold text-[var(--text-dim)] hover:text-[var(--yellow)] transition"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] text-xs font-semibold text-[var(--text)] hover:border-[var(--yellow)] transition cursor-pointer whitespace-nowrap"
           >
             <Plus size={13} />
             <span>Add Specific Ledger</span>
@@ -350,33 +841,44 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
         </div>
 
         {(customLedgersList || []).length === 0 ? (
-          <div className="p-6 rounded-xl border border-dashed border-[var(--steel-line)] text-center text-xs font-mono text-[var(--text-dim)]">
-            No specific job-work or ancillary customer ledgers created yet. Click "+ Add Specific Ledger" to track custom factory production and self-weight materials.
+          <div className="p-6 rounded-xl border border-dashed border-[var(--steel-line)] text-center text-xs text-[var(--text-dim)]">
+            No specific job-work or customer-material ledgers created yet. Click &ldquo;Add Specific Ledger&rdquo; to track custom fabrication and allocated customer steel weight.
+          </div>
+        ) : filteredCustomLedgers.length === 0 ? (
+          <div className="p-4 rounded-xl border border-dashed border-[var(--steel-line)] text-center text-xs text-[var(--text-dim)]">
+            No specific job-work ledgers match &ldquo;{searchQuery}&rdquo;.
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-            {(customLedgersList || []).map(cl => {
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {filteredCustomLedgers.map(cl => {
               const debit = (cl.entries || []).reduce((s, e) => s + (e.debit || 0), 0);
               const credit = (cl.entries || []).reduce((s, e) => s + (e.credit || 0), 0);
               const bal = debit - credit;
 
               return (
-                <div
+                <button
                   key={cl.id}
+                  type="button"
                   onClick={() => onOpenCustomLedgerDetail(cl)}
-                  className="bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] rounded-xl p-3.5 cursor-pointer transition shadow-sm font-mono text-xs flex justify-between items-center group"
+                  className="bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] rounded-xl p-4 text-left cursor-pointer transition flex justify-between items-center gap-3 group"
                 >
-                  <div>
-                    <div className="font-semibold text-sm text-[var(--text)] font-sans group-hover:text-[var(--yellow)] transition-colors">{cl.name}</div>
-                    <div className="text-[11px] text-[var(--text-dim)] mt-0.5">
-                      Self-weight: {cl.selfWeightStock ?? 0} kg
+                  <div className="min-w-0">
+                    <div className="font-bold text-sm text-[var(--text)] group-hover:text-[var(--yellow)] transition-colors truncate">
+                      {cl.name}
+                    </div>
+                    <div className="text-xs text-[var(--text-dim)] font-mono tabular-nums mt-1">
+                      Steel: {(cl.selfWeightStock ?? 0).toFixed(1)} kg · {(cl.entries || []).length} entries
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="font-bold text-sm text-[var(--yellow)]">{fmt(bal)}</div>
-                    <div className="text-[10px] text-[var(--text-dim)]">{bal >= 0 ? 'Receivable' : 'Advance'}</div>
+                  <div className="text-right font-mono tabular-nums shrink-0">
+                    <div className={`font-bold text-sm ${bal > 0 ? 'text-[var(--yellow)]' : bal < 0 ? 'text-[var(--green)]' : 'text-[var(--text-dim)]'}`}>
+                      {fmt(Math.abs(bal))}
+                    </div>
+                    <div className="text-[11px] font-sans text-[var(--text-dim)]">
+                      {bal > 0 ? 'Receivable' : bal < 0 ? 'Advance' : 'Settled'}
+                    </div>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -385,55 +887,64 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
 
       {/* Add / Edit Factory Modal */}
       {factoryModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-6 shadow-2xl">
-            <h3 className="font-serif font-bold text-lg text-[var(--text)] mb-4">
-              {editingFactory ? 'Edit Factory' : t('add_factory')}
-            </h3>
-            <form onSubmit={handleSaveFactorySubmit} className="space-y-3 font-mono text-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-serif font-bold text-lg text-[var(--text)]">
+                {editingFactory ? 'Edit Factory Account' : t('add_factory')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setFactoryModalOpen(false)}
+                className="p-1.5 rounded-lg border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveFactorySubmit} className="space-y-3 text-xs">
               <div>
-                <label className="block text-[var(--text-dim)] uppercase mb-1">Factory Name</label>
+                <label className="block text-[var(--text-dim)] font-semibold mb-1">Factory / Party Name</label>
                 <input
                   type="text"
                   required
                   value={fname}
                   onChange={e => setFname(e.target.value)}
                   placeholder="e.g. Al-Madina Fan Workshop"
-                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-sm text-[var(--text)] focus:outline-none"
+                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-sm text-[var(--text)] focus:outline-none focus:border-[var(--yellow)]"
                 />
               </div>
               <div>
-                <label className="block text-[var(--text-dim)] uppercase mb-1">Location</label>
+                <label className="block text-[var(--text-dim)] font-semibold mb-1">Location / City</label>
                 <input
                   type="text"
                   required
                   value={flocation}
                   onChange={e => setFlocation(e.target.value)}
                   placeholder="e.g. Shaheen Chowk, Gujrat"
-                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-sm text-[var(--text)] focus:outline-none"
+                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-sm text-[var(--text)] focus:outline-none focus:border-[var(--yellow)]"
                 />
               </div>
               <div>
-                <label className="block text-[var(--text-dim)] uppercase mb-1">Contact Number</label>
+                <label className="block text-[var(--text-dim)] font-semibold mb-1">Contact Number</label>
                 <input
                   type="text"
                   value={fcontact}
                   onChange={e => setFcontact(e.target.value)}
                   placeholder="0300-1234567"
-                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-sm text-[var(--text)] focus:outline-none"
+                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-sm text-[var(--text)] focus:outline-none focus:border-[var(--yellow)] font-mono"
                 />
               </div>
               <div className="flex gap-2 pt-3">
                 <button
                   type="button"
                   onClick={() => setFactoryModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-lg border border-[var(--steel-line)] text-xs text-[var(--text-dim)]"
+                  className="flex-1 py-2.5 rounded-lg border border-[var(--steel-line)] text-xs font-semibold text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
                 >
                   {t('cancel')}
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 rounded-lg bg-[var(--yellow)] text-black font-bold text-xs uppercase shadow"
+                  className="flex-1 py-2.5 rounded-lg bg-[var(--yellow)] text-black font-bold text-xs shadow cursor-pointer"
                 >
                   {t('save')}
                 </button>
@@ -443,41 +954,101 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
         </div>
       )}
 
-      {/* Customer Ledger Detail Modal */}
-      {selectedLedgerFactory && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 font-mono">
-          <div className="w-full max-w-3xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3 sm:p-6 shadow-2xl max-h-[92vh] flex flex-col overflow-y-auto">
-            {/* Modal Header with Title and Export Actions */}
-            <div className="flex items-center justify-between border-b border-[var(--steel-line)] pb-3 flex-wrap gap-2">
+      {/* In-App Delete Factory Confirmation Modal */}
+      {confirmDeleteFactoryName && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-center gap-3 text-rose-400">
+              <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 shrink-0">
+                <AlertTriangle size={20} />
+              </div>
               <div>
-                <h3 className="font-serif font-black text-lg sm:text-xl text-[var(--text)]">
-                  {selectedLedgerFactory}
-                </h3>
-                <span className="text-xs text-[var(--text-dim)]">Customer Ledger Detail</span>
+                <h3 className="text-base font-bold text-[var(--text)]">Move Factory Ledger to Recycle Bin?</h3>
+                <p className="text-xs text-[var(--text-dim)]">{confirmDeleteFactoryName}</p>
+              </div>
+            </div>
+            <p className="text-xs text-[var(--text-dim)] leading-relaxed">
+              This moves the factory profile and all associated ledger entries to the Recycle Bin so you can restore them anytime if needed.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteFactoryName(null)}
+                className="px-4 py-2 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] text-xs font-semibold text-[var(--text)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmDeleteFactoryName;
+                  setConfirmDeleteFactoryName(null);
+                  onDeleteFactory(target);
+                }}
+                className="px-4 py-2 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer"
+              >
+                Move to Recycle Bin
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Customer Ledger Detail Workspace Modal */}
+      {selectedLedgerFactory && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4">
+          <div className="w-full max-w-5xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-6 shadow-2xl max-h-[94vh] flex flex-col overflow-hidden">
+            {/* Modal Header with Quick Factory Switcher and Export Actions */}
+            <div className="flex items-center justify-between border-b border-[var(--steel-line)] pb-3.5 flex-wrap gap-3 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2 rounded-xl bg-[var(--yellow)]/15 border border-[var(--yellow)]/35 text-[var(--yellow)] shrink-0">
+                  <FileText size={18} />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="font-serif font-black text-lg sm:text-xl text-[var(--text)] truncate">
+                      {selectedLedgerFactory}
+                    </h3>
+                    {factories.length > 1 && (
+                      <select
+                        value={selectedLedgerFactory}
+                        onChange={e => handleOpenFactoryLedger(e.target.value, entryMode)}
+                        aria-label="Switch factory ledger"
+                        className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2 py-1 text-xs text-[var(--text)] focus:outline-none focus:border-[var(--yellow)] cursor-pointer max-w-[180px]"
+                      >
+                        {factories.map(f => (
+                          <option key={f.name} value={f.name} className="bg-[var(--panel)] text-[var(--text)]">
+                            {f.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                  <span className="text-xs text-[var(--text-dim)]">
+                    Customer Khata & Running Balance Statement · {activeAccount?.entries.length || 0} entries
+                  </span>
+                </div>
               </div>
 
               <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
                   onClick={() => handleExportLedgerCSV()}
-                  className="px-2.5 py-1 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-semibold text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
-                  title="Export Filtered CSV"
+                  className="px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-semibold text-[var(--text)] transition cursor-pointer whitespace-nowrap"
                 >
                   CSV
                 </button>
                 <button
                   type="button"
                   onClick={() => handleExportLedgerPDF()}
-                  className="px-2.5 py-1 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-red-500 hover:text-red-400 text-xs font-semibold text-[var(--text-dim)] transition cursor-pointer"
-                  title="Configure & Export Customized PDF"
+                  className="px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-red-400 text-xs font-semibold text-rose-400 transition cursor-pointer whitespace-nowrap"
                 >
                   PDF
                 </button>
                 <button
                   type="button"
                   onClick={() => handleExportLedgerJPG()}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500/15 border border-amber-500/40 hover:bg-amber-500 hover:text-black text-xs font-semibold text-amber-400 transition cursor-pointer"
-                  title="Configure & Export High-Resolution JPG Image"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/35 hover:bg-amber-500 hover:text-black text-xs font-semibold text-amber-400 transition cursor-pointer whitespace-nowrap"
                 >
                   <ImageIcon size={12} />
                   <span>JPG</span>
@@ -485,8 +1056,7 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsStudioOpen(true)}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--yellow)]/15 border border-[var(--yellow)]/40 hover:bg-[var(--yellow)] hover:text-black text-xs font-bold text-[var(--yellow)] transition cursor-pointer"
-                  title="Open Ledger Studio (Column Checklist, Theme, Layout & Exports)"
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/40 hover:bg-[var(--yellow)] hover:text-black text-xs font-bold text-[var(--yellow)] transition cursor-pointer whitespace-nowrap"
                 >
                   <Sliders size={12} />
                   <span>Style Studio</span>
@@ -495,171 +1065,248 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                   type="button"
                   onClick={() => onSelectLedgerFactory(null)}
                   className="p-1.5 rounded-lg border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                  aria-label="Close ledger"
                 >
-                  ✕
+                  <X size={16} />
                 </button>
               </div>
             </div>
 
-            {/* Hero Balance & Breakdown Cards */}
-            {(() => {
-              const details = computeCustomerLedgerDetails(activeAccount?.entries || []);
-              return (
-                <div className="my-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)]">
-                    <div className="text-[10px] uppercase text-[var(--text-dim)] tracking-wider">
-                      Total Invoiced (Debit)
-                    </div>
-                    <div className="text-base font-bold text-[var(--red)] mt-0.5">
-                      {fmt(details.totalDebits)}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)]">
-                    <div className="text-[10px] uppercase text-[var(--text-dim)] tracking-wider">
-                      Total Received (Credit)
-                    </div>
-                    <div className="text-base font-bold text-[var(--green)] mt-0.5">
-                      {fmt(details.totalCredits)}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)]">
-                    <div className="text-[10px] uppercase text-[var(--text-dim)] tracking-wider">
-                      Closing Balance
-                    </div>
-                    <div
-                      className={`text-base font-bold mt-0.5 ${
-                        details.netBalance > 0
-                          ? 'text-[var(--red)]'
-                          : details.netBalance < 0
-                          ? 'text-[var(--green)]'
-                          : 'text-gray-400'
-                      }`}
-                    >
-                      {fmt(Math.abs(details.netBalance))}
-                      <span className="text-[10px] font-normal ml-1">
-                        {details.netBalance > 0 ? '(Dr)' : details.netBalance < 0 ? '(Cr Advance)' : '(NIL)'}
-                      </span>
-                    </div>
+            {/* Balance Breakdown Strip */}
+            <div className="my-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 shrink-0">
+              <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+                <div className="text-[11px] text-[var(--text-dim)]">Total Invoiced (Debit)</div>
+                <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-[var(--red)] mt-0.5">
+                  {fmt(activeLedgerDetails.totalDebits)}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+                <div className="text-[11px] text-[var(--text-dim)]">Total Received (Credit)</div>
+                <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-[var(--green)] mt-0.5">
+                  {fmt(activeLedgerDetails.totalCredits)}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] text-[var(--text-dim)]">Closing Balance</div>
+                  <div
+                    className={`text-base sm:text-lg font-bold font-mono tabular-nums mt-0.5 ${
+                      activeBalance > 0
+                        ? 'text-[var(--red)]'
+                        : activeBalance < 0
+                        ? 'text-[var(--green)]'
+                        : 'text-[var(--text-dim)]'
+                    }`}
+                  >
+                    {fmt(Math.abs(activeBalance))}{' '}
+                    <span className="text-xs font-normal">
+                      {activeBalance > 0 ? '(Dr)' : activeBalance < 0 ? '(Cr Advance)' : '(Settled)'}
+                    </span>
                   </div>
                 </div>
-              );
-            })()}
-
-            {/* Mobile swipe hint */}
-            <div className="sm:hidden flex items-center justify-between text-[10px] text-[var(--text-dim)] py-1 px-1">
-              <span>← Swipe sideways to view full ledger →</span>
+                {activeBalance > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleSettleFullBalance}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500 hover:text-black text-emerald-400 text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Settle Full
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* Entries Table */}
-            <div className="flex-1 overflow-auto max-w-full min-h-[140px] max-h-[45vh] shrink-0 border border-[var(--steel-line)] rounded-lg ledger-scroll-container">
-              <table className="w-full text-left text-xs border-collapse min-w-[1100px]">
-                <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)] sticky top-0 z-10">
+            {/* Entry Search & Filter Strip */}
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 w-full sm:min-w-[200px]">
+                <div className="relative flex-1 min-w-0 w-full sm:min-w-[160px] sm:max-w-xs">
+                  <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
+                  <input
+                    type="text"
+                    value={entrySearch}
+                    onChange={e => setEntrySearch(e.target.value)}
+                    placeholder="Filter entries, bank, cheque #..."
+                    className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[var(--text)] placeholder-[var(--text-dim)] focus:outline-none focus:border-[var(--yellow)]"
+                  />
+                </div>
+
+                <div className="inline-flex p-0.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'debits', label: 'Debits' },
+                      { id: 'credits', label: 'Payments' }
+                    ] as const
+                  ).map(fTab => (
+                    <button
+                      key={fTab.id}
+                      type="button"
+                      onClick={() => setEntryFilter(fTab.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition ${
+                        entryFilter === fTab.id
+                          ? 'bg-[var(--yellow)] text-black font-bold'
+                          : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {fTab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-xs">
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={e => setDateFrom(e.target.value)}
+                  aria-label="From date"
+                  className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2 py-1 text-[11px] font-mono text-[var(--text)]"
+                />
+                <span className="text-[var(--text-dim)]">–</span>
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={e => setDateTo(e.target.value)}
+                  aria-label="To date"
+                  className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2 py-1 text-[11px] font-mono text-[var(--text)]"
+                />
+                {(entrySearch || entryFilter !== 'all' || dateFrom || dateTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEntrySearch('');
+                      setEntryFilter('all');
+                      setDateFrom('');
+                      setDateTo('');
+                    }}
+                    className="px-2 py-1 rounded-lg text-[11px] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Scrollable Accounting Table */}
+            <div className="flex-1 overflow-auto min-h-[150px] border border-[var(--steel-line)] rounded-xl ledger-scroll-container">
+              <table className="w-full text-left text-xs border-collapse min-w-[920px]">
+                <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] border-b border-[var(--steel-line)] sticky top-0 z-10 text-[11px]">
                   <tr>
-                    {colConfig.showDate && <th className="p-2.5 whitespace-nowrap min-w-[90px]">Date</th>}
-                    {colConfig.showTime && <th className="p-2.5 whitespace-nowrap min-w-[65px]">Time</th>}
-                    {colConfig.showDesc && <th className="p-2.5 min-w-[200px]">Description</th>}
-                    {colConfig.showDebit && <th className="p-2.5 text-right whitespace-nowrap min-w-[110px]">Debit (Due)</th>}
-                    {colConfig.showCredit && <th className="p-2.5 text-right whitespace-nowrap min-w-[115px]">Credit (Paid)</th>}
-                    {colConfig.showBalance && <th className="p-2.5 text-right whitespace-nowrap min-w-[130px]">Running Balance</th>}
-                    {colConfig.showMethod && <th className="p-2.5 whitespace-nowrap min-w-[140px]">Method & Payment Details</th>}
-                    {colConfig.showTax && <th className="p-2.5 text-right whitespace-nowrap min-w-[90px]">Tax</th>}
-                    <th className="p-2.5 text-center whitespace-nowrap min-w-[75px]">Action</th>
+                    {colConfig.showDate && <th className="p-2.5 whitespace-nowrap font-semibold">Date</th>}
+                    {colConfig.showTime && <th className="p-2.5 whitespace-nowrap font-semibold">Time</th>}
+                    {colConfig.showDesc && <th className="p-2.5 font-semibold min-w-[210px]">Description</th>}
+                    {colConfig.showDebit && <th className="p-2.5 text-right whitespace-nowrap font-semibold">Debit (Due)</th>}
+                    {colConfig.showCredit && <th className="p-2.5 text-right whitespace-nowrap font-semibold">Credit (Paid)</th>}
+                    {colConfig.showBalance && <th className="p-2.5 text-right whitespace-nowrap font-semibold">Running Balance</th>}
+                    {colConfig.showMethod && <th className="p-2.5 whitespace-nowrap font-semibold">Method & Channel</th>}
+                    {colConfig.showTax && <th className="p-2.5 text-right whitespace-nowrap font-semibold">Tax</th>}
+                    <th className="p-2.5 text-center whitespace-nowrap font-semibold">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--steel-line)]">
-                  {!activeAccount || activeAccount.entries.length === 0 ? (
+                  {filteredLedgerEntries.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="text-center py-8 text-[var(--text-dim)]">
-                        No ledger entries recorded yet.
+                      <td colSpan={9} className="text-center py-8 text-[var(--text-dim)]">
+                        {activeAccount && activeAccount.entries.length > 0
+                          ? 'No entries match your active filters.'
+                          : 'No ledger entries recorded yet. Log a payment or invoice below.'}
                       </td>
                     </tr>
                   ) : (
-                    computeCustomerLedgerDetails(activeAccount.entries).entriesWithBalance.map(e => (
+                    filteredLedgerEntries.map(e => (
                       <tr key={e.id} className="hover:bg-[var(--panel-raised)]/50 transition">
-                        {colConfig.showDate && <td className="p-2.5 whitespace-nowrap">{e.date}</td>}
-                        {colConfig.showTime && <td className="p-2.5 whitespace-nowrap text-[10px] text-[var(--text-dim)] font-mono">{e.time || '--:--'}</td>}
+                        {colConfig.showDate && (
+                          <td className="p-2.5 whitespace-nowrap font-mono tabular-nums text-[var(--text-dim)]">
+                            {e.date}
+                          </td>
+                        )}
+                        {colConfig.showTime && (
+                          <td className="p-2.5 whitespace-nowrap text-[11px] text-[var(--text-dim)] font-mono tabular-nums">
+                            {e.time || '--:--'}
+                          </td>
+                        )}
                         {colConfig.showDesc && (
                           <td className="p-2.5">
-                            <div className="font-sans text-[var(--text)] font-semibold">{e.desc}</div>
+                            <div className="text-[var(--text)] font-semibold">{e.desc}</div>
                             {e.taxAmt && (
-                              <div className="text-[10px] text-[var(--yellow)]">
-                                Tax ({e.taxPercent}%): {fmt(e.taxAmt)}
+                              <div className="text-[11px] text-[var(--yellow)] font-mono tabular-nums">
+                                Includes Tax ({e.taxPercent}%): {fmt(e.taxAmt)}
                               </div>
                             )}
                           </td>
                         )}
                         {colConfig.showDebit && (
-                          <td className="p-2.5 text-right font-semibold text-[var(--red)] whitespace-nowrap font-mono min-w-[110px]">
+                          <td className="p-2.5 text-right font-semibold text-[var(--red)] whitespace-nowrap font-mono tabular-nums">
                             {e.debit ? fmt(e.debit) : '—'}
                           </td>
                         )}
                         {colConfig.showCredit && (
-                          <td className="p-2.5 text-right font-semibold text-[var(--green)] whitespace-nowrap font-mono min-w-[115px]">
+                          <td className="p-2.5 text-right font-semibold text-[var(--green)] whitespace-nowrap font-mono tabular-nums">
                             {e.credit ? fmt(e.credit) : '—'}
                           </td>
                         )}
                         {colConfig.showBalance && (
                           <td
-                            className={`p-2.5 text-right font-bold whitespace-nowrap font-mono min-w-[130px] ${
+                            className={`p-2.5 text-right font-bold whitespace-nowrap font-mono tabular-nums ${
                               e.runningBalance > 0
                                 ? 'text-[var(--red)]'
                                 : e.runningBalance < 0
                                 ? 'text-[var(--green)]'
-                                : 'text-gray-400'
+                                : 'text-[var(--text-dim)]'
                             }`}
                           >
-                            <span className="tabular-nums">{fmt(Math.abs(e.runningBalance))}</span>
-                            <span className="text-[9px] font-normal ml-1 px-1 py-0.2 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] inline-block">
-                              {e.runningBalance > 0 ? 'Dr' : e.runningBalance < 0 ? 'Cr' : ''}
+                            {fmt(Math.abs(e.runningBalance))}{' '}
+                            <span className="text-[10px] font-normal text-[var(--text-dim)]">
+                              {e.runningBalance > 0 ? 'Dr' : e.runningBalance < 0 ? 'Cr' : 'Nil'}
                             </span>
                           </td>
                         )}
                         {colConfig.showMethod && (
                           <td className="p-2.5 text-xs">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-bold text-[var(--text)]">{e.method || (e.credit > 0 ? 'Cash' : '—')}</span>
+                              <span className="font-semibold text-[var(--text)]">
+                                {e.method || (e.credit > 0 ? 'Cash' : '—')}
+                              </span>
                               {e.bankName && (
-                                <span className="text-[10px] text-[var(--yellow)] font-mono">({e.bankName})</span>
+                                <span className="text-[11px] text-[var(--yellow)] font-mono">· {e.bankName}</span>
                               )}
                             </div>
                             {(e.paidBy || e.paidTo) && (
-                              <div className="text-[10px] text-[var(--text-dim)] flex items-center gap-1 mt-0.5 flex-wrap">
-                                {e.paidBy && <span>By: <strong className="text-[var(--text)]">{e.paidBy}</strong></span>}
-                                {e.paidTo && <span>→ To: <strong className="text-[var(--text)]">{e.paidTo}</strong></span>}
+                              <div className="text-[11px] text-[var(--text-dim)] mt-0.5">
+                                {e.paidBy && <span>By: {e.paidBy}</span>}
+                                {e.paidBy && e.paidTo && <span> · </span>}
+                                {e.paidTo && <span>To: {e.paidTo}</span>}
                               </div>
                             )}
-                            {e.accountNumber && (
-                              <div className="text-[10px] text-[var(--yellow)] font-mono mt-0.5">
-                                A/C: {e.accountNumber}
-                              </div>
-                            )}
-                            {(e.chequeNo || e.detail) && (
-                              <div className="text-[9px] text-[var(--text-dim)] mt-0.5">
-                                Ref: {e.chequeNo || e.detail} {e.chequeStatus && `(${e.chequeStatus})`}
+                            {(e.accountNumber || e.chequeNo || e.detail) && (
+                              <div className="text-[10.5px] text-[var(--text-dim)] font-mono mt-0.5">
+                                {[e.accountNumber && `A/C ${e.accountNumber}`, e.chequeNo && `Ref ${e.chequeNo}`, e.detail]
+                                  .filter(Boolean)
+                                  .join(' · ')}
                               </div>
                             )}
                           </td>
                         )}
                         {colConfig.showTax && (
-                          <td className="p-2.5 text-right text-[var(--text-dim)]">
+                          <td className="p-2.5 text-right font-mono tabular-nums text-[var(--text-dim)]">
                             {e.taxAmt ? fmt(e.taxAmt) : '—'}
                           </td>
                         )}
                         <td className="p-2.5 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center gap-1">
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
                               onClick={() => setEditingEntry(e)}
-                              className="text-[var(--text-dim)] hover:text-[var(--yellow)] hover:bg-[var(--panel-raised)] p-1.5 rounded transition cursor-pointer"
-                              title="Edit Entry Details"
+                              className="p-1.5 rounded-md text-[var(--text-dim)] hover:text-[var(--yellow)] hover:bg-[var(--panel-raised)] transition cursor-pointer"
+                              title="Edit entry"
                             >
                               <Edit2 size={13} />
                             </button>
                             <button
                               type="button"
                               onClick={() => onDeleteLedgerEntry(selectedLedgerFactory, e.id)}
-                              className="text-red-400 hover:text-red-300 hover:bg-red-500/10 p-1.5 rounded transition cursor-pointer"
-                              title="Delete Entry"
+                              className="p-1.5 rounded-md text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                              title="Move entry to Recycle Bin"
                             >
                               <Trash2 size={13} />
                             </button>
@@ -672,126 +1319,228 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
               </table>
             </div>
 
-            {/* Quick Add Entry Form */}
-            <form onSubmit={handleAddEntrySubmit} className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2 text-xs">
-              <div className="flex items-center justify-between">
-                <div className="font-bold text-xs uppercase text-[var(--yellow)] flex items-center gap-1.5">
-                  <Plus size={13} />
-                  <span>Add Ledger Entry</span>
+            {/* Filtered Totals Bar */}
+            {filteredLedgerEntries.length > 0 && (
+              <div className="mt-2 px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums shrink-0">
+                <span className="text-[var(--text-dim)]">
+                  Showing {filteredLedgerEntries.length} of {activeAccount?.entries.length || 0} entries
+                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-[var(--red)]">Dr: {fmt(filteredTotals.debit)}</span>
+                  <span className="text-[var(--green)]">Cr: {fmt(filteredTotals.credit)}</span>
+                  <span className="font-bold text-[var(--text)]">
+                    Net: {fmt(Math.abs(filteredTotals.net))} {filteredTotals.net > 0 ? 'Dr' : filteredTotals.net < 0 ? 'Cr' : ''}
+                  </span>
                 </div>
+              </div>
+            )}
+
+            {/* Quick Add Entry Composer */}
+            <form
+              onSubmit={handleAddEntrySubmit}
+              className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2.5 text-xs shrink-0"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex p-0.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEntryMode('payment');
+                      setEntryErrorMsg(null);
+                    }}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
+                      entryMode === 'payment'
+                        ? 'bg-emerald-500 text-black font-bold'
+                        : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <Banknote size={13} />
+                    <span>Receive Payment</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEntryMode('debit');
+                      setEntryErrorMsg(null);
+                    }}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
+                      entryMode === 'debit'
+                        ? 'bg-[var(--yellow)] text-black font-bold'
+                        : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <Receipt size={13} />
+                    <span>Add Debit / Bill</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEntryMode('adjustment');
+                      setEntryErrorMsg(null);
+                    }}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer transition ${
+                      entryMode === 'adjustment'
+                        ? 'bg-[var(--panel)] text-[var(--text)] font-bold shadow-xs'
+                        : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    Dual / Adjust
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => setShowExtendedPaymentFields(!showExtendedPaymentFields)}
-                  className="text-[10px] text-[var(--yellow)] hover:underline flex items-center gap-1 cursor-pointer font-bold"
+                  className="text-xs text-[var(--yellow)] hover:underline cursor-pointer font-semibold"
                 >
-                  {showExtendedPaymentFields ? 'Hide Payment Channels' : '+ Detailed Payment (By / To / A/C)'}
+                  {showExtendedPaymentFields ? 'Hide Payment Channels' : '+ Bank / Cheque / Sender Details'}
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              {entryErrorMsg && (
+                <div className="px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/35 text-rose-400 text-xs">
+                  {entryErrorMsg}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <div className="sm:col-span-3 relative">
+                  <Calendar size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)] pointer-events-none" />
+                  <input
+                    type="date"
+                    value={entryDate}
+                    onChange={e => setEntryDate(e.target.value)}
+                    className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-8 pr-2.5 py-2 text-xs font-mono text-[var(--text)] focus:outline-none focus:border-[var(--yellow)]"
+                  />
+                </div>
                 <input
                   type="text"
-                  required
                   value={entryDesc}
                   onChange={e => setEntryDesc(e.target.value)}
-                  placeholder="Description (e.g. Order #0005 / Cash Deposit)"
-                  className="sm:col-span-2 bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded px-2.5 py-1.5 text-xs text-[var(--text)] focus:outline-none"
+                  placeholder={
+                    entryMode === 'payment'
+                      ? 'Receipt note (e.g. Cash deposit / Bank transfer)'
+                      : 'Particulars (e.g. Order #0012 / Rod batch)'
+                  }
+                  className="sm:col-span-5 bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-xs text-[var(--text)] focus:outline-none focus:border-[var(--yellow)]"
                 />
-                <input
-                  type="number"
-                  min="0"
-                  value={entryDebit}
-                  onChange={e => setEntryDebit(e.target.value)}
-                  placeholder="Debit (Rs)"
-                  className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded px-2.5 py-1.5 text-xs text-[var(--text)] focus:outline-none"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  value={entryCredit}
-                  onChange={e => setEntryCredit(e.target.value)}
-                  placeholder="Credit (Rs)"
-                  className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded px-2.5 py-1.5 text-xs text-[var(--text)] focus:outline-none"
-                />
+                {entryMode !== 'payment' && (
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={entryDebit}
+                    onChange={e => setEntryDebit(e.target.value)}
+                    placeholder="Debit Amount (Rs)"
+                    className={`${
+                      entryMode === 'adjustment' ? 'sm:col-span-2' : 'sm:col-span-4'
+                    } bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-xs font-mono font-bold text-[var(--red)] focus:outline-none focus:border-red-400`}
+                  />
+                )}
+                {entryMode !== 'debit' && (
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={entryCredit}
+                    onChange={e => setEntryCredit(e.target.value)}
+                    placeholder="Credit / Paid (Rs)"
+                    className={`${
+                      entryMode === 'adjustment' ? 'sm:col-span-2' : 'sm:col-span-4'
+                    } bg-[var(--panel-raised)] border border-emerald-500/40 rounded-lg px-3 py-2 text-xs font-mono font-bold text-[var(--green)] focus:outline-none focus:border-emerald-400`}
+                  />
+                )}
               </div>
 
-              {/* Extended Payment Channels when toggled */}
               {showExtendedPaymentFields && (
-                <div className="p-2.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] grid grid-cols-1 sm:grid-cols-3 gap-2 animate-in fade-in duration-150">
+                <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
                     type="text"
                     value={entryPaidBy}
                     onChange={e => setEntryPaidBy(e.target.value)}
-                    placeholder="Paid By (Sender / Account Holder)"
-                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)]"
+                    placeholder="Paid By (Sender)"
+                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
                   />
                   <input
                     type="text"
                     value={entryPaidTo}
                     onChange={e => setEntryPaidTo(e.target.value)}
-                    placeholder="Paid To (Receiver / Cashier)"
-                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)]"
+                    placeholder="Paid To (Receiver)"
+                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
                   />
                   <input
                     type="text"
                     value={entryBankName}
                     onChange={e => setEntryBankName(e.target.value)}
-                    placeholder="Bank Name (e.g. Meezan, HBL)"
-                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)]"
+                    placeholder="Bank Name (Meezan, HBL...)"
+                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
                   />
                   <input
                     type="text"
                     value={entryAccountNumber}
                     onChange={e => setEntryAccountNumber(e.target.value)}
-                    placeholder="Account Number / IBAN"
-                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)]"
+                    placeholder="Account / IBAN"
+                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] font-mono"
                   />
                   <input
                     type="text"
                     value={entryChequeNo}
                     onChange={e => setEntryChequeNo(e.target.value)}
-                    placeholder="Cheque # / Trx Reference"
-                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)]"
+                    placeholder="Cheque # / Trx Ref"
+                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] font-mono"
                   />
                   <input
                     type="text"
                     value={entryDetail}
                     onChange={e => setEntryDetail(e.target.value)}
-                    placeholder="Banking Narration / Branch"
-                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)]"
+                    placeholder="Narration / Branch"
+                    className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
                   />
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
                   <select
                     value={entryMethod}
                     onChange={e => setEntryMethod(e.target.value)}
-                    className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)] cursor-pointer"
+                    className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] cursor-pointer"
                   >
                     <option value="Cash">Cash</option>
-                    <option value="Online">Online Transfer</option>
-                    <option value="Bank">Bank Transfer</option>
+                    <option value="Online Transfer">Online Transfer</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
                     <option value="Cheque">Cheque</option>
                     <option value="JazzCash / EasyPaisa">JazzCash / EasyPaisa</option>
                   </select>
 
-                  <select
-                    value={entryTax}
-                    onChange={e => setEntryTax(e.target.value)}
-                    className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)] cursor-pointer"
-                  >
-                    <option value="0">0% Tax</option>
-                    <option value="18">18% GST</option>
-                  </select>
+                  {entryMode !== 'payment' && (
+                    <select
+                      value={entryTax}
+                      onChange={e => setEntryTax(e.target.value)}
+                      className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] cursor-pointer"
+                    >
+                      <option value="0">0% Tax</option>
+                      <option value="18">18% GST</option>
+                    </select>
+                  )}
+
+                  {taxPreviewAmt > 0 && (
+                    <span className="text-[11px] font-mono tabular-nums text-[var(--yellow)]">
+                      +{fmt(taxPreviewAmt)} tax (Total {fmt(debitPreviewNum + taxPreviewAmt)})
+                    </span>
+                  )}
                 </div>
 
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-[var(--yellow)] text-black font-bold uppercase text-xs shadow hover:bg-amber-400 transition cursor-pointer"
+                  className={`px-4 py-2 rounded-lg font-bold text-xs shadow-xs transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                    entryMode === 'payment'
+                      ? 'bg-emerald-500 hover:bg-emerald-400 text-black'
+                      : 'bg-[var(--yellow)] hover:opacity-90 text-black'
+                  }`}
                 >
-                  Save Entry
+                  <CheckCircle2 size={14} />
+                  <span>{entryMode === 'payment' ? 'Record Payment' : 'Save Ledger Entry'}</span>
                 </button>
               </div>
             </form>
@@ -826,7 +1575,7 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
           onUpdateColumnConfig={handleUpdateColConfig}
           companyName={companyName}
           activeBalance={activeBalance}
-          sampleRows={activeAccount.entries}
+          sampleRows={activeLedgerDetails.entriesWithBalance}
           onExportCSV={cfg => handleExportLedgerCSV(cfg)}
           onExportPDF={(cfg, docCfg) => handleExportLedgerPDF(cfg, docCfg)}
           onExportJPG={(cfg, docCfg) => handleExportLedgerJPG(cfg, docCfg)}
@@ -835,23 +1584,32 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
 
       {/* Add Custom Ledger Dialog */}
       {customLedgerModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-          <div className="w-full max-w-sm max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl">
-            <h3 className="font-serif font-bold text-base text-[var(--text)] mb-3">Add Specific Ledger</h3>
-            <label className="block text-[11px] text-[var(--text-dim)] uppercase mb-1">Party Name</label>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-serif font-bold text-base text-[var(--text)]">Add Specific Job-Work Ledger</h3>
+              <button
+                type="button"
+                onClick={() => setCustomLedgerModalOpen(false)}
+                className="p-1 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <label className="block text-xs font-semibold text-[var(--text-dim)] mb-1">Party / Account Name</label>
             <input
               type="text"
               required
               value={newCustomLedgerName}
               onChange={e => setNewCustomLedgerName(e.target.value)}
               placeholder="e.g. Al-Hamd Fan (Basharat Sb)"
-              className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-xs text-[var(--text)] focus:outline-none mb-4"
+              className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-xs text-[var(--text)] focus:outline-none focus:border-[var(--yellow)] mb-4"
             />
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => setCustomLedgerModalOpen(false)}
-                className="flex-1 py-2 rounded-lg border border-[var(--steel-line)] text-xs text-[var(--text-dim)]"
+                className="flex-1 py-2 rounded-lg border border-[var(--steel-line)] text-xs font-semibold text-[var(--text-dim)] cursor-pointer"
               >
                 Cancel
               </button>
@@ -864,9 +1622,9 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                     setCustomLedgerModalOpen(false);
                   }
                 }}
-                className="flex-1 py-2 rounded-lg bg-[var(--yellow)] text-black font-bold text-xs uppercase"
+                className="flex-1 py-2 rounded-lg bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer"
               >
-                Add Ledger
+                Create Ledger
               </button>
             </div>
           </div>

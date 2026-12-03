@@ -487,7 +487,7 @@ export const InventoryForecastView: React.FC<InventoryForecastViewProps> = ({
               </span>
               <span className="text-[11px] text-[var(--text-dim)]">{filteredMaterials.length} materials</span>
             </div>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               {[
                 { id: 'all', label: 'All' },
                 { id: 'pipes', label: 'M.S. Pipes' },

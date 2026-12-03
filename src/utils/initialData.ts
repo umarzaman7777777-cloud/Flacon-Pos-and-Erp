@@ -238,8 +238,8 @@ export const INITIAL_STATE: AppState = {
       rate: 1600,
       startDate: '01/01/2025',
       entries: [
-        { id: 'wl_101', date: '12/09/2026', time: '06:00 PM', kind: 'attendance', status: 'present', debit: 0, credit: 1600, note: 'Daily wage logged' },
-        { id: 'wl_102', date: '13/09/2026', time: '06:00 PM', kind: 'attendance', status: 'present', debit: 0, credit: 1600, note: 'Daily wage logged' },
+        { id: 'wl_101', date: '12/09/2026', time: '06:00 PM', kind: 'attendance', status: 'present', workMode: 'work_type', workType: 'Pipe Cutting & Punching', shifts: 1, batchId: 'BATCH-202609-LOT01', debit: 0, credit: 1600, note: 'Pipe cutting & punching shift for LOT01' },
+        { id: 'wl_102', date: '13/09/2026', time: '06:00 PM', kind: 'attendance', status: 'present', workMode: 'work_type', workType: 'Pipe Cutting & Punching', shifts: 1, batchId: 'BATCH-202609-LOT02', debit: 0, credit: 1600, note: 'Pipe cutting & punching shift for LOT02' },
         { id: 'wl_103', date: '14/09/2026', time: '05:00 PM', kind: 'payment', debit: 5000, credit: 0, method: 'Cash', note: 'Weekly wage withdrawal' }
       ]
     },
@@ -254,7 +254,8 @@ export const INITIAL_STATE: AppState = {
       ],
       startDate: '15/03/2025',
       entries: [
-        { id: 'wl_201', date: '12/09/2026', time: '06:30 PM', kind: 'attendance', status: 'present', size: '18 inch', units: 140, debit: 0, credit: 910, note: '140 pcs 18" threaded' }
+        { id: 'wl_201', date: '12/09/2026', time: '06:30 PM', kind: 'attendance', status: 'present', workMode: 'product', itemName: 'Ceiling-Fan-Rod-18-Deluxe', size: '18 inch', units: 90, rate: 6.5, batchId: 'BATCH-202609-LOT01', debit: 0, credit: 585, note: '90 pcs threaded & swaged for LOT01' },
+        { id: 'wl_202', date: '13/09/2026', time: '06:30 PM', kind: 'attendance', status: 'present', workMode: 'product', itemName: 'Ceiling-Fan-Rod-36-Industrial', size: '36 inch', units: 110, rate: 8.5, batchId: 'BATCH-202609-LOT02', debit: 0, credit: 935, note: '110 pcs threaded & swaged for LOT02' }
       ]
     }
   ],
@@ -478,8 +479,8 @@ export const INITIAL_STATE: AppState = {
       rate: 1600,
       startDate: '01/01/2025',
       entries: [
-        { id: 'wl_101', date: '12/09/2026', time: '06:00 PM', kind: 'attendance', status: 'present', debit: 0, credit: 1600, note: 'Daily wage logged' },
-        { id: 'wl_102', date: '13/09/2026', time: '06:00 PM', kind: 'attendance', status: 'present', debit: 0, credit: 1600, note: 'Daily wage logged' },
+        { id: 'wl_101', date: '12/09/2026', time: '06:00 PM', kind: 'attendance', status: 'present', workMode: 'work_type', workType: 'Pipe Cutting & Punching', shifts: 1, batchId: 'BATCH-202609-LOT01', debit: 0, credit: 1600, note: 'Pipe cutting & punching shift for LOT01' },
+        { id: 'wl_102', date: '13/09/2026', time: '06:00 PM', kind: 'attendance', status: 'present', workMode: 'work_type', workType: 'Pipe Cutting & Punching', shifts: 1, batchId: 'BATCH-202609-LOT02', debit: 0, credit: 1600, note: 'Pipe cutting & punching shift for LOT02' },
         { id: 'wl_103', date: '14/09/2026', time: '05:00 PM', kind: 'payment', debit: 5000, credit: 0, method: 'Cash', note: 'Weekly wage withdrawal' }
       ]
     },
@@ -494,7 +495,8 @@ export const INITIAL_STATE: AppState = {
       ],
       startDate: '15/03/2025',
       entries: [
-        { id: 'wl_201', date: '12/09/2026', time: '06:30 PM', kind: 'attendance', status: 'present', size: '18 inch', units: 140, debit: 0, credit: 910, note: '140 pcs 18" threaded' }
+        { id: 'wl_201', date: '12/09/2026', time: '06:30 PM', kind: 'attendance', status: 'present', workMode: 'product', itemName: 'Ceiling-Fan-Rod-18-Deluxe', size: '18 inch', units: 90, rate: 6.5, batchId: 'BATCH-202609-LOT01', debit: 0, credit: 585, note: '90 pcs threaded & swaged for LOT01' },
+        { id: 'wl_202', date: '13/09/2026', time: '06:30 PM', kind: 'attendance', status: 'present', workMode: 'product', itemName: 'Ceiling-Fan-Rod-36-Industrial', size: '36 inch', units: 110, rate: 8.5, batchId: 'BATCH-202609-LOT02', debit: 0, credit: 935, note: '110 pcs threaded & swaged for LOT02' }
       ]
     }
   ],

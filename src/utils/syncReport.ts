@@ -39,11 +39,17 @@ export function calculateDatabaseMetrics(appState: AppState): DatabaseRecordMetr
   const rawStockCount = appState.rawStock?.length || 0;
   const rawSuppliersCount = appState.rawSuppliers?.length || 0;
   const paintersCount = appState.painters?.length || 0;
-  const workersCount = appState.workers?.length || 0;
+  const workersCount =
+    (appState.workers?.length || 0) > 0
+      ? appState.workers.length
+      : (appState.labourWorkers?.length || 0);
   const scrapBuyersCount = appState.scrapBuyers?.length || 0;
   const withdrawalsCount = appState.withdrawals?.length || 0;
   const expensesCount = appState.expenses?.length || 0;
-  const returnsCount = appState.productReturns?.length || 0;
+  const returnsCount =
+    (appState.productReturns?.length || 0) > 0
+      ? appState.productReturns.length
+      : (appState.returns?.length || 0);
 
   const totalRecords =
     productsCount +

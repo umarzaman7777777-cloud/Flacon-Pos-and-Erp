@@ -12,6 +12,17 @@ export function fmt(n: number | null | undefined): string {
   return 'Rs ' + Math.round(n).toLocaleString('en-PK');
 }
 
+export function fmtUnitCost(n: number | null | undefined): string {
+  if (n === null || n === undefined || isNaN(n) || !isFinite(n)) return 'Rs 0.00';
+  return (
+    'Rs ' +
+    n.toLocaleString('en-PK', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    })
+  );
+}
+
 export function escHtml(s: string | number | null | undefined): string {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -519,7 +530,12 @@ export function downloadJSON(data: any, filename: string) {
   const jsonStr = JSON.stringify(data, null, 2);
   const cleanJsonName = filename.endsWith('.json') ? filename : `${filename}.json`;
   const blob = new Blob([jsonStr], { type: 'application/json' });
-  const dataUrl = `data:application/json;charset=utf-8,${encodeURIComponent(jsonStr)}`;
+  let dataUrl: string;
+  try {
+    dataUrl = `data:application/json;charset=utf-8;base64,${btoa(unescape(encodeURIComponent(jsonStr)))}`;
+  } catch (_) {
+    dataUrl = `data:application/json;charset=utf-8,${encodeURIComponent(jsonStr)}`;
+  }
 
   triggerUniversalDownload({
     fileName: cleanJsonName,
@@ -527,7 +543,19 @@ export function downloadJSON(data: any, filename: string) {
     dataUrl,
     mimeType: 'application/json',
     format: 'json',
-    rawContent: jsonStr
+    rawContent: jsonStr,
+    title: cleanJsonName
+  });
+
+  const kb = Math.max(1, Math.round(jsonStr.length / 1024));
+  recordExport({
+    title: `${cleanJsonName.replace(/\.json$/i, '').replace(/_/g, ' ')}`,
+    category: 'backup',
+    format: 'json',
+    fileName: cleanJsonName,
+    fileSize: kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`,
+    dataUrl,
+    description: `JSON data snapshot (${kb} KB).`
   });
 }
 

@@ -1,8 +1,29 @@
 import React, { useState, useMemo } from 'react';
-import { Plus, Edit2, Trash2, Search, SlidersHorizontal, Scale, ShoppingCart, Layers, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
-import { Product, AppLanguage, RecipeItem, RawStockItem } from '../types';
+import {
+  Plus,
+  Edit2,
+  Trash2,
+  Search,
+  SlidersHorizontal,
+  Scale,
+  ShoppingCart,
+  Layers,
+  CheckCircle2,
+  AlertTriangle,
+  Sparkles,
+  Copy,
+  LayoutGrid,
+  Table2,
+  Download,
+  Eye,
+  X,
+  Gauge,
+  Ruler
+} from 'lucide-react';
+import { Product, AppLanguage, RecipeItem, RawStockItem, RawSupplier, CartLine } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { fmt } from '../utils/helpers';
+import { deriveMaterialUnitRates, MaterialUnitRates } from '../utils/batchProfitability';
 import { TouchRangeSlider } from './TouchRangeSlider';
 
 interface ProductsViewProps {
@@ -11,18 +32,116 @@ interface ProductsViewProps {
   language: AppLanguage;
   rawMaterialNames: string[];
   rawStock?: RawStockItem[];
+  rawSuppliers?: RawSupplier[];
+  cart?: CartLine[];
   productColors: string[];
   productSizes: string[];
   productWeights: string[];
+  onSelectCategory?: (cat: string) => void;
   onAddToCart: (product: Product, color?: string, size?: string, initialQty?: number) => void;
   onSaveProduct: (product: Product, id?: number) => void;
   onDeleteProduct: (id: number) => void;
 }
 
 const DEFAULT_NONE_COLOR = 'None (Without Colour / Raw)';
+const STANDARD_CATEGORIES = ['Rod (Ceiling)', 'Rod (Pedestal)', 'Bracket / Mounting Rod', 'Job Work Item'];
 const STANDARD_READY_SIZES = ['R/6"', 'R/12"', 'R/18"', 'R/24"', 'R/30"', 'R/36"', 'R/48"', 'R/60"'];
 const STANDARD_WEIGHTS = ['0.45 kg', '0.65 kg', '0.85 kg', '1.15 kg', '1.50 kg', '1.85 kg', '2.45 kg'];
-const STANDARD_GAUGES = ['14 Gauge', '16 Gauge', '18 Gauge'];
+const STANDARD_GAUGES = ['14 Gauge', '16 Gauge', '18 Gauge', '20 Gauge'];
+
+type CatalogSortKey = 'name' | 'price_asc' | 'price_desc' | 'capacity_desc' | 'margin_desc';
+type FinishFilter = 'all' | 'painted' | 'raw';
+type BomFilter = 'all' | 'linked' | 'missing';
+type ViewMode = 'grid' | 'table';
+
+interface ProductAnalytics {
+  materialCost: number;
+  overheadCost: number;
+  totalUnitCost: number;
+  unitProfit: number;
+  marginPercent: number;
+  buildableUnits: number | null;
+  bottleneckMaterial: string | null;
+  hasRecipe: boolean;
+  isRawColor: boolean;
+  recipeDetails: Array<{
+    material: string;
+    usageLabel: string;
+    unitCost: number;
+    availableLabel: string;
+    capacity: number | null;
+  }>;
+}
+
+function isRawFinish(color?: string): boolean {
+  if (!color) return true;
+  const c = color.toLowerCase();
+  return c.includes('none') || c.includes('without') || c.includes('raw') || c.includes('unpainted');
+}
+
+function matchesCategory(productCat: string | undefined, selectedCat: string): boolean {
+  if (!selectedCat || selectedCat === 'All') return true;
+  const pCat = (productCat || '').trim();
+  if (pCat === selectedCat) return true;
+  const lowerP = pCat.toLowerCase();
+  if (selectedCat === 'Rod (Ceiling)') {
+    return (
+      pCat === 'Ceiling Fan Down Rod' ||
+      pCat === 'Industrial Down Rod' ||
+      lowerP.includes('ceiling') ||
+      lowerP.includes('down rod')
+    );
+  }
+  if (selectedCat === 'Rod (Pedestal)') {
+    return (
+      pCat === 'Pedestal Extension Rod' ||
+      pCat === 'Bracket Fan Mounting Rod' ||
+      lowerP.includes('pedestal')
+    );
+  }
+  return false;
+}
+
+function normalizeSizeDimension(rawSize?: string): string | null {
+  const trimmed = (rawSize || '').trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/(\d+(?:\.\d+)?)/);
+  if (match) {
+    return `${match[1]} inch`;
+  }
+  return trimmed;
+}
+
+function getSizeSortNumber(label: string): number {
+  const match = label.match(/(\d+(?:\.\d+)?)/);
+  return match ? parseFloat(match[1]) : Number.MAX_SAFE_INTEGER;
+}
+
+function getMaterialRate(matName: string, unit: 'kg' | 'pcs', rates: MaterialUnitRates): number {
+  const lower = matName.toLowerCase();
+  if (lower.includes('heavy')) return unit === 'kg' ? rates.heavyPipePerKg : rates.genericPcRate;
+  if (lower.includes('pipe') || lower.includes('steel')) return unit === 'kg' ? rates.steelPipePerKg : rates.genericPcRate;
+  if (lower.includes('powder') || lower.includes('paint') || lower.includes('coat')) return rates.powderPerKg;
+  if (lower.includes('bolt') || lower.includes('cotter') || lower.includes('pin')) return rates.boltPerPc;
+  if (lower.includes('bush') || lower.includes('rubber') || lower.includes('canopy')) return rates.bushingPerPc;
+  return unit === 'kg' ? rates.genericKgRate : rates.genericPcRate;
+}
+
+function estimateOverhead(p: Pick<Product, 'name' | 'size' | 'color' | 'cat'>): number {
+  const spec = `${p.name} ${p.size || ''}`.toLowerCase();
+  let labour = 15;
+  if (spec.includes('6"') || spec.includes('6 inch') || spec.includes('r/6')) labour = 10;
+  else if (spec.includes('12"') || spec.includes('12 inch') || spec.includes('r/12')) labour = 12;
+  else if (spec.includes('18"') || spec.includes('18 inch') || spec.includes('r/18')) labour = 15;
+  else if (spec.includes('24"') || spec.includes('24 inch') || spec.includes('r/24')) labour = 17;
+  else if (spec.includes('30"') || spec.includes('30 inch') || spec.includes('r/30')) labour = 19;
+  else if (spec.includes('36') || spec.includes('48') || spec.includes('60')) labour = 21;
+  else if ((p.cat || '').toLowerCase().includes('pedestal')) labour = 18;
+
+  const isJobWork = (p.cat || '').toLowerCase().includes('job');
+  const coating = !isRawFinish(p.color) && !isJobWork ? 7 : 0;
+  return Math.round((isJobWork ? labour * 0.75 : labour + coating) + 2.5);
+}
 
 export const ProductsView: React.FC<ProductsViewProps> = ({
   products,
@@ -30,22 +149,40 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   language,
   rawMaterialNames,
   rawStock = [],
+  rawSuppliers = [],
+  cart = [],
   productColors,
   productSizes,
   productWeights,
+  onSelectCategory,
   onAddToCart,
   onSaveProduct,
   onDeleteProduct
 }) => {
+  const [localCat, setLocalCat] = useState<string>(activeCat || 'All');
   const [searchTerm, setSearchTerm] = useState('');
+  const [sizeFilter, setSizeFilter] = useState<string>('all');
+  const [finishFilter, setFinishFilter] = useState<FinishFilter>('all');
+  const [bomFilter, setBomFilter] = useState<BomFilter>('all');
+  const [sortBy, setSortBy] = useState<CatalogSortKey>('name');
+  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+
+  // Modals
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [bomInspectProduct, setBomInspectProduct] = useState<Product | null>(null);
+  const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<Product | null>(null);
+
+  // Quick Order & Variant Slider Modal
   const [quantityModalProduct, setQuantityModalProduct] = useState<Product | null>(null);
   const [selectedQtyForProduct, setSelectedQtyForProduct] = useState(10);
+  const [quickOrderColor, setQuickOrderColor] = useState(DEFAULT_NONE_COLOR);
+  const [quickOrderSize, setQuickOrderSize] = useState('R/18"');
 
-  // Form State (Stock Quantity removed - products do not define manual finished stock here)
+  // Form State
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
+  const [category, setCategory] = useState('Rod (Ceiling)');
   const [color, setColor] = useState(DEFAULT_NONE_COLOR);
   const [customColor, setCustomColor] = useState('');
   const [size, setSize] = useState('R/18"');
@@ -53,11 +190,35 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [gauge, setGauge] = useState('16 Gauge');
   const [recipe, setRecipe] = useState<RecipeItem[]>([]);
 
-  // Preserved legacy stock value when editing an existing product that already had one
+  // Preserved legacy stock fields
   const [legacyPreservedStock, setLegacyPreservedStock] = useState<number | undefined>(undefined);
   const [legacyReorderLevel, setLegacyReorderLevel] = useState<number>(5);
 
+  const effectiveCat = activeCat !== undefined ? activeCat : localCat;
+  const isUr = language === 'ur';
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
+
+  const handleCategoryChange = (cat: string) => {
+    setLocalCat(cat);
+    onSelectCategory?.(cat);
+  };
+
+  // Merge standard sizes & weights with user-saved lists
+  const sizePresets = useMemo(() => {
+    const merged = [...STANDARD_READY_SIZES];
+    (productSizes || []).forEach(s => {
+      if (s && !merged.includes(s)) merged.push(s);
+    });
+    return merged;
+  }, [productSizes]);
+
+  const weightPresets = useMemo(() => {
+    const merged = [...STANDARD_WEIGHTS];
+    (productWeights || []).forEach(w => {
+      if (w && !merged.includes(w)) merged.push(w);
+    });
+    return merged;
+  }, [productWeights]);
 
   // Compile full available raw materials list from true rawStock inventory
   const availableRawMaterials = useMemo(() => {
@@ -73,10 +234,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
     if (rawStock && rawStock.length > 0) {
       rawStock.forEach(rs => {
-        const u: 'kg' | 'pcs' = (rs.unit?.toLowerCase() === 'pcs' || rs.unit?.toLowerCase() === 'piece')
-          ? 'pcs'
-          : (rs.weight !== undefined && rs.weight > 0 ? 'kg' : (rs.quantity !== undefined && rs.quantity > 0 ? 'pcs' : 'kg'));
-        
+        const u: 'kg' | 'pcs' =
+          rs.unit?.toLowerCase() === 'pcs' || rs.unit?.toLowerCase() === 'piece'
+            ? 'pcs'
+            : rs.weight !== undefined && rs.weight > 0
+            ? 'kg'
+            : rs.quantity !== undefined && rs.quantity > 0
+            ? 'pcs'
+            : 'kg';
+
         list.push({
           name: rs.name,
           category: rs.category || 'Raw Material',
@@ -89,7 +255,6 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       });
     }
 
-    // Merge any registered raw item names not present in rawStock
     (rawMaterialNames || []).forEach(rmName => {
       if (!seen.has(rmName)) {
         const isPipe = rmName.toLowerCase().includes('pipe');
@@ -107,7 +272,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     return list;
   }, [rawStock, rawMaterialNames]);
 
-  // Color options: Always ensure 'None (Without Colour / Raw)' is at index 0
+  const materialRates = useMemo(
+    () => deriveMaterialUnitRates(rawSuppliers, rawStock),
+    [rawSuppliers, rawStock]
+  );
+
+  // Color options: always ensure 'None (Without Colour / Raw)' is first
   const colorOptions = useMemo(() => {
     const list: string[] = [DEFAULT_NONE_COLOR];
     const defaultPalette = [
@@ -131,67 +301,289 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     return list;
   }, [productColors]);
 
-  const filteredProducts = products.filter(p => {
-    const matchesCat =
-      !activeCat ||
-      p.cat === activeCat ||
-      (activeCat === 'Rod (Ceiling)' &&
-        (p.cat === 'Ceiling Fan Down Rod' ||
-          p.cat === 'Industrial Down Rod' ||
-          p.cat?.toLowerCase().includes('ceiling') ||
-          p.cat?.toLowerCase().includes('down rod'))) ||
-      (activeCat === 'Rod (Pedestal)' &&
-        (p.cat === 'Pedestal Extension Rod' ||
-          p.cat === 'Bracket Fan Mounting Rod' ||
-          p.cat?.toLowerCase().includes('pedestal')));
-    const matchesSearch = !searchTerm || p.name.toLowerCase().includes(searchTerm.toLowerCase());
-    return matchesCat && matchesSearch;
-  });
+  // Discover all categories present + standard ones
+  const categoryTabs = useMemo(() => {
+    const tabs: Array<{ key: string; label: string; count: number }> = [
+      { key: 'All', label: 'All Rods', count: products.length },
+      {
+        key: 'Rod (Ceiling)',
+        label: 'Ceiling Fan Rods',
+        count: products.filter(p => matchesCategory(p.cat, 'Rod (Ceiling)')).length
+      },
+      {
+        key: 'Rod (Pedestal)',
+        label: 'Pedestal Fan Rods',
+        count: products.filter(p => matchesCategory(p.cat, 'Rod (Pedestal)')).length
+      }
+    ];
+    const extras = new Set<string>();
+    products.forEach(p => {
+      const c = (p.cat || '').trim();
+      if (c && !matchesCategory(c, 'Rod (Ceiling)') && !matchesCategory(c, 'Rod (Pedestal)')) {
+        extras.add(c);
+      }
+    });
+    extras.forEach(c => {
+      tabs.push({
+        key: c,
+        label: c,
+        count: products.filter(p => p.cat === c).length
+      });
+    });
+    return tabs;
+  }, [products]);
 
-  const handleOpenAdd = () => {
-    setEditingId(null);
-    setName('');
-    setPrice('');
-    setColor(DEFAULT_NONE_COLOR);
-    setCustomColor('');
-    setSize('R/18"');
-    setWeight('0.85 kg');
-    setGauge('16 Gauge');
-    setLegacyPreservedStock(undefined);
-    setLegacyReorderLevel(5);
+  // Distinct normalized rod size options for quick dimension chip filtering
+  const sizeFilterOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of products) {
+      if (!matchesCategory(p.cat, effectiveCat)) continue;
+      const dim = normalizeSizeDimension(p.size);
+      if (!dim) continue;
+      counts.set(dim, (counts.get(dim) || 0) + 1);
+    }
+    if (sizeFilter !== 'all' && !counts.has(sizeFilter)) {
+      counts.set(sizeFilter, 0);
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => {
+        const diff = getSizeSortNumber(a) - getSizeSortNumber(b);
+        return diff !== 0 ? diff : a.localeCompare(b);
+      })
+      .map(([label, count]) => ({ label, count }));
+  }, [products, effectiveCat, sizeFilter]);
 
-    // Initial default recipe based on available true raw materials in stock
-    const pipeMat = availableRawMaterials.find(m => m.name.toLowerCase().includes('pipe')) || availableRawMaterials[0];
-    const fittingMat = availableRawMaterials.find(m => m.name.toLowerCase().includes('bolt') || m.name.toLowerCase().includes('pin') || m.unit === 'pcs');
+  const computeAnalytics = useMemo(() => {
+    const map = new Map<number, ProductAnalytics>();
 
-    const initialRecipe: RecipeItem[] = [];
-    if (pipeMat) {
-      initialRecipe.push({
-        material: pipeMat.name,
-        weightPerUnit: 0.85
+    for (const p of products) {
+      const hasRecipe = Boolean(p.recipe && p.recipe.length > 0);
+      const isRawColor = isRawFinish(p.color);
+      let materialCost = 0;
+      let minCap: number | null = null;
+      let bottleneckMaterial: string | null = null;
+      const recipeDetails: ProductAnalytics['recipeDetails'] = [];
+
+      if (hasRecipe && p.recipe) {
+        for (const rec of p.recipe) {
+          const matchedStock = availableRawMaterials.find(
+            m =>
+              m.name.toLowerCase() === rec.material.toLowerCase() ||
+              m.name.toLowerCase().includes(rec.material.toLowerCase()) ||
+              rec.material.toLowerCase().includes(m.name.toLowerCase())
+          );
+          const isWeightBased = rec.weightPerUnit !== undefined && rec.weightPerUnit > 0;
+          const unit: 'kg' | 'pcs' = isWeightBased ? 'kg' : 'pcs';
+          const qtyUsed = isWeightBased ? rec.weightPerUnit || 0 : rec.itemsPerUnit || 0;
+          const rate = rec.customerSupplied ? 0 : getMaterialRate(rec.material, unit, materialRates);
+          const lineCost = qtyUsed * rate;
+          materialCost += lineCost;
+
+          let cap: number | null = null;
+          let availLabel = 'Not tracked in stock';
+          if (matchedStock && qtyUsed > 0) {
+            if (isWeightBased) {
+              const availKg = matchedStock.availableWeight ?? 0;
+              cap = Math.floor(availKg / qtyUsed);
+              availLabel = `${availKg.toFixed(1)} kg`;
+            } else {
+              const availPcs = matchedStock.availableQty ?? 0;
+              cap = Math.floor(availPcs / qtyUsed);
+              availLabel = `${availPcs} pcs`;
+            }
+            if (minCap === null || cap < minCap) {
+              minCap = cap;
+              bottleneckMaterial = rec.material;
+            }
+          }
+
+          recipeDetails.push({
+            material: rec.material,
+            usageLabel: isWeightBased ? `${qtyUsed} kg` : `${qtyUsed} pcs`,
+            unitCost: Math.round(lineCost),
+            availableLabel: availLabel,
+            capacity: cap
+          });
+        }
+      } else {
+        // Fallback estimate from weight spec
+        const numericWeight = p.weight ? parseFloat(p.weight.replace(/[^\d.]/g, '')) || 0.85 : 0.85;
+        const isHeavy = (p.name + (p.gauge || '')).toLowerCase().includes('heavy') || (p.gauge || '').includes('14');
+        const pipeRate = isHeavy ? materialRates.heavyPipePerKg : materialRates.steelPipePerKg;
+        materialCost = numericWeight * pipeRate + materialRates.boltPerPc + materialRates.bushingPerPc;
+      }
+
+      const roundedMat = Math.round(materialCost);
+      const overheadCost = estimateOverhead(p);
+      const totalUnitCost = roundedMat + overheadCost;
+      const unitProfit = (Number(p.price) || 0) - totalUnitCost;
+      const marginPercent = p.price > 0 ? (unitProfit / p.price) * 100 : 0;
+
+      map.set(p.id, {
+        materialCost: roundedMat,
+        overheadCost,
+        totalUnitCost,
+        unitProfit,
+        marginPercent,
+        buildableUnits: minCap,
+        bottleneckMaterial,
+        hasRecipe,
+        isRawColor,
+        recipeDetails
       });
     }
-    if (fittingMat && fittingMat.name !== pipeMat?.name) {
-      initialRecipe.push({
-        material: fittingMat.name,
-        itemsPerUnit: 1
-      });
+
+    return map;
+  }, [products, availableRawMaterials, materialRates]);
+
+  // Cart qty lookup by product ID
+  const cartQtyById = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const line of cart) {
+      counts.set(line.id, (counts.get(line.id) || 0) + line.qty);
+    }
+    return counts;
+  }, [cart]);
+
+  // Filtered + Sorted list
+  const filteredProducts = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+
+    const list = products.filter(p => {
+      if (!matchesCategory(p.cat, effectiveCat)) return false;
+
+      if (sizeFilter !== 'all') {
+        const prodDim = normalizeSizeDimension(p.size);
+        if (prodDim !== sizeFilter) return false;
+      }
+
+      const rawColor = isRawFinish(p.color);
+      if (finishFilter === 'raw' && !rawColor) return false;
+      if (finishFilter === 'painted' && rawColor) return false;
+
+      const hasBom = Boolean(p.recipe && p.recipe.length > 0);
+      if (bomFilter === 'linked' && !hasBom) return false;
+      if (bomFilter === 'missing' && hasBom) return false;
+
+      if (q) {
+        const recipeText = (p.recipe || []).map(r => r.material).join(' ').toLowerCase();
+        const haystack = `${p.name} ${p.size || ''} ${p.color || ''} ${p.gauge || ''} ${p.cat || ''} ${p.weight || ''} ${recipeText}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+
+      return true;
+    });
+
+    list.sort((a, b) => {
+      const aStats = computeAnalytics.get(a.id);
+      const bStats = computeAnalytics.get(b.id);
+      switch (sortBy) {
+        case 'price_asc':
+          return (a.price || 0) - (b.price || 0);
+        case 'price_desc':
+          return (b.price || 0) - (a.price || 0);
+        case 'capacity_desc':
+          return (bStats?.buildableUnits ?? -1) - (aStats?.buildableUnits ?? -1);
+        case 'margin_desc':
+          return (bStats?.marginPercent ?? -999) - (aStats?.marginPercent ?? -999);
+        case 'name':
+        default:
+          return a.name.localeCompare(b.name);
+      }
+    });
+
+    return list;
+  }, [products, effectiveCat, sizeFilter, finishFilter, bomFilter, searchTerm, sortBy, computeAnalytics]);
+
+  // Aggregate Catalog KPI Summary (over filtered products)
+  const catalogKpis = useMemo(() => {
+    const count = filteredProducts.length;
+    if (count === 0) {
+      return {
+        count: 0,
+        linkedBomCount: 0,
+        missingBomCount: 0,
+        minPrice: 0,
+        maxPrice: 0,
+        avgPrice: 0,
+        avgMargin: 0,
+        totalBuildableCap: 0
+      };
     }
 
-    setRecipe(initialRecipe.length > 0 ? initialRecipe : [{ material: availableRawMaterials[0]?.name || 'M.S. Steel Pipe', weightPerUnit: 0.85 }]);
-    setModalOpen(true);
-  };
+    let minPrice = Infinity;
+    let maxPrice = 0;
+    let sumPrice = 0;
+    let sumMargin = 0;
+    let linkedBomCount = 0;
+    let totalBuildableCap = 0;
 
-  const handleOpenEdit = (p: Product, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setEditingId(p.id);
-    setName(p.name);
-    setPrice(String(p.price));
-    
-    // Check color matching
-    const pColor = p.color || DEFAULT_NONE_COLOR;
-    const isNone = pColor.toLowerCase().includes('none') || pColor.toLowerCase().includes('without') || pColor.toLowerCase().includes('raw');
-    if (isNone) {
+    for (const p of filteredProducts) {
+      const priceVal = Number(p.price) || 0;
+      if (priceVal < minPrice) minPrice = priceVal;
+      if (priceVal > maxPrice) maxPrice = priceVal;
+      sumPrice += priceVal;
+
+      const stats = computeAnalytics.get(p.id);
+      if (stats) {
+        sumMargin += stats.marginPercent;
+        if (stats.hasRecipe) linkedBomCount += 1;
+        if (stats.buildableUnits !== null && stats.buildableUnits > 0) {
+          totalBuildableCap += stats.buildableUnits;
+        }
+      }
+    }
+
+    return {
+      count,
+      linkedBomCount,
+      missingBomCount: count - linkedBomCount,
+      minPrice: minPrice === Infinity ? 0 : minPrice,
+      maxPrice,
+      avgPrice: Math.round(sumPrice / count),
+      avgMargin: sumMargin / count,
+      totalBuildableCap
+    };
+  }, [filteredProducts, computeAnalytics]);
+
+  // Live modal recipe economics preview
+  const modalEconomics = useMemo(() => {
+    let matCost = 0;
+    let minCap: number | null = null;
+    for (const rec of recipe) {
+      if (!rec.material) continue;
+      const isWeightBased = rec.weightPerUnit !== undefined && rec.weightPerUnit > 0;
+      const unit: 'kg' | 'pcs' = isWeightBased ? 'kg' : 'pcs';
+      const qtyUsed = isWeightBased ? rec.weightPerUnit || 0 : rec.itemsPerUnit || 0;
+      const rate = getMaterialRate(rec.material, unit, materialRates);
+      matCost += qtyUsed * rate;
+
+      const matched = availableRawMaterials.find(m => m.name === rec.material);
+      if (matched && qtyUsed > 0) {
+        const cap = isWeightBased
+          ? Math.floor((matched.availableWeight ?? 0) / qtyUsed)
+          : Math.floor((matched.availableQty ?? 0) / qtyUsed);
+        if (minCap === null || cap < minCap) minCap = cap;
+      }
+    }
+    const salePrice = parseFloat(price) || 0;
+    const finalColor = color === 'Other' ? customColor : color;
+    const overhead = estimateOverhead({ name, size, color: finalColor, cat: category });
+    const roundedMat = Math.round(matCost);
+    const estProfit = salePrice - roundedMat - overhead;
+    const marginPct = salePrice > 0 ? (estProfit / salePrice) * 100 : 0;
+    return {
+      materialCost: roundedMat,
+      overhead,
+      estProfit,
+      marginPct,
+      maxBuildable: minCap
+    };
+  }, [recipe, price, color, customColor, name, size, category, materialRates, availableRawMaterials]);
+
+  const populateColorState = (rawColor?: string) => {
+    const pColor = rawColor || DEFAULT_NONE_COLOR;
+    if (isRawFinish(pColor)) {
       setColor(DEFAULT_NONE_COLOR);
       setCustomColor('');
     } else if (colorOptions.includes(pColor)) {
@@ -201,21 +593,80 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       setColor('Other');
       setCustomColor(pColor);
     }
+  };
 
+  const handleOpenAdd = () => {
+    setEditingId(null);
+    setName('');
+    setPrice('');
+    setCategory(effectiveCat && effectiveCat !== 'All' ? effectiveCat : 'Rod (Ceiling)');
+    setColor(DEFAULT_NONE_COLOR);
+    setCustomColor('');
+    setSize('R/18"');
+    setWeight('0.85 kg');
+    setGauge('16 Gauge');
+    setLegacyPreservedStock(undefined);
+    setLegacyReorderLevel(5);
+
+    const pipeMat = availableRawMaterials.find(m => m.name.toLowerCase().includes('pipe')) || availableRawMaterials[0];
+    const fittingMat = availableRawMaterials.find(
+      m => m.name.toLowerCase().includes('bolt') || m.name.toLowerCase().includes('pin') || m.unit === 'pcs'
+    );
+
+    const initialRecipe: RecipeItem[] = [];
+    if (pipeMat) {
+      initialRecipe.push({ material: pipeMat.name, weightPerUnit: 0.85 });
+    }
+    if (fittingMat && fittingMat.name !== pipeMat?.name) {
+      initialRecipe.push({ material: fittingMat.name, itemsPerUnit: 1 });
+    }
+
+    setRecipe(
+      initialRecipe.length > 0
+        ? initialRecipe
+        : [{ material: availableRawMaterials[0]?.name || 'M.S. Steel Pipe', weightPerUnit: 0.85 }]
+    );
+    setModalOpen(true);
+  };
+
+  const handleOpenEdit = (p: Product, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setEditingId(p.id);
+    setName(p.name);
+    setPrice(String(p.price));
+    setCategory(p.cat || (effectiveCat !== 'All' ? effectiveCat : 'Rod (Ceiling)'));
+    populateColorState(p.color);
     setSize(p.size || 'R/18"');
     setWeight(p.weight || '0.85 kg');
     setGauge(p.gauge || '16 Gauge');
     setLegacyPreservedStock(p.stock);
     setLegacyReorderLevel(p.reorderLevel ?? 5);
-    setRecipe(p.recipe ? [...p.recipe] : []);
+    setRecipe(p.recipe ? p.recipe.map(r => ({ ...r })) : []);
     setModalOpen(true);
   };
 
-  const handleDelete = (id: number, e: React.MouseEvent) => {
+  const handleOpenClone = (p: Product, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (confirm('Are you sure you want to delete this product?')) {
-      onDeleteProduct(id);
-    }
+    setEditingId(null); // New product ID on save
+    setName(`${p.name}-Copy`);
+    setPrice(String(p.price));
+    setCategory(p.cat || 'Rod (Ceiling)');
+    populateColorState(p.color);
+    setSize(p.size || 'R/18"');
+    setWeight(p.weight || '0.85 kg');
+    setGauge(p.gauge || '16 Gauge');
+    setLegacyPreservedStock(undefined);
+    setLegacyReorderLevel(p.reorderLevel ?? 5);
+    setRecipe(p.recipe ? p.recipe.map(r => ({ ...r })) : []);
+    setModalOpen(true);
+  };
+
+  const handleOpenQuickOrder = (p: Product, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setQuantityModalProduct(p);
+    setSelectedQtyForProduct(10);
+    setQuickOrderColor(p.color || DEFAULT_NONE_COLOR);
+    setQuickOrderSize(p.size || 'R/18"');
   };
 
   const handleAddRecipeRow = () => {
@@ -224,9 +675,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     const isPcs = firstMat?.unit === 'pcs';
     setRecipe([
       ...recipe,
-      isPcs
-        ? { material: defaultName, itemsPerUnit: 1 }
-        : { material: defaultName, weightPerUnit: 0.85 }
+      isPcs ? { material: defaultName, itemsPerUnit: 1 } : { material: defaultName, weightPerUnit: 0.85 }
     ]);
   };
 
@@ -238,11 +687,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     const foundMat = availableRawMaterials.find(m => m.name === newMaterialName);
     const updated = [...recipe];
     const isPcs = foundMat?.unit === 'pcs';
-    
+
     updated[index] = {
       material: newMaterialName,
-      weightPerUnit: isPcs ? undefined : (updated[index].weightPerUnit || 0.85),
-      itemsPerUnit: isPcs ? (updated[index].itemsPerUnit || 1) : undefined
+      weightPerUnit: isPcs ? undefined : updated[index].weightPerUnit || 0.85,
+      itemsPerUnit: isPcs ? updated[index].itemsPerUnit || 1 : undefined
     };
     setRecipe(updated);
   };
@@ -256,43 +705,35 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setRecipe(updated);
   };
 
-  // Toggle unit mode between weight (kg) and pieces (pcs)
   const handleToggleUnitMode = (index: number) => {
     const updated = [...recipe];
     const row = updated[index];
     if (row.weightPerUnit !== undefined) {
-      updated[index] = {
-        material: row.material,
-        itemsPerUnit: 1,
-        weightPerUnit: undefined
-      };
+      updated[index] = { material: row.material, itemsPerUnit: 1, weightPerUnit: undefined };
     } else {
-      updated[index] = {
-        material: row.material,
-        weightPerUnit: 0.85,
-        itemsPerUnit: undefined
-      };
+      updated[index] = { material: row.material, weightPerUnit: 0.85, itemsPerUnit: undefined };
     }
     setRecipe(updated);
   };
 
-  // Quick auto-naming helper based on selected size, weight, and color
   const handleAutoSuggestName = () => {
     const cleanSize = size.replace(/[^\d]/g, '') || '18';
-    const cleanColor = color === DEFAULT_NONE_COLOR ? 'Raw' : (color === 'Other' ? customColor.replace(/\s+/g, '-') : color.replace(/\s+/g, '-'));
-    const generated = `Ceiling-Fan-Rod-${cleanSize}-${cleanColor}`;
-    setName(generated);
+    const cleanColor =
+      color === DEFAULT_NONE_COLOR
+        ? 'Raw'
+        : color === 'Other'
+        ? customColor.trim().replace(/\s+/g, '-') || 'Custom'
+        : color.replace(/\s+/g, '-');
+    const prefix = category.toLowerCase().includes('pedestal') ? 'Pedestal-Fan-Rod' : 'Ceiling-Fan-Rod';
+    setName(`${prefix}-${cleanSize}-${cleanColor}`);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
 
-    const finalColor = color === 'Other'
-      ? (customColor.trim() || 'Custom')
-      : color;
+    const finalColor = color === 'Other' ? customColor.trim() || 'Custom' : color;
 
-    // Filter valid recipe items
     const cleanedRecipe = recipe
       .filter(r => r.material && r.material.trim())
       .map(r => ({
@@ -305,12 +746,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       id: editingId ?? Date.now(),
       name: name.trim(),
       price: parseFloat(price) || 0,
-      cat: activeCat || 'Rod (Ceiling)',
+      cat: category.trim() || 'Rod (Ceiling)',
       color: finalColor,
       size: size.trim(),
       weight: weight.trim(),
       gauge: gauge.trim(),
-      // Stock quantity is NOT mentioned or arbitrarily assigned
       stock: legacyPreservedStock,
       reorderLevel: legacyReorderLevel,
       recipe: cleanedRecipe
@@ -320,162 +760,665 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setModalOpen(false);
   };
 
+  const handleExportCatalogCsv = () => {
+    const headers = [
+      'ID',
+      'Model Name',
+      'Category',
+      'Size',
+      'Gauge',
+      'Weight',
+      'Finish / Colour',
+      'Sale Price (PKR)',
+      'Est BOM Material Cost (PKR)',
+      'Est Overhead (PKR)',
+      'Est Unit Profit (PKR)',
+      'Margin (%)',
+      'Buildable Capacity (pcs)',
+      'Recipe Ingredients'
+    ];
+
+    const rows = filteredProducts.map(p => {
+      const stats = computeAnalytics.get(p.id);
+      const bomSummary = (p.recipe || [])
+        .map(r => `${r.material}: ${r.weightPerUnit ? `${r.weightPerUnit}kg` : `${r.itemsPerUnit || 0}pcs`}`)
+        .join('; ');
+      return [
+        p.id,
+        `"${(p.name || '').replace(/"/g, '""')}"`,
+        `"${(p.cat || '').replace(/"/g, '""')}"`,
+        `"${(p.size || '').replace(/"/g, '""')}"`,
+        `"${(p.gauge || '').replace(/"/g, '""')}"`,
+        `"${(p.weight || '').replace(/"/g, '""')}"`,
+        `"${(p.color || DEFAULT_NONE_COLOR).replace(/"/g, '""')}"`,
+        p.price || 0,
+        stats?.materialCost ?? 0,
+        stats?.overheadCost ?? 0,
+        stats?.unitProfit ?? 0,
+        stats ? stats.marginPercent.toFixed(1) : '0.0',
+        stats?.buildableUnits ?? 'N/A',
+        `"${bomSummary.replace(/"/g, '""')}"`
+      ].join(',');
+    });
+
+    const csv = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `falcon-rod-catalog-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const inspectStats = bomInspectProduct ? computeAnalytics.get(bomInspectProduct.id) : undefined;
+
   return (
     <div className="space-y-4 max-w-full overflow-x-hidden break-words">
-      {/* Category header & Search */}
+      {/* Top Bar: Title + Model Count + Primary Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <h2 className="font-serif font-black text-xl text-[var(--text)]">
-            {activeCat || 'All Rod Products'}
-          </h2>
-          <span className="text-xs font-mono text-[var(--text-dim)] bg-[var(--panel-raised)] px-2 py-0.5 rounded-full border border-[var(--steel-line)]">
-            {filteredProducts.length} models
-          </span>
+        <div>
+          <div className="flex items-baseline gap-2.5 flex-wrap">
+            <h2 className="font-serif font-black text-xl sm:text-2xl text-[var(--text)] tracking-tight">
+              {effectiveCat === 'All' ? 'Fan Rods Catalog' : effectiveCat}
+            </h2>
+            <span className="text-xs font-mono tabular-nums text-[var(--text-dim)]">
+              {filteredProducts.length} of {products.length} models
+            </span>
+          </div>
+          <p className="text-[11px] font-mono text-[var(--text-dim)] mt-0.5">
+            {isUr
+              ? 'فین راڈ ماڈلز، خام مال فارمولا (BOM) اور فوری سیلز ریٹ لسٹ'
+              : 'Click any rod model to add to order · Configure raw pipe & fitting BOM formulas'}
+          </p>
         </div>
 
-        <div className="relative flex-1 sm:max-w-xs">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            placeholder={t('search_products')}
-            className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
-          />
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportCatalogCsv}
+            disabled={filteredProducts.length === 0}
+            className="px-3 py-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-mono font-semibold text-[var(--text)] transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
+            title="Export filtered catalog & BOM rate sheet to CSV"
+          >
+            <Download size={13} />
+            <span className="hidden sm:inline">Rate Sheet CSV</span>
+            <span className="sm:hidden">CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenAdd}
+            className="px-3.5 py-2 rounded-lg bg-[var(--yellow)] text-black font-mono font-bold text-xs uppercase tracking-wider hover:opacity-90 active:scale-[0.98] transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
+          >
+            <Plus size={14} />
+            <span>Add Rod Model</span>
+          </button>
         </div>
       </div>
 
-      {/* Grid of Product Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3.5">
-        {filteredProducts.map(p => {
-          const isLowStock = p.stock !== undefined && p.stock <= (p.reorderLevel ?? 5);
-          const hasRecipe = p.recipe && p.recipe.length > 0;
-          const isRawColor = !p.color || p.color.toLowerCase().includes('none') || p.color.toLowerCase().includes('without') || p.color.toLowerCase().includes('raw');
+      {/* Flat Single-Elevation Catalog KPI Summary Bar */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3">
+          <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)]">
+            Catalog Coverage
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-lg font-mono font-bold tabular-nums text-[var(--text)]">
+              {catalogKpis.count} Models
+            </span>
+            <span className="text-[11px] font-mono tabular-nums text-[var(--text-dim)]">
+              {catalogKpis.linkedBomCount} BOM · {catalogKpis.missingBomCount} Unlinked
+            </span>
+          </div>
+        </div>
 
-          return (
-            <div
-              key={p.id}
-              onClick={() => onAddToCart(p)}
-              className="group relative bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] rounded-xl p-3.5 flex flex-col justify-between cursor-pointer transition-all duration-150 hover:-translate-y-0.5 shadow-sm active:scale-[0.98]"
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3">
+          <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)]">
+            Rate Range & Average
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-lg font-mono font-bold tabular-nums text-[var(--yellow)]">
+              {fmt(catalogKpis.avgPrice)}
+            </span>
+            <span className="text-[11px] font-mono tabular-nums text-[var(--text-dim)]">
+              {fmt(catalogKpis.minPrice)} – {fmt(catalogKpis.maxPrice)}
+            </span>
+          </div>
+        </div>
+
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3">
+          <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)]">
+            Est. Avg Gross Margin
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span
+              className={`text-lg font-mono font-bold tabular-nums ${
+                catalogKpis.avgMargin >= 18
+                  ? 'text-[var(--green)]'
+                  : catalogKpis.avgMargin >= 8
+                  ? 'text-[var(--yellow)]'
+                  : 'text-[var(--red)]'
+              }`}
             >
-              {/* Top Row: recipe status & actions */}
-              <div className="flex items-center justify-between mb-2">
-                <span
-                  title={hasRecipe ? `${p.recipe?.length} Raw Materials Linked (BOM)` : 'No recipe linked'}
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono flex items-center gap-1 ${
-                    hasRecipe
-                      ? 'bg-amber-500/10 text-amber-400 border border-amber-500/30'
-                      : 'bg-zinc-500/10 text-zinc-400 border border-zinc-700'
+              {catalogKpis.avgMargin.toFixed(1)}%
+            </span>
+            <span className="text-[11px] font-mono text-[var(--text-dim)]">
+              After BOM & labour
+            </span>
+          </div>
+        </div>
+
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3">
+          <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)]">
+            Max Raw Build Capacity
+          </div>
+          <div className="mt-1 flex items-baseline justify-between gap-2">
+            <span className="text-lg font-mono font-bold tabular-nums text-[var(--text)]">
+              ~{catalogKpis.totalBuildableCap.toLocaleString()} pcs
+            </span>
+            <span className="text-[11px] font-mono text-[var(--text-dim)]">
+              From live raw stock
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Category Tabs & Filter / Sort / View Controls */}
+      <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3 space-y-2.5">
+        {/* Category Segmented Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {categoryTabs.map(tab => {
+              const active = effectiveCat === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => handleCategoryChange(tab.key)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[var(--yellow)] text-black font-bold'
+                      : 'bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)]'
                   }`}
                 >
-                  <Layers size={10} />
-                  <span>{hasRecipe ? `${p.recipe?.length} Mat` : 'No BOM'}</span>
-                </span>
+                  <span>{tab.label}</span>
+                  <span className={`tabular-nums text-[10px] ${active ? 'opacity-80 font-bold' : 'opacity-70'}`}>
+                    ({tab.count})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
-                <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100">
+          {/* Grid vs Price Table Toggle */}
+          <div className="flex items-center rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition ${
+                viewMode === 'grid' ? 'bg-[var(--yellow)] text-black font-bold' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+              }`}
+            >
+              <LayoutGrid size={12} />
+              <span>Cards</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition ${
+                viewMode === 'table' ? 'bg-[var(--yellow)] text-black font-bold' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+              }`}
+            >
+              <Table2 size={12} />
+              <span>Rate Table</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Size Filter Chips */}
+        {sizeFilterOptions.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+            <span className="text-[11px] font-mono text-[var(--text-dim)] flex items-center gap-1 mr-1 whitespace-nowrap shrink-0">
+              <Ruler size={12} />
+              <span>Size:</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSizeFilter('all')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                sizeFilter === 'all'
+                  ? 'bg-[var(--yellow)] text-black font-bold'
+                  : 'bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)]'
+              }`}
+            >
+              All Sizes
+            </button>
+            {sizeFilterOptions.map(opt => {
+              const isActive = sizeFilter === opt.label;
+              return (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => setSizeFilter(prev => (prev === opt.label ? 'all' : opt.label))}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                    isActive
+                      ? 'bg-[var(--yellow)] text-black font-bold'
+                      : 'bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)]'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span className={`tabular-nums text-[10px] ${isActive ? 'opacity-80 font-bold' : 'opacity-65'}`}>
+                    ({opt.count})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Search + Finish + BOM + Sort Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+          <div className="relative sm:col-span-5">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={e => setSearchTerm(e.target.value)}
+              placeholder="Search name, size (18&quot;), colour, gauge, material..."
+              className="w-full pl-9 pr-8 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] placeholder:text-[var(--text-dim)] focus:border-[var(--yellow)] focus:outline-none"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                title="Clear search"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          <div className="sm:col-span-2">
+            <select
+              value={finishFilter}
+              onChange={e => setFinishFilter(e.target.value as FinishFilter)}
+              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+            >
+              <option value="all">All Finishes</option>
+              <option value="painted">Painted / Coated</option>
+              <option value="raw">Raw / Unpainted</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <select
+              value={bomFilter}
+              onChange={e => setBomFilter(e.target.value as BomFilter)}
+              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+            >
+              <option value="all">All BOM Status</option>
+              <option value="linked">Linked BOM Only</option>
+              <option value="missing">Missing BOM</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-3">
+            <select
+              value={sortBy}
+              onChange={e => setSortBy(e.target.value as CatalogSortKey)}
+              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+            >
+              <option value="name">Sort: Model Name (A–Z)</option>
+              <option value="price_asc">Sort: Price (Low → High)</option>
+              <option value="price_desc">Sort: Price (High → Low)</option>
+              <option value="margin_desc">Sort: Best Margin (%)</option>
+              <option value="capacity_desc">Sort: Highest Capacity</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Empty Search / Filter State */}
+      {filteredProducts.length === 0 ? (
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-8 text-center space-y-3">
+          <div className="w-11 h-11 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-center mx-auto text-[var(--text-dim)]">
+            <Layers size={20} />
+          </div>
+          <div>
+            <h3 className="font-serif font-bold text-base text-[var(--text)]">
+              No rod models match the current filter
+            </h3>
+            <p className="text-xs font-mono text-[var(--text-dim)] mt-1">
+              Clear active search or finish filters, or create a new fan rod model with raw BOM deductions.
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2">
+            {(searchTerm || sizeFilter !== 'all' || finishFilter !== 'all' || bomFilter !== 'all' || effectiveCat !== 'All') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  setSizeFilter('all');
+                  setFinishFilter('all');
+                  setBomFilter('all');
+                  handleCategoryChange('All');
+                }}
+                className="px-3.5 py-2 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono font-semibold text-[var(--text)] hover:border-[var(--yellow)] cursor-pointer"
+              >
+                Reset Filters
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleOpenAdd}
+              className="px-3.5 py-2 rounded-lg bg-[var(--yellow)] text-black text-xs font-mono font-bold uppercase cursor-pointer"
+            >
+              + Add Rod Model
+            </button>
+          </div>
+        </div>
+      ) : viewMode === 'grid' ? (
+        /* Grid of Product Cards */
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+          {filteredProducts.map(p => {
+            const stats = computeAnalytics.get(p.id);
+            const inCartQty = cartQtyById.get(p.id) || 0;
+            const buildCap = stats?.buildableUnits;
+            const marginPct = stats?.marginPercent ?? 0;
+
+            return (
+              <div
+                key={p.id}
+                onClick={() => onAddToCart(p)}
+                className="group relative bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] rounded-xl p-3.5 flex flex-col justify-between cursor-pointer transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.99]"
+              >
+                {/* Top Action Bar */}
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--steel-line)]/50">
                   <button
                     type="button"
                     onClick={e => {
                       e.stopPropagation();
-                      setQuantityModalProduct(p);
-                      setSelectedQtyForProduct(10);
+                      setBomInspectProduct(p);
                     }}
-                    className="p-1 rounded bg-[var(--panel-raised)] hover:text-amber-400 border border-[var(--steel-line)] text-zinc-400 transition cursor-pointer"
-                    title="Select quantity & weight with touch slider"
-                  >
-                    <SlidersHorizontal size={11} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={e => handleOpenEdit(p, e)}
-                    className="p-1 rounded bg-[var(--panel-raised)] hover:text-[var(--yellow)] border border-[var(--steel-line)] transition cursor-pointer"
-                    title="Edit Model & Recipe"
-                  >
-                    <Edit2 size={11} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={e => handleDelete(p.id, e)}
-                    className="p-1 rounded bg-[var(--panel-raised)] hover:text-red-400 border border-[var(--steel-line)] transition"
-                    title="Delete"
-                  >
-                    <Trash2 size={11} />
-                  </button>
-                </div>
-              </div>
-
-              {/* Product Info */}
-              <div className="space-y-1.5 my-1">
-                <h4 className="font-semibold text-xs sm:text-sm text-[var(--text)] line-clamp-2 leading-tight">
-                  {p.name}
-                </h4>
-                
-                <div className="flex flex-wrap items-center gap-1">
-                  {/* Color tag */}
-                  <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded border ${
-                    isRawColor
-                      ? 'bg-zinc-800 text-zinc-300 border-zinc-700'
-                      : 'bg-amber-500/10 text-amber-300 border-amber-500/20'
-                  }`}>
-                    {isRawColor ? 'Raw / Unpainted' : p.color}
-                  </span>
-
-                  {/* Ready Size */}
-                  {p.size && (
-                    <span className="text-[10px] font-mono text-zinc-400 bg-black/30 px-1.5 py-0.2 rounded border border-[var(--steel-line)]">
-                      {p.size}
-                    </span>
-                  )}
-
-                  {/* Weight */}
-                  {p.weight && (
-                    <span className="text-[10px] font-mono text-zinc-400 flex items-center gap-0.5">
-                      <Scale size={9} />
-                      {p.weight}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Footer: price & stock status (stock is optional, no manual stock required) */}
-              <div className="pt-2 border-t border-[var(--steel-line)]/50 mt-2 flex items-baseline justify-between font-mono">
-                <div className="text-sm font-bold text-[var(--yellow)]">{fmt(p.price)}</div>
-                {p.stock !== undefined && (
-                  <span
-                    className={`text-[10px] font-semibold ${
-                      isLowStock ? 'text-red-400 font-bold' : 'text-[var(--text-dim)]'
+                    className={`text-[11px] font-mono font-semibold flex items-center gap-1 cursor-pointer transition ${
+                      stats?.hasRecipe ? 'text-[var(--yellow)] hover:underline' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
                     }`}
+                    title="Inspect BOM breakdown & unit profit"
                   >
-                    {p.stock} left
-                  </span>
-                )}
-              </div>
-            </div>
-          );
-        })}
+                    <Layers size={12} />
+                    <span>{stats?.hasRecipe ? `${p.recipe?.length} BOM` : 'No BOM'}</span>
+                    <Eye size={11} className="opacity-70" />
+                  </button>
 
-        {/* Add Product Card */}
-        <button
-          type="button"
-          onClick={handleOpenAdd}
-          className="border-2 border-dashed border-[var(--steel-line)] hover:border-[var(--yellow)] rounded-xl p-4 flex flex-col items-center justify-center gap-2 text-[var(--text-dim)] hover:text-[var(--yellow)] min-h-[140px] transition cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-full bg-[var(--panel-raised)] flex items-center justify-center border border-[var(--steel-line)]">
-            <Plus size={18} />
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={e => handleOpenQuickOrder(p, e)}
+                      className="p-1.5 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] hover:border-[var(--yellow)] transition cursor-pointer"
+                      title="Pick quantity, finish & size"
+                    >
+                      <SlidersHorizontal size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={e => handleOpenClone(p, e)}
+                      className="p-1.5 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] hover:border-[var(--yellow)] transition cursor-pointer"
+                      title="Clone variant"
+                    >
+                      <Copy size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={e => handleOpenEdit(p, e)}
+                      className="p-1.5 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] hover:border-[var(--yellow)] transition cursor-pointer"
+                      title="Edit Model & Recipe"
+                    >
+                      <Edit2 size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        setConfirmDeleteProduct(p);
+                      }}
+                      className="p-1.5 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--red)] hover:border-[var(--red)] transition cursor-pointer"
+                      title="Delete model"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Main Spec & Title */}
+                <div className="my-2.5 space-y-1.5 flex-1">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)]">
+                    {p.cat || 'Rod (Ceiling)'}
+                  </div>
+                  <h4 className="font-semibold text-sm text-[var(--text)] leading-snug line-clamp-2">
+                    {p.name}
+                  </h4>
+
+                  {/* Clean Unboxed Technical Metadata */}
+                  <div className="text-[11px] font-mono text-[var(--text-dim)] tabular-nums leading-relaxed">
+                    <span>{stats?.isRawColor ? 'Raw / Unpainted' : p.color}</span>
+                    {p.size && <span> · {p.size}</span>}
+                    {p.weight && <span> · {p.weight}</span>}
+                    {p.gauge && <span> · {p.gauge}</span>}
+                  </div>
+                </div>
+
+                {/* Footer: Price, Est Margin, Capacity & Cart State */}
+                <div className="pt-2.5 border-t border-[var(--steel-line)]/60 space-y-1.5 font-mono">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-base font-bold tabular-nums text-[var(--yellow)]">
+                      {fmt(p.price)}
+                    </span>
+                    <span
+                      className={`text-[11px] font-semibold tabular-nums ${
+                        marginPct >= 15
+                          ? 'text-[var(--green)]'
+                          : marginPct >= 5
+                          ? 'text-[var(--text-dim)]'
+                          : 'text-[var(--red)]'
+                      }`}
+                      title={`Est. material + labour cost: ${fmt(stats?.totalUnitCost ?? 0)}`}
+                    >
+                      {marginPct >= 0 ? '+' : ''}
+                      {marginPct.toFixed(0)}% margin
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] tabular-nums">
+                    <span className="text-[var(--text-dim)]">
+                      {buildCap !== null && buildCap !== undefined ? (
+                        <span className={buildCap < 25 ? 'text-[var(--red)] font-semibold' : ''}>
+                          Can build ~{buildCap} pcs
+                        </span>
+                      ) : (
+                        <span>Cost ~{fmt(stats?.totalUnitCost ?? 0)}</span>
+                      )}
+                    </span>
+
+                    {inCartQty > 0 ? (
+                      <span className="text-[var(--green)] font-bold">
+                        In Cart: {inCartQty}
+                      </span>
+                    ) : (
+                      <span className="text-[var(--text-dim)] group-hover:text-[var(--yellow)] transition font-semibold">
+                        + Add to Order
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Add Product Card */}
+          <button
+            type="button"
+            onClick={handleOpenAdd}
+            className="border-2 border-dashed border-[var(--steel-line)] hover:border-[var(--yellow)] rounded-xl p-4 flex flex-col items-center justify-center gap-2 text-[var(--text-dim)] hover:text-[var(--yellow)] min-h-[175px] transition cursor-pointer"
+          >
+            <div className="w-9 h-9 rounded-full bg-[var(--panel-raised)] flex items-center justify-center border border-[var(--steel-line)]">
+              <Plus size={18} />
+            </div>
+            <span className="font-mono text-xs font-bold uppercase tracking-wider">Add Rod Product</span>
+            <span className="text-[11px] font-mono text-[var(--text-dim)] text-center">
+              Define size, gauge, colour & raw BOM
+            </span>
+          </button>
+        </div>
+      ) : (
+        /* High-Density Specification & Rate Table */
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse font-mono text-xs">
+              <thead>
+                <tr className="bg-[var(--panel-raised)] border-b border-[var(--steel-line)] text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+                  <th className="py-2.5 px-3">Model / Category</th>
+                  <th className="py-2.5 px-3">Specs & Finish</th>
+                  <th className="py-2.5 px-3 text-right">Sale Rate</th>
+                  <th className="py-2.5 px-3 text-right">Est. Cost</th>
+                  <th className="py-2.5 px-3 text-right">Unit Profit</th>
+                  <th className="py-2.5 px-3 text-right">Raw Cap</th>
+                  <th className="py-2.5 px-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--steel-line)]/60">
+                {filteredProducts.map(p => {
+                  const stats = computeAnalytics.get(p.id);
+                  const inCartQty = cartQtyById.get(p.id) || 0;
+                  const marginPct = stats?.marginPercent ?? 0;
+
+                  return (
+                    <tr
+                      key={p.id}
+                      onClick={() => onAddToCart(p)}
+                      className="hover:bg-[var(--panel-raised)]/50 cursor-pointer transition-colors"
+                    >
+                      <td className="py-2.5 px-3">
+                        <div className="font-sans font-semibold text-xs text-[var(--text)]">{p.name}</div>
+                        <div className="text-[10px] text-[var(--text-dim)]">
+                          {p.cat || 'Rod (Ceiling)'}
+                          {inCartQty > 0 && (
+                            <span className="ml-2 text-[var(--green)] font-bold tabular-nums">
+                              · In Cart: {inCartQty}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="py-2.5 px-3 text-[11px] text-[var(--text-dim)] tabular-nums">
+                        <div>
+                          {p.size || '—'} · {p.weight || '—'}
+                          {p.gauge ? ` · ${p.gauge}` : ''}
+                        </div>
+                        <div className="text-[10px]">
+                          {stats?.isRawColor ? 'Raw / Unpainted' : p.color}
+                        </div>
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right font-bold tabular-nums text-[var(--yellow)] whitespace-nowrap">
+                        {fmt(p.price)}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right tabular-nums text-[var(--text-dim)] whitespace-nowrap">
+                        {fmt(stats?.totalUnitCost ?? 0)}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                        <span
+                          className={`font-semibold ${
+                            (stats?.unitProfit ?? 0) >= 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'
+                          }`}
+                        >
+                          {fmt(stats?.unitProfit ?? 0)}
+                        </span>
+                        <span className="text-[10px] text-[var(--text-dim)] ml-1">
+                          ({marginPct.toFixed(0)}%)
+                        </span>
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                        {stats?.buildableUnits !== null && stats?.buildableUnits !== undefined ? (
+                          <span
+                            className={
+                              stats.buildableUnits < 25 ? 'text-[var(--red)] font-bold' : 'text-[var(--text)]'
+                            }
+                          >
+                            ~{stats.buildableUnits} pcs
+                          </span>
+                        ) : (
+                          <span className="text-[var(--text-dim)]">No BOM</span>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1" onClick={e => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => setBomInspectProduct(p)}
+                            className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] cursor-pointer"
+                            title="Inspect BOM & Margin"
+                          >
+                            <Eye size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={e => handleOpenQuickOrder(p, e)}
+                            className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] cursor-pointer"
+                            title="Quick order with quantity & finish"
+                          >
+                            <ShoppingCart size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={e => handleOpenClone(p, e)}
+                            className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                            title="Clone variant"
+                          >
+                            <Copy size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={e => handleOpenEdit(p, e)}
+                            className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] cursor-pointer"
+                            title="Edit model"
+                          >
+                            <Edit2 size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProduct(p)}
+                            className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--red)] cursor-pointer"
+                            title="Delete model"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-          <span className="font-mono text-xs font-bold uppercase tracking-wider">Add Rod Product</span>
-          <span className="text-[10px] text-zinc-500 text-center">Define size, colour & raw BOM</span>
-        </button>
-      </div>
+        </div>
+      )}
 
       {/* Add / Edit Product Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
           <div className="w-full max-w-xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl my-auto overflow-hidden flex flex-col max-h-[92vh]">
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-[var(--steel-line)] flex items-center justify-between bg-[var(--panel-raised)]/50 shrink-0">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                <div className="w-8 h-8 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)]">
                   <Layers size={16} />
                 </div>
                 <div>
@@ -483,7 +1426,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     {editingId ? 'Edit Rod Product & Recipe' : 'Add New Rod Product'}
                   </h3>
                   <p className="text-[11px] font-mono text-[var(--text-dim)]">
-                    Configure specifications & raw material BOM deduction
+                    Configure specifications, category & raw material BOM deduction
                   </p>
                 </div>
               </div>
@@ -491,15 +1434,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
+                className="p-1.5 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel-raised)] transition cursor-pointer"
               >
-                ✕
+                <X size={16} />
               </button>
             </div>
 
             {/* Modal Scrollable Body */}
             <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4 font-mono text-xs overflow-y-auto flex-1">
-              {/* Product Name & Suggestion */}
+              {/* Product Name & Auto-Suggest */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-[var(--text-dim)] uppercase tracking-wider text-[11px] font-bold">
@@ -508,8 +1451,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   <button
                     type="button"
                     onClick={handleAutoSuggestName}
-                    className="text-[10px] text-amber-400 hover:text-amber-300 flex items-center gap-1 cursor-pointer transition"
-                    title="Auto-generate name based on size and finish"
+                    className="text-[10px] text-[var(--yellow)] hover:underline flex items-center gap-1 cursor-pointer transition"
+                    title="Auto-generate name based on category, size, and finish"
                   >
                     <Sparkles size={11} />
                     <span>Auto-Suggest Name</span>
@@ -520,47 +1463,66 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   required
                   value={name}
                   onChange={e => setName(e.target.value)}
-                  placeholder="e.g. American-Plain-Tikka-Tala or Ceiling-Fan-Rod-18-Deluxe"
+                  placeholder="e.g. Ceiling-Fan-Rod-18-Deluxe"
                   className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] focus:border-[var(--yellow)] rounded-xl px-3.5 py-2.5 text-sm text-[var(--text)] focus:outline-none transition"
                 />
               </div>
 
-              {/* Price (Rs) - Stock Quantity is NOT mentioned or required */}
-              <div>
-                <label className="block text-[var(--text-dim)] uppercase tracking-wider text-[11px] font-bold mb-1">
-                  Price (PKR / Rs)
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-amber-400 font-bold text-xs">
-                    Rs.
-                  </span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    required
-                    value={price}
-                    onChange={e => setPrice(e.target.value)}
-                    placeholder="380"
-                    className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] focus:border-[var(--yellow)] rounded-xl pl-12 pr-3.5 py-2.5 text-sm font-bold text-[var(--text)] focus:outline-none transition"
-                  />
+              {/* Category & Price Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[var(--text-dim)] uppercase tracking-wider text-[11px] font-bold mb-1">
+                    Rod Category
+                  </label>
+                  <select
+                    value={category}
+                    onChange={e => setCategory(e.target.value)}
+                    className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] focus:border-[var(--yellow)] rounded-xl px-3 py-2.5 text-xs text-[var(--text)] focus:outline-none transition"
+                  >
+                    {STANDARD_CATEGORIES.map(c => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                    {!STANDARD_CATEGORIES.includes(category) && category && (
+                      <option value={category}>{category}</option>
+                    )}
+                  </select>
                 </div>
-                <p className="text-[10px] text-zinc-500 mt-1">
-                  Sale rate charged to fan workshop or customer at checkout.
-                </p>
+
+                <div>
+                  <label className="block text-[var(--text-dim)] uppercase tracking-wider text-[11px] font-bold mb-1">
+                    Sale Price (PKR / Rs)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--yellow)] font-bold text-xs">
+                      Rs.
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      required
+                      value={price}
+                      onChange={e => setPrice(e.target.value)}
+                      placeholder="380"
+                      className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] focus:border-[var(--yellow)] rounded-xl pl-12 pr-3.5 py-2.5 text-sm font-bold tabular-nums text-[var(--text)] focus:outline-none transition"
+                    />
+                  </div>
+                </div>
               </div>
 
-              {/* Color Selection - Includes 'None / Without Colour' */}
+              {/* Color Selection */}
               <div>
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center justify-between mb-1 gap-2">
                   <label className="block text-[var(--text-dim)] uppercase tracking-wider text-[11px] font-bold">
                     Colour / Surface Finish
                   </label>
-                  <span className="text-[10px] text-amber-400 font-sans">
-                    Includes 'None / Without' for raw unpainted rods
+                  <span className="text-[10px] text-[var(--text-dim)] font-sans">
+                    Raw unpainted or powder-coated finish
                   </span>
                 </div>
-                
+
                 <select
                   value={color}
                   onChange={e => setColor(e.target.value)}
@@ -568,15 +1530,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 >
                   {colorOptions.map(c => (
                     <option key={c} value={c}>
-                      {c === DEFAULT_NONE_COLOR ? '● None (Without Colour / Raw Steel Rod)' : c}
+                      {c === DEFAULT_NONE_COLOR ? 'None (Without Colour / Raw Steel Rod)' : c}
                     </option>
                   ))}
                   <option value="Other">Other Custom Colour…</option>
                 </select>
 
                 {color === DEFAULT_NONE_COLOR && (
-                  <div className="mt-1.5 p-2 rounded-lg bg-zinc-800/60 border border-zinc-700/60 text-[10px] text-zinc-300 flex items-center gap-1.5">
-                    <CheckCircle2 size={12} className="text-emerald-400 shrink-0" />
+                  <div className="mt-1.5 p-2 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[10px] text-[var(--text-dim)] flex items-center gap-1.5">
+                    <CheckCircle2 size={12} className="text-[var(--green)] shrink-0" />
                     <span>Raw Unpainted Finish: Can be supplied directly or logged into Paint Ledger for coating.</span>
                   </div>
                 )}
@@ -601,32 +1563,29 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   <label className="block text-[var(--text-dim)] uppercase tracking-wider text-[11px] font-bold">
                     Ready Product Size (Rod Length)
                   </label>
-                  <span className="text-[10px] text-zinc-400">Standard Gujrat Fan Rod Specs</span>
+                  <span className="text-[10px] text-[var(--text-dim)]">Standard Fan Rod Specs</span>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    required
-                    value={size}
-                    onChange={e => setSize(e.target.value)}
-                    placeholder='e.g. R/12", R/18", 24 inch'
-                    className="flex-1 bg-[var(--panel-raised)] border border-[var(--steel-line)] focus:border-[var(--yellow)] rounded-xl px-3 py-2 text-xs text-[var(--text)] focus:outline-none font-bold"
-                  />
-                </div>
+                <input
+                  type="text"
+                  required
+                  value={size}
+                  onChange={e => setSize(e.target.value)}
+                  placeholder='e.g. R/12", R/18", 24 inch'
+                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] focus:border-[var(--yellow)] rounded-xl px-3 py-2 text-xs text-[var(--text)] focus:outline-none font-bold"
+                />
 
-                {/* Quick Selection Touch Chips for Ready Product Size */}
                 <div className="flex items-center gap-1.5 flex-wrap mt-2">
-                  <span className="text-[10px] text-zinc-500 mr-1">Ready Sizes:</span>
-                  {STANDARD_READY_SIZES.map(preset => (
+                  <span className="text-[10px] text-[var(--text-dim)] mr-1">Presets:</span>
+                  {sizePresets.map(preset => (
                     <button
                       key={preset}
                       type="button"
                       onClick={() => setSize(preset)}
                       className={`px-2 py-1 rounded-lg text-[10px] font-mono border transition cursor-pointer ${
                         size === preset
-                          ? 'bg-amber-500 text-black border-amber-500 font-bold shadow-sm'
-                          : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-zinc-300 hover:border-amber-400'
+                          ? 'bg-[var(--yellow)] text-black border-[var(--yellow)] font-bold'
+                          : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] hover:border-[var(--yellow)]'
                       }`}
                     >
                       {preset}
@@ -637,7 +1596,6 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
               {/* Weight & Pipe Gauge Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Weight */}
                 <div>
                   <label className="block text-[var(--text-dim)] uppercase tracking-wider text-[11px] font-bold mb-1">
                     Ready Product Weight
@@ -650,15 +1608,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] focus:border-[var(--yellow)] rounded-xl px-3 py-2 text-xs text-[var(--text)] focus:outline-none"
                   />
                   <div className="flex items-center gap-1 flex-wrap mt-1.5">
-                    {STANDARD_WEIGHTS.slice(0, 5).map(wPreset => (
+                    {weightPresets.slice(0, 6).map(wPreset => (
                       <button
                         key={wPreset}
                         type="button"
                         onClick={() => setWeight(wPreset)}
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono border transition cursor-pointer ${
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono border transition cursor-pointer ${
                           weight === wPreset
-                            ? 'bg-amber-500 text-black border-amber-500 font-bold'
-                            : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-zinc-400 hover:text-white'
+                            ? 'bg-[var(--yellow)] text-black border-[var(--yellow)] font-bold'
+                            : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
                         }`}
                       >
                         {wPreset}
@@ -667,7 +1625,6 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   </div>
                 </div>
 
-                {/* Gauge */}
                 <div>
                   <label className="block text-[var(--text-dim)] uppercase tracking-wider text-[11px] font-bold mb-1">
                     Pipe Gauge (Wall Thickness)
@@ -685,10 +1642,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         key={gPreset}
                         type="button"
                         onClick={() => setGauge(gPreset)}
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-mono border transition cursor-pointer ${
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono border transition cursor-pointer ${
                           gauge === gPreset
-                            ? 'bg-amber-500 text-black border-amber-500 font-bold'
-                            : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-zinc-400 hover:text-white'
+                            ? 'bg-[var(--yellow)] text-black border-[var(--yellow)] font-bold'
+                            : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
                         }`}
                       >
                         {gPreset}
@@ -698,22 +1655,50 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 </div>
               </div>
 
+              {/* Live Unit Economics Strip */}
+              <div className="rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] p-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono tabular-nums">
+                <div>
+                  <div className="text-[10px] text-[var(--text-dim)]">BOM Material</div>
+                  <div className="font-bold text-[var(--text)]">{fmt(modalEconomics.materialCost)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--text-dim)]">Machining & Coat</div>
+                  <div className="font-bold text-[var(--text)]">{fmt(modalEconomics.overhead)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--text-dim)]">Est. Net Profit</div>
+                  <div
+                    className={`font-bold ${
+                      modalEconomics.estProfit >= 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'
+                    }`}
+                  >
+                    {fmt(modalEconomics.estProfit)} ({modalEconomics.marginPct.toFixed(0)}%)
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--text-dim)]">Raw Stock Cap</div>
+                  <div className="font-bold text-[var(--yellow)]">
+                    {modalEconomics.maxBuildable !== null ? `~${modalEconomics.maxBuildable} pcs` : '—'}
+                  </div>
+                </div>
+              </div>
+
               {/* RAW MATERIAL RECIPE (BOM) SECTION */}
               <div className="pt-3 border-t border-[var(--steel-line)] space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div>
-                    <span className="font-bold uppercase tracking-wider text-amber-400 text-xs flex items-center gap-1.5">
+                    <span className="font-bold uppercase tracking-wider text-[var(--yellow)] text-xs flex items-center gap-1.5">
                       <Layers size={13} />
                       Raw Material Recipe (Per Unit)
                     </span>
-                    <p className="text-[10px] text-zinc-400">
-                      Select true materials in inventory. Deducted automatically by weight & pieces on booking.
+                    <p className="text-[10px] text-[var(--text-dim)]">
+                      Deducted automatically from inventory when orders are confirmed.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={handleAddRecipeRow}
-                    className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400 hover:bg-amber-500/25 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 text-[var(--yellow)] hover:bg-[var(--yellow)]/25 text-xs font-bold transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Plus size={12} />
                     <span>Add Material</span>
@@ -721,28 +1706,28 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 </div>
 
                 {recipe.length === 0 ? (
-                  <div className="p-4 rounded-xl border border-dashed border-[var(--steel-line)] text-center text-zinc-500 text-xs">
-                    No raw materials linked yet. Click "+ Add Material" to pick true stock items from inventory.
+                  <div className="p-4 rounded-xl border border-dashed border-[var(--steel-line)] text-center text-[var(--text-dim)] text-xs">
+                    No raw materials linked yet. Click "+ Add Material" to link stock items from inventory.
                   </div>
                 ) : (
                   <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
                     {recipe.map((r, i) => {
                       const matchedStockItem = availableRawMaterials.find(m => m.name === r.material);
-                      const isWeightBased = r.weightPerUnit !== undefined || (matchedStockItem?.unit === 'kg' && r.itemsPerUnit === undefined);
-                      
+                      const isWeightBased =
+                        r.weightPerUnit !== undefined || (matchedStockItem?.unit === 'kg' && r.itemsPerUnit === undefined);
+
                       const availableStockLabel = matchedStockItem
-                        ? (matchedStockItem.unit === 'kg'
-                            ? `${matchedStockItem.availableWeight ?? 0} kg available`
-                            : `${matchedStockItem.availableQty ?? 0} pcs available`)
+                        ? matchedStockItem.unit === 'kg'
+                          ? `${matchedStockItem.availableWeight ?? 0} kg in stock`
+                          : `${matchedStockItem.availableQty ?? 0} pcs in stock`
                         : 'Custom material';
 
-                      // Calculate live capacity
                       const capacityCount = matchedStockItem
-                        ? (isWeightBased && (r.weightPerUnit || 0) > 0
-                            ? Math.floor((matchedStockItem.availableWeight ?? 0) / (r.weightPerUnit || 1))
-                            : (!isWeightBased && (r.itemsPerUnit || 0) > 0
-                                ? Math.floor((matchedStockItem.availableQty ?? 0) / (r.itemsPerUnit || 1))
-                                : 0))
+                        ? isWeightBased && (r.weightPerUnit || 0) > 0
+                          ? Math.floor((matchedStockItem.availableWeight ?? 0) / (r.weightPerUnit || 1))
+                          : !isWeightBased && (r.itemsPerUnit || 0) > 0
+                          ? Math.floor((matchedStockItem.availableQty ?? 0) / (r.itemsPerUnit || 1))
+                          : 0
                         : null;
 
                       return (
@@ -751,16 +1736,19 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2"
                         >
                           <div className="flex items-center gap-2">
-                            {/* Raw Material Selector from true inventory */}
                             <div className="flex-1 min-w-0">
                               <select
                                 value={r.material}
                                 onChange={e => handleRecipeMaterialChange(i, e.target.value)}
-                                className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] focus:border-amber-400 focus:outline-none truncate"
+                                className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none truncate"
                               >
                                 {availableRawMaterials.map(mat => (
                                   <option key={mat.name} value={mat.name}>
-                                    {mat.name} — ({mat.unit === 'pcs' ? `${mat.availableQty ?? 0} pcs` : `${mat.availableWeight ?? 0} kg`} in stock)
+                                    {mat.name} — (
+                                    {mat.unit === 'pcs'
+                                      ? `${mat.availableQty ?? 0} pcs`
+                                      : `${mat.availableWeight ?? 0} kg`}{' '}
+                                    in stock)
                                   </option>
                                 ))}
                                 {!availableRawMaterials.some(m => m.name === r.material) && (
@@ -769,17 +1757,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                               </select>
                             </div>
 
-                            {/* Unit Mode Toggle button */}
                             <button
                               type="button"
                               onClick={() => handleToggleUnitMode(i)}
-                              className="px-2 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[10px] font-bold text-amber-400 hover:border-amber-400 transition cursor-pointer"
+                              className="px-2 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[10px] font-bold text-[var(--yellow)] hover:border-[var(--yellow)] transition cursor-pointer shrink-0"
                               title="Switch between Weight (kg) and Piece (pcs) deduction"
                             >
                               {isWeightBased ? 'KG' : 'PCS'}
                             </button>
 
-                            {/* Deduction input */}
                             <div className="w-28 shrink-0">
                               {isWeightBased ? (
                                 <div className="relative">
@@ -788,11 +1774,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                                     step="0.01"
                                     min="0.01"
                                     value={r.weightPerUnit ?? ''}
-                                    onChange={e => handleRecipeValueChange(i, 'weightPerUnit', parseFloat(e.target.value) || 0)}
+                                    onChange={e =>
+                                      handleRecipeValueChange(i, 'weightPerUnit', parseFloat(e.target.value) || 0)
+                                    }
                                     placeholder="0.85"
-                                    className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg pl-2 pr-6 py-1.5 text-xs text-[var(--text)] focus:border-amber-400 focus:outline-none font-bold"
+                                    className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg pl-2 pr-6 py-1.5 text-xs text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none font-bold tabular-nums"
                                   />
-                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-zinc-400">
+                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[var(--text-dim)]">
                                     kg
                                   </span>
                                 </div>
@@ -803,36 +1791,35 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                                     step="1"
                                     min="1"
                                     value={r.itemsPerUnit ?? ''}
-                                    onChange={e => handleRecipeValueChange(i, 'itemsPerUnit', parseInt(e.target.value, 10) || 0)}
+                                    onChange={e =>
+                                      handleRecipeValueChange(i, 'itemsPerUnit', parseInt(e.target.value, 10) || 0)
+                                    }
                                     placeholder="1"
-                                    className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg pl-2 pr-7 py-1.5 text-xs text-[var(--text)] focus:border-amber-400 focus:outline-none font-bold"
+                                    className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg pl-2 pr-7 py-1.5 text-xs text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none font-bold tabular-nums"
                                   />
-                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-zinc-400">
+                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[var(--text-dim)]">
                                     pcs
                                   </span>
                                 </div>
                               )}
                             </div>
 
-                            {/* Remove row */}
                             <button
                               type="button"
                               onClick={() => handleRemoveRecipeRow(i)}
-                              className="p-1.5 text-zinc-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition cursor-pointer"
+                              className="p-1.5 text-[var(--text-dim)] hover:text-[var(--red)] hover:bg-[var(--red)]/10 rounded-lg transition cursor-pointer shrink-0"
                               title="Remove raw material from BOM"
                             >
-                              ✕
+                              <X size={13} />
                             </button>
                           </div>
 
-                          {/* Live Balance & Capacity badge */}
-                          <div className="flex items-center justify-between text-[10px] text-zinc-400 px-1">
-                            <span className="flex items-center gap-1">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                              <span>True Stock: <strong className="text-zinc-200">{availableStockLabel}</strong></span>
+                          <div className="flex items-center justify-between text-[10px] text-[var(--text-dim)] px-1 tabular-nums">
+                            <span>
+                              True Stock: <strong className="text-[var(--text)]">{availableStockLabel}</strong>
                             </span>
                             {capacityCount !== null && (
-                              <span className="text-amber-400 font-mono">
+                              <span className="text-[var(--yellow)] font-semibold">
                                 Capacity: ~{capacityCount} rods
                               </span>
                             )}
@@ -849,13 +1836,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-white transition cursor-pointer"
+                  className="flex-1 py-2.5 rounded-xl border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
                 >
                   {t('cancel')}
                 </button>
                 <button
                   type="submit"
-                  className="flex-2 py-2.5 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs uppercase shadow-lg hover:bg-amber-400 active:scale-98 transition flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+                  className="flex-2 py-2.5 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs uppercase shadow-lg hover:opacity-90 active:scale-[0.98] transition flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
                 >
                   <CheckCircle2 size={15} />
                   <span>{editingId ? 'Update Rod Product' : 'Save Rod Product'}</span>
@@ -866,27 +1853,165 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         </div>
       )}
 
-      {/* Touch-Friendly Quick Quantity & Weight POS Modal */}
-      {quantityModalProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 font-mono animate-in fade-in duration-150">
-          <div className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4">
-            {/* Header */}
-            <div className="flex items-start justify-between border-b border-[var(--steel-line)] pb-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-                  <ShoppingCart size={20} />
+      {/* BOM & Unit Margin Inspector Modal */}
+      {bomInspectProduct && inspectStats && (
+        <div
+          onClick={() => setBomInspectProduct(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 font-mono"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-lg bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="p-4 border-b border-[var(--steel-line)] flex items-start justify-between bg-[var(--panel-raised)]/50">
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+                  BOM Breakdown & Unit Economics
+                </div>
+                <h3 className="font-serif font-black text-lg text-[var(--text)] mt-0.5">
+                  {bomInspectProduct.name}
+                </h3>
+                <div className="text-[11px] text-[var(--text-dim)] mt-0.5 tabular-nums">
+                  {bomInspectProduct.cat} · {bomInspectProduct.size || '—'} ·{' '}
+                  {bomInspectProduct.weight || '—'} · {bomInspectProduct.gauge || 'Standard Gauge'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBomInspectProduct(null)}
+                className="p-1.5 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-3 tabular-nums">
+                <div>
+                  <div className="text-[10px] text-[var(--text-dim)]">Sale Rate</div>
+                  <div className="font-bold text-[var(--yellow)]">{fmt(bomInspectProduct.price)}</div>
                 </div>
                 <div>
+                  <div className="text-[10px] text-[var(--text-dim)]">Materials</div>
+                  <div className="font-bold text-[var(--text)]">{fmt(inspectStats.materialCost)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--text-dim)]">Overhead</div>
+                  <div className="font-bold text-[var(--text)]">{fmt(inspectStats.overheadCost)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--text-dim)]">Net Profit</div>
+                  <div
+                    className={`font-bold ${
+                      inspectStats.unitProfit >= 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'
+                    }`}
+                  >
+                    {fmt(inspectStats.unitProfit)} ({inspectStats.marginPercent.toFixed(1)}%)
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[var(--text-dim)] font-bold">
+                  <span>Bill of Materials (Per Rod)</span>
+                  {inspectStats.buildableUnits !== null && (
+                    <span className="text-[var(--yellow)] normal-case">
+                      Buildable Capacity: ~{inspectStats.buildableUnits} pcs
+                      {inspectStats.bottleneckMaterial ? ` (limit: ${inspectStats.bottleneckMaterial})` : ''}
+                    </span>
+                  )}
+                </div>
+
+                {inspectStats.recipeDetails.length === 0 ? (
+                  <div className="p-3 rounded-xl border border-dashed border-[var(--steel-line)] text-[var(--text-dim)] text-center">
+                    No explicit BOM linked — cost estimated from product weight specification.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--steel-line)]/60 border border-[var(--steel-line)] rounded-xl overflow-hidden">
+                    {inspectStats.recipeDetails.map((row, idx) => (
+                      <div
+                        key={idx}
+                        className="p-2.5 bg-[var(--panel-raised)]/40 flex items-center justify-between gap-2 tabular-nums"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[var(--text)] truncate">{row.material}</div>
+                          <div className="text-[10px] text-[var(--text-dim)]">
+                            Stock: {row.availableLabel}
+                            {row.capacity !== null ? ` · Supports ~${row.capacity} rods` : ''}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="font-bold text-[var(--text)]">{row.usageLabel}</div>
+                          <div className="text-[10px] text-[var(--text-dim)]">~{fmt(row.unitCost)}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 pt-2 border-t border-[var(--steel-line)]">
+                <button
+                  type="button"
+                  onClick={e => {
+                    const target = bomInspectProduct;
+                    setBomInspectProduct(null);
+                    handleOpenEdit(target, e);
+                  }}
+                  className="flex-1 py-2 rounded-xl border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-semibold text-[var(--text)] transition cursor-pointer flex items-center justify-center gap-1.5"
+                >
+                  <Edit2 size={13} />
+                  <span>Edit Model & BOM</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onAddToCart(bomInspectProduct);
+                    setBomInspectProduct(null);
+                  }}
+                  className="flex-1 py-2 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs uppercase cursor-pointer flex items-center justify-center gap-1.5"
+                >
+                  <ShoppingCart size={13} />
+                  <span>Add 1 to Order</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Touch-Friendly Quick Quantity, Variant & Weight POS Modal */}
+      {quantityModalProduct && (
+        <div
+          onClick={() => setQuantityModalProduct(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 font-mono"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4"
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between border-b border-[var(--steel-line)] pb-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)] shrink-0">
+                  <ShoppingCart size={20} />
+                </div>
+                <div className="min-w-0">
                   <h3 className="font-serif font-black text-base text-[var(--text)] line-clamp-1">
                     {quantityModalProduct.name}
                   </h3>
-                  <div className="text-xs text-[var(--text-dim)] flex items-center gap-2 flex-wrap">
+                  <div className="text-xs text-[var(--text-dim)] flex items-center gap-2 flex-wrap tabular-nums">
                     <span>{fmt(quantityModalProduct.price)} / unit</span>
-                    {quantityModalProduct.size && <span>• {quantityModalProduct.size}</span>}
                     {quantityModalProduct.weight && (
-                      <span className="text-amber-400 flex items-center gap-0.5">
+                      <span className="text-[var(--yellow)] flex items-center gap-0.5">
                         <Scale size={11} />
                         {quantityModalProduct.weight}
+                      </span>
+                    )}
+                    {quantityModalProduct.gauge && (
+                      <span className="flex items-center gap-0.5">
+                        <Gauge size={11} />
+                        {quantityModalProduct.gauge}
                       </span>
                     )}
                   </div>
@@ -896,10 +2021,53 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setQuantityModalProduct(null)}
-                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/5 transition cursor-pointer"
+                className="p-1 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer shrink-0"
               >
-                ✕
+                <X size={16} />
               </button>
+            </div>
+
+            {/* Finish & Size Variant Selectors */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[10px] uppercase tracking-wider text-[var(--text-dim)] font-bold mb-1">
+                  Finish / Colour
+                </label>
+                <select
+                  value={quickOrderColor}
+                  onChange={e => setQuickOrderColor(e.target.value)}
+                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+                >
+                  {colorOptions.map(c => (
+                    <option key={c} value={c}>
+                      {c === DEFAULT_NONE_COLOR ? 'Raw / Unpainted' : c}
+                    </option>
+                  ))}
+                  {!colorOptions.includes(quickOrderColor) && quickOrderColor && (
+                    <option value={quickOrderColor}>{quickOrderColor}</option>
+                  )}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] uppercase tracking-wider text-[var(--text-dim)] font-bold mb-1">
+                  Length / Size
+                </label>
+                <select
+                  value={quickOrderSize}
+                  onChange={e => setQuickOrderSize(e.target.value)}
+                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+                >
+                  {sizePresets.map(s => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                  {!sizePresets.includes(quickOrderSize) && quickOrderSize && (
+                    <option value={quickOrderSize}>{quickOrderSize}</option>
+                  )}
+                </select>
+              </div>
             </div>
 
             {/* Touch Range Slider */}
@@ -912,20 +2080,22 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               label="Select Rod Order Quantity"
               onChange={val => setSelectedQtyForProduct(val)}
               presets={[1, 5, 10, 15, 20, 25, 50, 100]}
-              secondaryInfo={
-                (() => {
-                  const numWeight = quantityModalProduct.weight ? parseFloat(quantityModalProduct.weight.replace(/[^\d.]/g, '')) || 0 : 0;
-                  return numWeight > 0
-                    ? `Estimated Weight: ${(selectedQtyForProduct * numWeight).toFixed(1)} kg • Order Subtotal: ${fmt(quantityModalProduct.price * selectedQtyForProduct)}`
-                    : `Order Subtotal: ${fmt(quantityModalProduct.price * selectedQtyForProduct)}`;
-                })()
-              }
+              secondaryInfo={(() => {
+                const numWeight = quantityModalProduct.weight
+                  ? parseFloat(quantityModalProduct.weight.replace(/[^\d.]/g, '')) || 0
+                  : 0;
+                return numWeight > 0
+                  ? `Estimated Weight: ${(selectedQtyForProduct * numWeight).toFixed(1)} kg · Order Subtotal: ${fmt(
+                      quantityModalProduct.price * selectedQtyForProduct
+                    )}`
+                  : `Order Subtotal: ${fmt(quantityModalProduct.price * selectedQtyForProduct)}`;
+              })()}
               colorScheme="amber"
             />
 
             {/* Total Summary & Add Button */}
             <div className="pt-2 border-t border-[var(--steel-line)] space-y-2.5">
-              <div className="flex justify-between items-center text-xs">
+              <div className="flex justify-between items-center text-xs tabular-nums">
                 <span className="text-[var(--text-dim)]">Cart Add Total:</span>
                 <span className="font-bold text-base text-[var(--yellow)]">
                   {fmt(quantityModalProduct.price * selectedQtyForProduct)}
@@ -936,7 +2106,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setQuantityModalProduct(null)}
-                  className="flex-1 py-2.5 rounded-xl border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-white transition cursor-pointer"
+                  className="flex-1 py-2.5 rounded-xl border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -945,18 +2115,66 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   onClick={() => {
                     onAddToCart(
                       quantityModalProduct,
-                      quantityModalProduct.color || undefined,
-                      quantityModalProduct.size || undefined,
+                      quickOrderColor || undefined,
+                      quickOrderSize || undefined,
                       selectedQtyForProduct
                     );
                     setQuantityModalProduct(null);
                   }}
-                  className="flex-2 py-2.5 rounded-xl bg-[var(--yellow)] text-black font-bold uppercase text-xs shadow-lg hover:bg-amber-400 active:scale-98 transition flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+                  className="flex-2 py-2.5 rounded-xl bg-[var(--yellow)] text-black font-bold uppercase text-xs shadow-lg hover:opacity-90 active:scale-[0.98] transition flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
                 >
                   <Plus size={14} />
                   <span>Add {selectedQtyForProduct} pcs to Cart</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-App Delete Product Confirmation Modal (Replaces native confirm()) */}
+      {confirmDeleteProduct && (
+        <div
+          onClick={() => setConfirmDeleteProduct(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 font-mono"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[var(--red)]/15 border border-[var(--red)]/30 flex items-center justify-center text-[var(--red)] shrink-0">
+                <AlertTriangle size={20} />
+              </div>
+              <div>
+                <h3 className="font-serif font-black text-base text-[var(--text)]">
+                  Delete Rod Model?
+                </h3>
+                <p className="text-xs text-[var(--text-dim)] mt-1 leading-relaxed">
+                  Move <strong className="text-[var(--text)]">{confirmDeleteProduct.name}</strong> (
+                  {fmt(confirmDeleteProduct.price)}) to the Recycle Bin? You can restore it later if needed.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2 border-t border-[var(--steel-line)]">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteProduct(null)}
+                className="flex-1 py-2 rounded-xl border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteProduct(confirmDeleteProduct.id);
+                  setConfirmDeleteProduct(null);
+                }}
+                className="flex-1 py-2 rounded-xl bg-[var(--red)] text-white font-bold text-xs uppercase hover:opacity-90 cursor-pointer"
+              >
+                Move to Bin
+              </button>
             </div>
           </div>
         </div>

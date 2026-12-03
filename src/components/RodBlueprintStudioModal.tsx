@@ -1167,7 +1167,7 @@ export const RodBlueprintStudioModal: React.FC<RodBlueprintStudioModalProps> = (
                     <label className="text-xs font-mono font-bold uppercase text-[var(--text-dim)] block mb-1.5">
                       Fastener Through-Hole Diameter
                     </label>
-                    <div className="grid grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {HOLE_SIZE_OPTIONS.map(size => (
                         <button
                           key={size}
@@ -1189,7 +1189,7 @@ export const RodBlueprintStudioModal: React.FC<RodBlueprintStudioModalProps> = (
                   </div>
 
                   {/* Top & Bottom Hole Counts */}
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1.5">
                       <span className="text-xs font-bold text-[var(--text)] block font-mono">
                         Top Hole Count

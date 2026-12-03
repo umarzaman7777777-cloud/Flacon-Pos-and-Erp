@@ -13,12 +13,14 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { AppState, ChequeRecord, ChequeStatus, Inquiry, RawStockItem, Transaction } from '../types';
-import { extractAllCheques } from './chequeManager';
+import { extractAllCheques, normalizeChequeNo } from './chequeManager';
 import { fmt, dmyToISO, parseDMY } from './helpers';
 import {
   NotificationCategory,
   CachedOfflineNotification,
+  PermissionStateStatus,
   getNotificationCategoryPrefs,
+  getNotificationPermissionStatus,
   getCachedOfflineNotifications,
   clearCachedOfflineNotifications,
   sendNativeNotification,
@@ -45,6 +47,7 @@ export interface WorkshopAlertSummary {
   cheques: {
     bouncedCount: number;
     overdueCount: number;
+    dueWithin48HoursCount: number;
     dueWithin3DaysCount: number;
     urgentBatchCount: number;
     urgentList: ChequeRecord[];
@@ -58,6 +61,26 @@ export interface WorkshopAlertSummary {
     urgentCount: number;
     items: Inquiry[];
   };
+}
+
+export const CHEQUE_MATURITY_48H_WINDOW_DAYS = 2;
+
+export function isChequeMaturingWithin48Hours(cheque: ChequeRecord): boolean {
+  const isActive = cheque.status === 'pending' || cheque.status === 'presented';
+  return (
+    isActive &&
+    cheque.daysRemaining >= 0 &&
+    cheque.daysRemaining <= CHEQUE_MATURITY_48H_WINDOW_DAYS
+  );
+}
+
+export interface Cheque48hPushResult {
+  eligibleCount: number;
+  pushedCount: number;
+  skippedCooldownCount: number;
+  permissionStatus: PermissionStateStatus;
+  blockedReason?: 'no_eligible_cheques' | 'category_disabled' | 'permission_required' | 'permission_denied' | 'unsupported';
+  chequeNos: string[];
 }
 
 function getCooldownMap(): Record<string, number> {
@@ -128,6 +151,7 @@ export function computeWorkshopAlertSummary(state: AppState): WorkshopAlertSumma
   const allCheques = extractAllCheques(state);
   const bounced = allCheques.filter((c) => c.status === 'bounced');
   const overdue = allCheques.filter((c) => c.status === 'overdue');
+  const dueWithin48h = allCheques.filter(isChequeMaturingWithin48Hours);
   const dueSoon = allCheques.filter(
     (c) =>
       (c.status === 'pending' || c.status === 'presented') &&
@@ -181,6 +205,7 @@ export function computeWorkshopAlertSummary(state: AppState): WorkshopAlertSumma
     cheques: {
       bouncedCount: bounced.length,
       overdueCount: overdue.length,
+      dueWithin48HoursCount: dueWithin48h.length,
       dueWithin3DaysCount: dueSoon.length,
       urgentBatchCount,
       urgentList: [...bounced, ...overdue, ...dueSoon]
@@ -281,6 +306,153 @@ export async function notifyChequeEvent(params: {
     tag: `falcon-cheque-${params.chequeNo}-${params.status}`,
     actionLabel: 'Open Cheques'
   });
+}
+
+function stableChequeNotifId(chequeNo: string): number {
+  let hash = 0;
+  const clean = normalizeChequeNo(chequeNo) || chequeNo;
+  for (let i = 0; i < clean.length; i++) {
+    hash = (hash * 31 + clean.charCodeAt(i)) % 90000;
+  }
+  return 800000 + Math.abs(hash);
+}
+
+/**
+ * Pushes per-cheque local mobile notifications for every active cheque reaching
+ * maturity within 48 hours (today, tomorrow / <24h, or 2 days / <=48h) so operators
+ * receive timely banking reminders on their device.
+ */
+export async function pushCheque48HourMaturityNotifications(
+  cheques: ChequeRecord[],
+  options?: {
+    force?: boolean;
+    cooldownMs?: number;
+    bypassCategoryPref?: boolean;
+  }
+): Promise<Cheque48hPushResult> {
+  const eligible = (cheques || [])
+    .filter(isChequeMaturingWithin48Hours)
+    .sort((a, b) => a.daysRemaining - b.daysRemaining);
+
+  const permissionStatus = await getNotificationPermissionStatus();
+
+  if (eligible.length === 0) {
+    return {
+      eligibleCount: 0,
+      pushedCount: 0,
+      skippedCooldownCount: 0,
+      permissionStatus,
+      blockedReason: 'no_eligible_cheques',
+      chequeNos: []
+    };
+  }
+
+  const prefs = getNotificationCategoryPrefs();
+  if (!prefs.cheques && !options?.force && !options?.bypassCategoryPref) {
+    return {
+      eligibleCount: eligible.length,
+      pushedCount: 0,
+      skippedCooldownCount: 0,
+      permissionStatus,
+      blockedReason: 'category_disabled',
+      chequeNos: []
+    };
+  }
+
+  if (permissionStatus === 'unsupported') {
+    return {
+      eligibleCount: eligible.length,
+      pushedCount: 0,
+      skippedCooldownCount: 0,
+      permissionStatus,
+      blockedReason: 'unsupported',
+      chequeNos: []
+    };
+  }
+
+  if (permissionStatus === 'denied') {
+    return {
+      eligibleCount: eligible.length,
+      pushedCount: 0,
+      skippedCooldownCount: 0,
+      permissionStatus,
+      blockedReason: 'permission_denied',
+      chequeNos: []
+    };
+  }
+
+  if (permissionStatus !== 'granted') {
+    return {
+      eligibleCount: eligible.length,
+      pushedCount: 0,
+      skippedCooldownCount: 0,
+      permissionStatus,
+      blockedReason: 'permission_required',
+      chequeNos: []
+    };
+  }
+
+  const cooldownMs = options?.force ? 0 : options?.cooldownMs ?? 12 * 60 * 60 * 1000;
+  let pushedCount = 0;
+  let skippedCooldownCount = 0;
+  const pushedChequeNos: string[] = [];
+
+  for (const chq of eligible.slice(0, 12)) {
+    const norm = normalizeChequeNo(chq.chequeNo) || chq.id;
+    const dedupeKey = `cheque_48h_${norm}_${chq.chequeDate}_${chq.daysRemaining}`;
+
+    if (cooldownMs > 0 && !shouldDispatchWithCooldown(dedupeKey, cooldownMs)) {
+      skippedCooldownCount += 1;
+      continue;
+    }
+
+    const amtStr = `Rs ${fmt(chq.amount)}`;
+    const urgencyTitle =
+      chq.daysRemaining === 0
+        ? `Cheque #${chq.chequeNo} Matures TODAY (${amtStr})`
+        : chq.daysRemaining === 1
+        ? `Cheque #${chq.chequeNo} Matures Tomorrow · <24h (${amtStr})`
+        : `Cheque #${chq.chequeNo} Due Within 48h (${amtStr})`;
+
+    const actionVerb =
+      chq.status === 'presented'
+        ? 'Confirm bank clearing status.'
+        : chq.chequeType === 'company_issued'
+        ? 'Ensure bank funds are ready.'
+        : 'Present / deposit at bank.';
+
+    const batchTag = chq.batchId ? ` · ${chq.batchId}` : '';
+    const body = `${chq.bankName || 'Bank'} · ${chq.payerParty} to ${chq.payeeParty} · Due ${chq.chequeDate}${batchTag}. ${actionVerb}`;
+
+    const sent = await sendNativeNotification(urgencyTitle, {
+      body,
+      category: 'cheques',
+      view: 'cheques',
+      tag: `falcon-cheque-48h-${norm}`,
+      actionLabel: 'Open Cheques',
+      forceTest: Boolean(options?.force),
+      nativeNotificationId: stableChequeNotifId(chq.chequeNo),
+      data: {
+        chequeId: chq.id,
+        chequeNo: chq.chequeNo,
+        daysRemaining: chq.daysRemaining,
+        maturityWindow: '48h'
+      }
+    });
+
+    if (sent) {
+      pushedCount += 1;
+      pushedChequeNos.push(chq.chequeNo);
+    }
+  }
+
+  return {
+    eligibleCount: eligible.length,
+    pushedCount,
+    skippedCooldownCount,
+    permissionStatus,
+    chequeNos: pushedChequeNos
+  };
 }
 
 export async function notifyOrderEvent(params: {
@@ -540,8 +712,16 @@ export async function evaluateAndDispatchWorkshopNotifications(
   const standardCooldownMs = reason === 'manual' ? 0 : 6 * 60 * 60 * 1000; // 6 hours per active condition
   const hiddenDigestCooldownMs = 30 * 60 * 1000; // 30 mins when locking screen / minimizing
 
-  // 1. Cheques & Banking (Bounced / Overdue / Due within 3 days)
+  // 1. Cheques & Banking (Bounced / Overdue / Maturing within 48h / Due within 3 days)
   if (prefs.cheques) {
+    if (summary.cheques.dueWithin48HoursCount > 0) {
+      const allCheques = extractAllCheques(state);
+      const pushRes = await pushCheque48HourMaturityNotifications(allCheques, {
+        cooldownMs: reason === 'manual' ? 0 : reason === 'going_hidden' ? hiddenDigestCooldownMs : standardCooldownMs
+      });
+      dispatchedCount += pushRes.pushedCount;
+    }
+
     if (summary.cheques.bouncedCount > 0) {
       const key = `cheque_bounced_${summary.cheques.bouncedCount}`;
       if (shouldDispatchWithCooldown(key, reason === 'going_hidden' ? hiddenDigestCooldownMs : standardCooldownMs)) {

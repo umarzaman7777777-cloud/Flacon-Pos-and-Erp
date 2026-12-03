@@ -1158,7 +1158,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                 </div>
 
                 {/* Search Bar */}
-                <div className="relative min-w-[180px] sm:min-w-[220px]">
+                <div className="relative flex-1 min-w-0 w-full sm:w-auto sm:min-w-[220px]">
                   <Search size={12} className="absolute left-2.5 top-2.5 text-[var(--text-dim)]" />
                   <input
                     type="text"

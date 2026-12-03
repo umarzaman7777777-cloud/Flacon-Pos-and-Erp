@@ -33,6 +33,8 @@ import {
   AppLanguage
 } from '../types';
 import { fmt, todayISO } from '../utils/helpers';
+import { triggerDirectPrint } from '../utils/printPortal';
+import { calculatePrintPageStyles, getEffectivePageSetup } from '../utils/printSetupHelper';
 
 interface ProjectCostingSectionProps {
   projects: ProductionProjectCostEstimate[];
@@ -1598,8 +1600,88 @@ export const ProjectCostingSection: React.FC<ProjectCostingSectionProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => {
+                    const setup = getEffectivePageSetup();
+                    const styles = calculatePrintPageStyles(setup);
+                    const materialsRows = printProject.materialEstimates
+                      .map(
+                        m => `
+                      <tr>
+                        <td>${m.materialName}</td>
+                        <td>${m.sourceType === 'customer_provided' ? 'Customer Khari (Free)' : 'Falcon Supplied'}</td>
+                        <td class="num">${m.consumptionPerUnit} ${m.unit}</td>
+                        <td class="num">${m.totalQuantityOrWeight} ${m.unit}</td>
+                        <td class="num"><strong>${m.sourceType === 'customer_provided' ? 'Rs 0' : fmt(m.totalCost)}</strong></td>
+                      </tr>`
+                      )
+                      .join('');
+                    const labourRows = printProject.labourOperations
+                      .map(
+                        l => `
+                      <tr>
+                        <td>${l.name}</td>
+                        <td>${l.workerName || 'Staff'}</td>
+                        <td class="num">Rs ${l.ratePerUnit.toFixed(2)}</td>
+                        <td class="num"><strong>${fmt(l.totalCost)}</strong></td>
+                      </tr>`
+                      )
+                      .join('');
+                    const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Cost Sheet - ${printProject.projectName}</title>
+  <style>
+    ${styles.pageRuleCss}
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { margin: 0 auto; padding: 16px; width: ${styles.bodyWidthCss}; max-width: 100%; font-family: Arial, sans-serif; color: #111827; background: #fff; font-variant-numeric: tabular-nums; }
+    .hdr { border-bottom: 2px solid #111827; padding-bottom: 10px; margin-bottom: 14px; }
+    .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; border: 1px solid #d1d5db; padding: 10px; border-radius: 6px; background: #f9fafb; margin-bottom: 14px; font-size: 11px; }
+    .lbl { font-size: 9px; text-transform: uppercase; color: #6b7280; display: block; }
+    h4 { font-size: 11px; text-transform: uppercase; margin: 12px 0 6px 0; color: #1f2937; }
+    table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 10px; }
+    th, td { border: 1px solid #e5e7eb; padding: 6px 8px; text-align: left; }
+    th { background: #f3f4f6; font-size: 10px; text-transform: uppercase; color: #4b5563; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .foot { border-top: 1px solid #d1d5db; padding-top: 8px; margin-top: 12px; display: flex; justify-content: space-between; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <h2 style="margin: 0; font-size: 18px;">${companyName || 'Falcon Rod Maker'}</h2>
+    <div style="font-size: 11px; color: #4b5563;">Granular Production Cost Sheet &amp; Job-Work Specification</div>
+    <div style="font-size: 12px; font-weight: bold; color: #b45309; margin-top: 4px;">Project: ${printProject.projectName} · Party: ${printProject.targetPartyName}</div>
+  </div>
+  <div class="grid4">
+    <div><span class="lbl">Rod Size &amp; Gauge</span><strong>${printProject.rodSize} (${printProject.gauge || '16G'})</strong></div>
+    <div><span class="lbl">Batch Quantity</span><strong>${printProject.batchQuantity} pcs</strong></div>
+    <div><span class="lbl">Cost Per Unit</span><strong>Rs ${printProject.productionCostPerUnit.toFixed(1)} / pc</strong></div>
+    <div><span class="lbl">Quoted Selling Rate</span><strong style="color:#047857;">Rs ${printProject.quotedPricePerUnit.toFixed(0)} / pc</strong></div>
+  </div>
+  <h4>Raw Material Consumption</h4>
+  <table>
+    <thead><tr><th>Material</th><th>Source</th><th class="num">Per Unit</th><th class="num">Batch Total</th><th class="num">Cost (Rs)</th></tr></thead>
+    <tbody>${materialsRows}</tbody>
+  </table>
+  <h4>Direct Labour Operations</h4>
+  <table>
+    <thead><tr><th>Operation</th><th>Worker / Station</th><th class="num">Rate / Rod</th><th class="num">Batch Total</th></tr></thead>
+    <tbody>${labourRows}</tbody>
+  </table>
+  <div class="foot">
+    <span>Date: ${printProject.date}</span>
+    <strong>Net Batch Margin: ${fmt(printProject.expectedProfitTotal)} (+${printProject.profitMarginPercent}%)</strong>
+  </div>
+</body>
+</html>`;
+                    triggerDirectPrint({
+                      html,
+                      title: `Cost Sheet — ${printProject.projectName}`,
+                      paperSize: setup.paperSize
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Printer size={13} />
                   <span>Print</span>
@@ -1645,36 +1727,38 @@ export const ProjectCostingSection: React.FC<ProjectCostingSectionProps> = ({
               <h4 className="font-bold text-xs uppercase text-zinc-800 mb-1">
                 Raw Material Consumption
               </h4>
-              <table className="w-full text-xs border-collapse border border-zinc-200">
-                <thead className="bg-zinc-100 text-[10px] uppercase text-zinc-600">
-                  <tr>
-                    <th className="border p-1.5 text-left">Material</th>
-                    <th className="border p-1.5 text-left">Source</th>
-                    <th className="border p-1.5 text-right">Per Unit</th>
-                    <th className="border p-1.5 text-right">Batch Total</th>
-                    <th className="border p-1.5 text-right">Cost (Rs)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {printProject.materialEstimates.map(m => (
-                    <tr key={m.id}>
-                      <td className="border p-1.5">{m.materialName}</td>
-                      <td className="border p-1.5">
-                        {m.sourceType === 'customer_provided' ? 'Customer Khari (Free)' : 'Falcon Supplied'}
-                      </td>
-                      <td className="border p-1.5 text-right">
-                        {m.consumptionPerUnit} {m.unit}
-                      </td>
-                      <td className="border p-1.5 text-right">
-                        {m.totalQuantityOrWeight} {m.unit}
-                      </td>
-                      <td className="border p-1.5 text-right font-bold">
-                        {m.sourceType === 'customer_provided' ? 'Rs 0' : fmt(m.totalCost)}
-                      </td>
+              <div className="overflow-x-auto max-w-full">
+                <table className="w-full text-xs border-collapse border border-zinc-200 min-w-[420px]">
+                  <thead className="bg-zinc-100 text-[10px] uppercase text-zinc-600">
+                    <tr>
+                      <th className="border p-1.5 text-left">Material</th>
+                      <th className="border p-1.5 text-left">Source</th>
+                      <th className="border p-1.5 text-right">Per Unit</th>
+                      <th className="border p-1.5 text-right">Batch Total</th>
+                      <th className="border p-1.5 text-right">Cost (Rs)</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {printProject.materialEstimates.map(m => (
+                      <tr key={m.id}>
+                        <td className="border p-1.5">{m.materialName}</td>
+                        <td className="border p-1.5">
+                          {m.sourceType === 'customer_provided' ? 'Customer Khari (Free)' : 'Falcon Supplied'}
+                        </td>
+                        <td className="border p-1.5 text-right">
+                          {m.consumptionPerUnit} {m.unit}
+                        </td>
+                        <td className="border p-1.5 text-right">
+                          {m.totalQuantityOrWeight} {m.unit}
+                        </td>
+                        <td className="border p-1.5 text-right font-bold">
+                          {m.sourceType === 'customer_provided' ? 'Rs 0' : fmt(m.totalCost)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             {/* Labour Detail */}
@@ -1682,26 +1766,28 @@ export const ProjectCostingSection: React.FC<ProjectCostingSectionProps> = ({
               <h4 className="font-bold text-xs uppercase text-zinc-800 mb-1">
                 Direct Labour Operations
               </h4>
-              <table className="w-full text-xs border-collapse border border-zinc-200">
-                <thead className="bg-zinc-100 text-[10px] uppercase text-zinc-600">
-                  <tr>
-                    <th className="border p-1.5 text-left">Operation</th>
-                    <th className="border p-1.5 text-left">Worker / Station</th>
-                    <th className="border p-1.5 text-right">Rate / Rod</th>
-                    <th className="border p-1.5 text-right">Batch Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {printProject.labourOperations.map(l => (
-                    <tr key={l.id}>
-                      <td className="border p-1.5">{l.name}</td>
-                      <td className="border p-1.5">{l.workerName || 'Staff'}</td>
-                      <td className="border p-1.5 text-right">Rs {l.ratePerUnit.toFixed(2)}</td>
-                      <td className="border p-1.5 text-right font-bold">{fmt(l.totalCost)}</td>
+              <div className="overflow-x-auto max-w-full">
+                <table className="w-full text-xs border-collapse border border-zinc-200 min-w-[400px]">
+                  <thead className="bg-zinc-100 text-[10px] uppercase text-zinc-600">
+                    <tr>
+                      <th className="border p-1.5 text-left">Operation</th>
+                      <th className="border p-1.5 text-left">Worker / Station</th>
+                      <th className="border p-1.5 text-right">Rate / Rod</th>
+                      <th className="border p-1.5 text-right">Batch Total</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {printProject.labourOperations.map(l => (
+                      <tr key={l.id}>
+                        <td className="border p-1.5">{l.name}</td>
+                        <td className="border p-1.5">{l.workerName || 'Staff'}</td>
+                        <td className="border p-1.5 text-right">Rs {l.ratePerUnit.toFixed(2)}</td>
+                        <td className="border p-1.5 text-right font-bold">{fmt(l.totalCost)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <div className="pt-2 border-t text-[11px] text-zinc-500 flex justify-between items-center">

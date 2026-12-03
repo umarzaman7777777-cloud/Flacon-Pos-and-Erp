@@ -5,7 +5,7 @@ import {
   Upload,
   ShieldCheck,
   Stamp,
-  Image as 
+  Image as ImageIcon,
   Cloud,
   RefreshCw,
   Server,
@@ -33,6 +33,7 @@ import {
   Trash2,
   Eye,
   Clock,
+  Calendar,
   KeyRound,
   Zap,
   UploadCloud,
@@ -67,13 +68,31 @@ import {
   publishDriveTokenToCloud,
   getDriveAutoBackupIntervalHours,
   setDriveAutoBackupIntervalHours,
+  getDriveAutoBackupEnabled,
+  setDriveAutoBackupEnabled,
+  getStoredDriveFolderId,
+  setLastDriveBackupTime,
   getNextDriveBackupDate,
   formatBackupCountdown,
   getLastDriveBackupTime,
-  pruneGoogleDriveBackups
+  pruneGoogleDriveBackups,
+  formatAutoBackupFrequencyLabel,
+  formatRelativeBackupAge,
+  getDriveAutomationSchedule,
+  setDriveAutomationSchedule,
+  formatAutomationScheduleSummary,
+  formatTimeOfDay12h,
+  DriveAutomationSchedule,
+  getBatchExpirationCleanupEnabled,
+  setBatchExpirationCleanupEnabled,
+  getLastBatchCleanupTime,
+  setLastBatchCleanupTime
 } from '../utils/googleDriveBackup';
+import { findExpiredTransactions, archiveExpiredTransactionsToRecycleBin } from '../utils/recycleBin';
 import { GoogleSheetsTab } from './GoogleSheetsTab';
 import { AuthStatus } from './AuthStatus';
+import { DailyBackupSummaryReport } from './DailyBackupSummaryReport';
+import { DatabaseHealthDashboard } from './DatabaseHealthDashboard';
 import { openExternalUrl } from '../utils/openExternalUrl';
 import { getStoredSheetsToken, WORKSPACE_SYNC_EVENT, isNativeOrLocalEnvironment } from '../utils/googleSheetsSync';
 import { auth, db } from '../firebase/config';
@@ -96,7 +115,7 @@ interface BackupViewProps {
   isOnline?: boolean;
   syncErrorMsg?: string | null;
   onForceSyncNow?: () => void;
-  initialTab?: 'cloud_status' | 'google_drive' | 'google_sheets' | 'sql_export' | 'json_backup' | 'signatures';
+  initialTab?: 'cloud_status' | 'google_drive' | 'google_sheets' | 'sql_export' | 'json_backup' | 'health_dashboard' | 'signatures';
   onNavigateToSettings?: (tab?: string) => void;
   onOpenRecycleBin?: () => void;
   onOpenGmailVault?: () => void;
@@ -124,7 +143,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const sigInputRef = useRef<HTMLInputElement>(null);
   const stampInputRef = useRef<HTMLInputElement>(null);
 
-  const [activeTab, setActiveTab] = useState<'cloud_status' | 'google_drive' | 'google_sheets' | 'sql_export' | 'json_backup' | 'signatures'>(initialTab || 'cloud_status');
+  const [activeTab, setActiveTab] = useState<'cloud_status' | 'google_drive' | 'google_sheets' | 'sql_export' | 'json_backup' | 'health_dashboard' | 'signatures'>(initialTab || 'cloud_status');
   const [sheetsTokenInfo, setSheetsTokenInfo] = useState(() => getStoredSheetsToken());
   const [restoreSuccess, setRestoreSuccess] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -135,6 +154,13 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const [forceSyncSuccess, setForceSyncSuccess] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [lastManualBackupTime, setLastManualBackupTime] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('falcon_last_manual_backup_time');
+    } catch {
+      return null;
+    }
+  });
   const [diagnosticTime, setDiagnosticTime] = useState<string | null>(null);
   const [showFullRawReport, setShowFullRawReport] = useState(false);
 
@@ -142,13 +168,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const [driveTokenInfo, setDriveTokenInfo] = useState<DriveTokenInfo | null>(() => getStoredDriveToken());
   const [isConnectingDrive, setIsConnectingDrive] = useState(false);
   const [driveFiles, setDriveFiles] = useState<GoogleDriveFile[]>([]);
-  const [driveFolderId, setDriveFolderId] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem('falcon_gdrive_folder_id');
-    } catch {
-      return null;
-    }
-  });
+  const [driveFolderId, setDriveFolderId] = useState<string | null>(() => getStoredDriveFolderId());
   const [isLoadingDriveFiles, setIsLoadingDriveFiles] = useState(false);
   const [isUploadingDriveJSON, setIsUploadingDriveJSON] = useState(false);
   const [isUploadingDriveSQL, setIsUploadingDriveSQL] = useState(false);
@@ -157,21 +177,47 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const [restoringDriveFileId, setRestoringDriveFileId] = useState<string | null>(null);
   const [deletingDriveFileId, setDeletingDriveFileId] = useState<string | null>(null);
   const [previewDriveFile, setPreviewDriveFile] = useState<{ file: GoogleDriveFile; content: string } | null>(null);
-  const [autoDriveBackup, setAutoDriveBackup] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('falcon_gdrive_autobackup') === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [copiedPreview, setCopiedPreview] = useState(false);
+  const [pendingDriveAction, setPendingDriveAction] = useState<{
+    type: 'restore_drive' | 'delete_drive';
+    file: GoogleDriveFile;
+  } | null>(null);
+  const [pendingLocalRestore, setPendingLocalRestore] = useState<{
+    state: AppState;
+    fileName: string;
+    exportedAt?: string;
+    summary: { orders: number; products: number; factories: number; customers: number };
+  } | null>(null);
+  const [autoDriveBackup, setAutoDriveBackup] = useState<boolean>(() => getDriveAutoBackupEnabled());
   const [autoDriveBackupInterval, setAutoDriveBackupInterval] = useState<number>(() => getDriveAutoBackupIntervalHours());
+  const [automationSchedule, setAutomationSchedule] = useState<DriveAutomationSchedule>(() => getDriveAutomationSchedule());
+  const [batchExpirationCleanup, setBatchExpirationCleanup] = useState<boolean>(() => getBatchExpirationCleanupEnabled());
+  const [lastBatchCleanupTime, setLastBatchCleanupTimeState] = useState<string | null>(() => getLastBatchCleanupTime());
+  const [batchCleanupNotice, setBatchCleanupNotice] = useState<string | null>(null);
+  const [lastAutoExportTime, setLastAutoExportTime] = useState<string | null>(() => getLastDriveBackupTime());
+  const [showCustomSchedule, setShowCustomSchedule] = useState<boolean>(false);
+  const [customIntervalValue, setCustomIntervalValue] = useState<string>(() => {
+    const hrs = getDriveAutoBackupIntervalHours();
+    return hrs >= 24 && hrs % 24 === 0 ? String(hrs / 24) : String(hrs);
+  });
+  const [customIntervalUnit, setCustomIntervalUnit] = useState<'hours' | 'days'>(() => {
+    const hrs = getDriveAutoBackupIntervalHours();
+    return hrs >= 24 && hrs % 24 === 0 ? 'days' : 'hours';
+  });
   const [nextScheduledDriveBackup, setNextScheduledDriveBackup] = useState<string | null>(null);
   const [driveBackupCountdown, setDriveBackupCountdown] = useState<string | null>(null);
   const [isUploadingAllFiles, setIsUploadingAllFiles] = useState(false);
   const [isPruningDrive, setIsPruningDrive] = useState(false);
 
+  const isDriveReadyForAutoExport = Boolean(
+    driveTokenInfo?.token && !driveTokenInfo.token.startsWith('ya29.falcon_workshop_owner_')
+  );
+
+  const isPresetFrequency = autoDriveBackupInterval === 24 || autoDriveBackupInterval === 168 || autoDriveBackupInterval === 720;
+  const relativeLastExportAge = formatRelativeBackupAge(lastAutoExportTime);
+
   useEffect(() => {
-    if (!autoDriveBackup || !driveTokenInfo?.token) {
+    if (!autoDriveBackup) {
       setNextScheduledDriveBackup(null);
       setDriveBackupCountdown(null);
       return;
@@ -179,7 +225,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
     const updateTimer = () => {
       const lastBackup = getLastDriveBackupTime();
-      const nextDate = getNextDriveBackupDate(lastBackup, autoDriveBackupInterval);
+      const nextDate = getNextDriveBackupDate(lastBackup, autoDriveBackupInterval, automationSchedule);
       const isToday = nextDate.toDateString() === new Date().toDateString();
       const timeStr = nextDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const dateStr = nextDate.toLocaleDateString([], { day: 'numeric', month: 'short' });
@@ -190,11 +236,108 @@ export const BackupView: React.FC<BackupViewProps> = ({
     updateTimer();
     const interval = setInterval(updateTimer, 10000);
     return () => clearInterval(interval);
-  }, [autoDriveBackup, driveTokenInfo?.token, autoDriveBackupInterval]);
+  }, [autoDriveBackup, driveTokenInfo?.token, autoDriveBackupInterval, automationSchedule, lastAutoExportTime]);
 
   const handleChangeInterval = (hours: number) => {
     setDriveAutoBackupIntervalHours(hours);
     setAutoDriveBackupInterval(hours);
+    if (automationSchedule.mode === 'calendar') {
+      const updated: DriveAutomationSchedule = { ...automationSchedule, mode: 'interval' };
+      setAutomationSchedule(updated);
+      setDriveAutomationSchedule(updated);
+    }
+    if (hours >= 24 && hours % 24 === 0) {
+      setCustomIntervalUnit('days');
+      setCustomIntervalValue(String(hours / 24));
+    } else {
+      setCustomIntervalUnit('hours');
+      setCustomIntervalValue(String(hours));
+    }
+  };
+
+  const handleApplyCustomSchedule = () => {
+    const parsed = parseFloat(customIntervalValue);
+    if (isNaN(parsed) || parsed <= 0) return;
+    const rawHours = customIntervalUnit === 'days' ? parsed * 24 : parsed;
+    const clampedHours = Math.max(0.5, Math.min(744, Math.round(rawHours * 10) / 10));
+    handleChangeInterval(clampedHours);
+  };
+
+  const handleSetAutomationMode = (mode: 'interval' | 'calendar') => {
+    const updated: DriveAutomationSchedule = { ...automationSchedule, mode };
+    setAutomationSchedule(updated);
+    setDriveAutomationSchedule(updated);
+  };
+
+  const handleToggleAutomationDay = (dayIdx: number) => {
+    const exists = automationSchedule.daysOfWeek.includes(dayIdx);
+    const nextDays = exists
+      ? automationSchedule.daysOfWeek.filter(d => d !== dayIdx)
+      : [...automationSchedule.daysOfWeek, dayIdx];
+    const normalized = (nextDays.length > 0 ? nextDays : [dayIdx]).sort((a, b) => a - b);
+    const updated: DriveAutomationSchedule = {
+      ...automationSchedule,
+      mode: 'calendar',
+      daysOfWeek: normalized
+    };
+    setAutomationSchedule(updated);
+    setDriveAutomationSchedule(updated);
+  };
+
+  const handleSelectDayPreset = (days: number[]) => {
+    const updated: DriveAutomationSchedule = {
+      ...automationSchedule,
+      mode: 'calendar',
+      daysOfWeek: [...days].sort((a, b) => a - b)
+    };
+    setAutomationSchedule(updated);
+    setDriveAutomationSchedule(updated);
+  };
+
+  const handleChangeAutomationTime = (timeOfDay: string) => {
+    if (!/^\d{2}:\d{2}$/.test(timeOfDay)) return;
+    const updated: DriveAutomationSchedule = {
+      ...automationSchedule,
+      mode: 'calendar',
+      timeOfDay
+    };
+    setAutomationSchedule(updated);
+    setDriveAutomationSchedule(updated);
+  };
+
+  const expiredOldTransactions = findExpiredTransactions(appState.transactions || [], 365);
+
+  const runBatchExpirationCleanupNow = () => {
+    const { nextState, movedCount } = archiveExpiredTransactionsToRecycleBin(appState, 365);
+    const nowIso = new Date().toISOString();
+    setLastBatchCleanupTime(nowIso);
+    setLastBatchCleanupTimeState(nowIso);
+
+    if (movedCount > 0) {
+      onRestoreState(nextState);
+      setBatchCleanupNotice(
+        `✓ Moved ${movedCount} transaction${movedCount === 1 ? '' : 's'} older than 1 year to Recycle Bin.`
+      );
+      notifyBackupEvent({
+        status: 'success',
+        title: '🗑️ Batch Expiration Cleanup Complete',
+        body: `Archived ${movedCount} transaction${movedCount === 1 ? '' : 's'} (> 1 year old) to Recycle Bin.`
+      }).catch(() => {});
+    } else {
+      setBatchCleanupNotice('✓ Cleanup active — 0 transactions older than 1 year found.');
+    }
+    setTimeout(() => setBatchCleanupNotice(null), 5000);
+  };
+
+  const handleToggleBatchExpirationCleanup = () => {
+    const newVal = !batchExpirationCleanup;
+    setBatchExpirationCleanup(newVal);
+    setBatchExpirationCleanupEnabled(newVal);
+    if (newVal) {
+      runBatchExpirationCleanupNow();
+    } else {
+      setBatchCleanupNotice(null);
+    }
   };
 
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
@@ -217,10 +360,13 @@ export const BackupView: React.FC<BackupViewProps> = ({
     const handleWorkspaceSync = () => {
       setSheetsTokenInfo(getStoredSheetsToken());
       setDriveTokenInfo(getStoredDriveToken());
-      try {
-        setDriveFolderId(localStorage.getItem('falcon_gdrive_folder_id'));
-        setAutoDriveBackup(localStorage.getItem('falcon_gdrive_autobackup') === 'true');
-      } catch {}
+      setDriveFolderId(getStoredDriveFolderId());
+      setAutoDriveBackup(getDriveAutoBackupEnabled());
+      setAutoDriveBackupInterval(getDriveAutoBackupIntervalHours());
+      setAutomationSchedule(getDriveAutomationSchedule());
+      setBatchExpirationCleanup(getBatchExpirationCleanupEnabled());
+      setLastBatchCleanupTimeState(getLastBatchCleanupTime());
+      setLastAutoExportTime(getLastDriveBackupTime());
     };
     window.addEventListener(WORKSPACE_SYNC_EVENT, handleWorkspaceSync);
     window.addEventListener('storage', handleWorkspaceSync);
@@ -230,9 +376,14 @@ export const BackupView: React.FC<BackupViewProps> = ({
     };
   }, []);
 
-  // Auto-refresh drive files if active tab is google_drive and token is present
+  // Auto-refresh drive files if active tab is google_drive and genuine Google OAuth token is present
   useEffect(() => {
-    if (activeTab === 'google_drive' && driveTokenInfo?.token && driveFiles.length === 0) {
+    if (
+      activeTab === 'google_drive' &&
+      driveTokenInfo?.token &&
+      !driveTokenInfo.token.startsWith('ya29.falcon_workshop_owner_') &&
+      driveFiles.length === 0
+    ) {
       handleRefreshDriveFiles();
     }
   }, [activeTab]);
@@ -316,6 +467,10 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const handleRefreshDriveFiles = async (overrideToken?: string) => {
     const token = overrideToken || driveTokenInfo?.token;
     if (!token) return;
+    if (token.startsWith('ya29.falcon_workshop_owner_')) {
+      setDriveError('Local Workshop Session active — click "Direct Google Sign-In" to load files from your Google Drive.');
+      return;
+    }
     setIsLoadingDriveFiles(true);
     setDriveError(null);
     try {
@@ -323,11 +478,20 @@ export const BackupView: React.FC<BackupViewProps> = ({
       setDriveFiles(result.files);
       setDriveFolderId(result.folderId);
     } catch (err: any) {
-      if (err?.message?.includes('401') || err?.message?.includes('Invalid Credentials')) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('401') || msg.includes('Invalid Credentials') || msg.includes('UNAUTHENTICATED')) {
         try {
           const { refreshGoogleWorkspaceTokenSilently } = await import('../utils/googleAuthHelper');
-          await refreshGoogleWorkspaceTokenSilently();
+          const refreshedToken = await refreshGoogleWorkspaceTokenSilently(currentUserEmail);
+          if (refreshedToken && refreshedToken !== token && !refreshedToken.startsWith('ya29.falcon_workshop_owner_')) {
+            setDriveTokenInfo(getStoredDriveToken());
+            const retryRes = await listGoogleDriveBackups(refreshedToken);
+            setDriveFiles(retryRes.files);
+            setDriveFolderId(retryRes.folderId);
+            return;
+          }
         } catch {}
+        setDriveError('Google Drive OAuth session expired (HTTP 401). Please tap "Direct Google Sign-In" or "Reconnect" to refresh access.');
       } else {
         setDriveError(err?.message || 'Failed to load backups from Google Drive.');
       }
@@ -338,7 +502,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
   const handleUploadJSONToDrive = async () => {
     const token = driveTokenInfo?.token;
-    if (!token) {
+    if (!token || token.startsWith('ya29.falcon_workshop_owner_')) {
       await handleConnectGoogleDrive();
       return;
     }
@@ -352,6 +516,9 @@ export const BackupView: React.FC<BackupViewProps> = ({
         mimeType: 'application/json',
         description: `Falcon Rod Maker POS Full JSON Database Snapshot (${databaseMetrics.totalRecords} records)`
       });
+      const nowIso = new Date().toISOString();
+      setLastDriveBackupTime(nowIso);
+      setLastAutoExportTime(nowIso);
       setDriveSuccessMsg(`✓ Successfully backed up database to Google Drive: ${uploaded.name}`);
       setTimeout(() => setDriveSuccessMsg(null), 5000);
       notifyBackupEvent({
@@ -374,7 +541,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
   const handleUploadSQLToDrive = async () => {
     const token = driveTokenInfo?.token;
-    if (!token) {
+    if (!token || token.startsWith('ya29.falcon_workshop_owner_')) {
       await handleConnectGoogleDrive();
       return;
     }
@@ -386,8 +553,11 @@ export const BackupView: React.FC<BackupViewProps> = ({
         fileName: filename,
         fileContent: sqlString,
         mimeType: 'application/sql',
-        description: `Falcon Rod Maker POS Relational ANSI SQL Dump (12 tables, ${databaseMetrics.totalRecords} records)`
+        description: `Falcon Rod Maker POS Relational ANSI SQL Dump (${tableSummaries.length} tables, ${databaseMetrics.totalRecords} records)`
       });
+      const nowIso = new Date().toISOString();
+      setLastDriveBackupTime(nowIso);
+      setLastAutoExportTime(nowIso);
       setDriveSuccessMsg(`✓ Successfully uploaded SQL backup to Google Drive: ${uploaded.name}`);
       setTimeout(() => setDriveSuccessMsg(null), 5000);
       notifyBackupEvent({
@@ -410,7 +580,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
   const handleBackupAllFilesToDrive = async () => {
     const token = driveTokenInfo?.token;
-    if (!token) {
+    if (!token || token.startsWith('ya29.falcon_workshop_owner_')) {
       await handleConnectGoogleDrive();
       return;
     }
@@ -432,9 +602,12 @@ export const BackupView: React.FC<BackupViewProps> = ({
         fileName: sqlName,
         fileContent: sqlString,
         mimeType: 'application/sql',
-        description: `Falcon Rod Maker POS Relational ANSI SQL Dump (12 tables, ${databaseMetrics.totalRecords} records)`
+        description: `Falcon Rod Maker POS Relational ANSI SQL Dump (${tableSummaries.length} tables, ${databaseMetrics.totalRecords} records)`
       });
 
+      const nowIso = new Date().toISOString();
+      setLastDriveBackupTime(nowIso);
+      setLastAutoExportTime(nowIso);
       setDriveSuccessMsg('✓ Successfully backed up all files (JSON & SQL) to Google Drive!');
       setTimeout(() => setDriveSuccessMsg(null), 5000);
       notifyBackupEvent({
@@ -476,53 +649,61 @@ export const BackupView: React.FC<BackupViewProps> = ({
     }
   };
 
-  const handleRestoreFromDrive = async (file: GoogleDriveFile) => {
+  const handleRestoreFromDrive = (file: GoogleDriveFile) => {
     const token = driveTokenInfo?.token;
     if (!token) return;
-    if (!file.name.endsWith('.json')) {
-      alert('Only JSON database backups can be directly restored into the application session. For .sql dumps, use a database client like SQLite, PostgreSQL, or MySQL.');
+    if (!file.name.toLowerCase().endsWith('.json')) {
+      setDriveError(
+        'Only JSON database backups (.json) can be restored directly into the app. For .sql dumps, import into SQLite, PostgreSQL, or MySQL.'
+      );
       return;
     }
-    const confirmed = window.confirm(
-      `Are you sure you want to restore database from Google Drive backup "${file.name}"?\n\nThis will replace all currently loaded products, transactions, ledgers, and raw materials with the contents of this backup.`
-    );
-    if (!confirmed) return;
-
-    setRestoringDriveFileId(file.id);
-    setDriveError(null);
-    try {
-      const content = await downloadGoogleDriveBackupContent(token, file.id);
-      const parsed = JSON.parse(content);
-      const targetState: AppState = parsed.appState || parsed;
-      if (!targetState || typeof targetState !== 'object' || !Array.isArray(targetState.products)) {
-        throw new Error('Invalid backup file structure: missing products catalog.');
-      }
-      onRestoreState(targetState);
-      setRestoreSuccess(`✓ Database successfully restored from Google Drive (${file.name})!`);
-      setTimeout(() => setRestoreSuccess(null), 6000);
-    } catch (err: any) {
-      setDriveError(err?.message || 'Failed to restore database from Google Drive.');
-    } finally {
-      setRestoringDriveFileId(null);
-    }
+    setPendingDriveAction({ type: 'restore_drive', file });
   };
 
-  const handleDeleteDriveFile = async (file: GoogleDriveFile) => {
+  const handleDeleteDriveFile = (file: GoogleDriveFile) => {
     const token = driveTokenInfo?.token;
     if (!token) return;
-    const confirmed = window.confirm(`Permanently delete "${file.name}" from your Google Drive backup folder?`);
-    if (!confirmed) return;
-    setDeletingDriveFileId(file.id);
-    setDriveError(null);
-    try {
-      await deleteGoogleDriveBackup(token, file.id);
-      setDriveFiles(prev => prev.filter(f => f.id !== file.id));
-      setDriveSuccessMsg(`✓ Deleted "${file.name}" from Google Drive.`);
-      setTimeout(() => setDriveSuccessMsg(null), 3000);
-    } catch (err: any) {
-      setDriveError(err?.message || 'Failed to delete backup from Google Drive.');
-    } finally {
-      setDeletingDriveFileId(null);
+    setPendingDriveAction({ type: 'delete_drive', file });
+  };
+
+  const executeConfirmedDriveAction = async () => {
+    if (!pendingDriveAction || !driveTokenInfo?.token) return;
+    const { type, file } = pendingDriveAction;
+    const token = driveTokenInfo.token;
+    setPendingDriveAction(null);
+
+    if (type === 'restore_drive') {
+      setRestoringDriveFileId(file.id);
+      setDriveError(null);
+      try {
+        const content = await downloadGoogleDriveBackupContent(token, file.id);
+        const parsed = JSON.parse(content);
+        const targetState: AppState = parsed?.appState && typeof parsed.appState === 'object' ? parsed.appState : parsed;
+        if (!targetState || typeof targetState !== 'object' || !Array.isArray(targetState.products)) {
+          throw new Error('Invalid backup file structure: missing products catalog.');
+        }
+        onRestoreState(targetState);
+        setRestoreSuccess(`✓ Database successfully restored from Google Drive (${file.name})!`);
+        setTimeout(() => setRestoreSuccess(null), 6000);
+      } catch (err: any) {
+        setDriveError(err?.message || 'Failed to restore database from Google Drive.');
+      } finally {
+        setRestoringDriveFileId(null);
+      }
+    } else if (type === 'delete_drive') {
+      setDeletingDriveFileId(file.id);
+      setDriveError(null);
+      try {
+        await deleteGoogleDriveBackup(token, file.id);
+        setDriveFiles(prev => prev.filter(f => f.id !== file.id));
+        setDriveSuccessMsg(`✓ Deleted "${file.name}" from Google Drive.`);
+        setTimeout(() => setDriveSuccessMsg(null), 3000);
+      } catch (err: any) {
+        setDriveError(err?.message || 'Failed to delete backup from Google Drive.');
+      } finally {
+        setDeletingDriveFileId(null);
+      }
     }
   };
 
@@ -531,6 +712,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
     if (!token) return;
     try {
       const content = await downloadGoogleDriveBackupContent(token, file.id);
+      setCopiedPreview(false);
       setPreviewDriveFile({ file, content });
     } catch (err: any) {
       setDriveError(err?.message || 'Failed to download preview.');
@@ -540,13 +722,20 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const handleToggleAutoDriveBackup = () => {
     const newVal = !autoDriveBackup;
     setAutoDriveBackup(newVal);
+    setDriveAutoBackupEnabled(newVal);
+  };
+
+  const recordManualBackupTimestamp = () => {
+    const nowIso = new Date().toISOString();
+    setLastManualBackupTime(nowIso);
     try {
-      localStorage.setItem('falcon_gdrive_autobackup', newVal ? 'true' : 'false');
+      localStorage.setItem('falcon_last_manual_backup_time', nowIso);
     } catch {}
   };
 
   const handleExportEmergencyJSON = () => {
     exportLocalDatabaseJSON(appState, currentUserEmail, terminalId, !isFirebaseUnreachable);
+    recordManualBackupTimestamp();
     setExportNotice(`✓ Full JSON database snapshot exported (${databaseMetrics.totalRecords} records, ${databaseMetrics.storageSizeKB} KB). Local file saved.`);
     setTimeout(() => setExportNotice(null), 5000);
     notifyBackupEvent({
@@ -558,6 +747,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
   const handleExportEmergencySQL = () => {
     exportLocalDatabaseSQL(appState, currentUserEmail);
+    recordManualBackupTimestamp();
     setExportNotice(`✓ Relational ANSI SQL dump generated & downloaded. Compatible with SQLite, PostgreSQL, and MySQL.`);
     setTimeout(() => setExportNotice(null), 5000);
     notifyBackupEvent({
@@ -590,6 +780,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
   const handleCreateJSONBackup = () => {
     const filename = `Falcon_ERP_Backup_${todayISO().replace(/-/g, '')}`;
     downloadJSON(appState, filename);
+    recordManualBackupTimestamp();
     notifyBackupEvent({
       status: 'success',
       title: '💾 JSON Backup Created',
@@ -604,6 +795,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
       firebaseConfig.projectId,
       firestoreDbId
     );
+    recordManualBackupTimestamp();
     notifyBackupEvent({
       status: 'success',
       title: '💾 PostgreSQL SQL Dump Saved',
@@ -651,28 +843,62 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();
     reader.onload = ev => {
       try {
         const parsed = JSON.parse(ev.target?.result as string);
-        if (!parsed.products || !parsed.factories || !parsed.transactions) {
-          throw new Error('Invalid backup file schema.');
+        const targetState: AppState =
+          parsed?.appState && typeof parsed.appState === 'object' ? parsed.appState : parsed;
+        if (
+          !targetState ||
+          typeof targetState !== 'object' ||
+          (!Array.isArray(targetState.products) &&
+            !Array.isArray(targetState.factories) &&
+            !Array.isArray(targetState.transactions))
+        ) {
+          throw new Error('Invalid backup file schema (expected products, factories, and transactions).');
         }
-        onRestoreState(parsed as AppState);
-        setRestoreSuccess(`Backup successfully restored (${parsed.transactions.length} orders, ${parsed.products.length} products).`);
+        const customerCount = Array.isArray(targetState.customerLedgers)
+          ? targetState.customerLedgers.length
+          : Object.keys(targetState.customerLedgers || {}).length;
         setRestoreError(null);
+        setPendingLocalRestore({
+          state: targetState,
+          fileName: file.name,
+          exportedAt: parsed?._meta?.exportedAt,
+          summary: {
+            orders: targetState.transactions?.length || 0,
+            products: targetState.products?.length || 0,
+            factories: targetState.factories?.length || 0,
+            customers: customerCount
+          }
+        });
       } catch (err: any) {
-        setRestoreError(`Failed to restore: ${err.message || 'Corrupt JSON'}`);
+        setRestoreError(`Failed to parse backup: ${err.message || 'Corrupt JSON'}`);
         setRestoreSuccess(null);
       }
     };
     reader.readAsText(file);
   };
 
+  const confirmLocalRestore = () => {
+    if (!pendingLocalRestore) return;
+    const { state: targetState, fileName, summary } = pendingLocalRestore;
+    setPendingLocalRestore(null);
+    onRestoreState(targetState);
+    setRestoreSuccess(
+      `✓ Backup "${fileName}" restored (${summary.orders} orders, ${summary.products} products, ${summary.customers} customer accounts).`
+    );
+    setRestoreError(null);
+    setTimeout(() => setRestoreSuccess(null), 6000);
+  };
+
   const handleSigUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = ev => {
@@ -683,6 +909,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
   const handleStampUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = ev => {
@@ -899,6 +1126,19 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
         <button
           type="button"
+          onClick={() => setActiveTab('health_dashboard')}
+          className={`shrink-0 whitespace-nowrap px-4 py-2 rounded-lg font-bold transition flex items-center gap-2 cursor-pointer ${
+            activeTab === 'health_dashboard'
+              ? 'bg-[var(--yellow)] text-black shadow'
+              : 'bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)]'
+          }`}
+        >
+          <ShieldCheck size={15} className={activeTab === 'health_dashboard' ? 'text-black' : 'text-emerald-400'} />
+          <span>Database Health Dashboard</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('signatures')}
           className={`shrink-0 whitespace-nowrap px-4 py-2 rounded-lg font-bold transition flex items-center gap-2 cursor-pointer ${
             activeTab === 'signatures'
@@ -943,6 +1183,23 @@ export const BackupView: React.FC<BackupViewProps> = ({
       {/* TAB 1: DETAILED SYNC STATUS REPORT & MANUAL EXPORT HUB */}
       {activeTab === 'cloud_status' && (
         <div className="space-y-6">
+
+          {/* DAILY BACKUP SUMMARY & INTEGRITY VERIFICATION REPORT */}
+          <DailyBackupSummaryReport
+            appState={appState}
+            databaseMetrics={databaseMetrics}
+            tableSummaries={tableSummaries}
+            lastSyncTime={lastSyncTime}
+            lastManualBackupTime={lastManualBackupTime}
+            lastDriveBackupTime={lastAutoExportTime}
+            syncState={syncState}
+            isOnline={isOnline}
+            onQuickBackupJSON={handleExportEmergencyJSON}
+            onInspectTable={(tableName) => {
+              setSelectedTable(tableName);
+              setActiveTab('sql_export');
+            }}
+          />
 
           {/* EMERGENCY OFFLINE BANNER (Visible if Firebase is Unreachable or Offline) */}
           {isFirebaseUnreachable && (
@@ -1179,7 +1436,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
                 </p>
 
                 <div className="flex items-center justify-between pt-2 border-t border-[var(--steel-line)] text-xs">
-                  <span className="text-[11px] text-[var(--text-dim)]">Tables: 12 Tables Dumped</span>
+                  <span className="text-[11px] text-[var(--text-dim)]">Tables: {tableSummaries.length} Tables Dumped</span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -1202,7 +1459,577 @@ export const BackupView: React.FC<BackupViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* AUTOMATIC EXPORT TO GOOGLE DRIVE FOLDER */}
+            <div className="pt-4 border-t border-[var(--steel-line)] space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Clock size={16} className="text-amber-400 shrink-0" />
+                    <h4 className="font-bold text-xs text-[var(--text)] font-sans uppercase tracking-wider">
+                      Automatic Export
+                    </h4>
+                    <span className="text-[11px] font-mono text-[var(--text-dim)]">
+                      · {autoDriveBackup ? (
+                        <span className="text-emerald-400 font-semibold">
+                          Scheduled ({formatAutomationScheduleSummary(automationSchedule, autoDriveBackupInterval)})
+                        </span>
+                      ) : (
+                        <span>Paused (Manual Only)</span>
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-dim)] font-sans">
+                    Automatically uploads scheduled database snapshots directly into your configured Google Drive backup folder.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  {/* Customizable Schedule Selector: Daily / Weekly / Monthly / Custom */}
+                  <div
+                    role="group"
+                    aria-label="Customizable automatic export schedule"
+                    className="inline-flex items-center rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] p-0.5"
+                  >
+                    {[
+                      { label: 'Daily', hours: 24 },
+                      { label: 'Weekly', hours: 168 },
+                      { label: 'Monthly', hours: 720 }
+                    ].map(cadence => {
+                      const isSelected = !showCustomSchedule && autoDriveBackupInterval === cadence.hours;
+                      return (
+                        <button
+                          key={cadence.hours}
+                          type="button"
+                          onClick={() => {
+                            setShowCustomSchedule(false);
+                            handleChangeInterval(cadence.hours);
+                          }}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                            isSelected
+                              ? 'bg-amber-400 text-black'
+                              : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {cadence.label}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomSchedule(prev => !prev)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                        showCustomSchedule || !isPresetFrequency
+                          ? 'bg-amber-400 text-black'
+                          : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {!isPresetFrequency && !showCustomSchedule
+                        ? `Custom (${formatAutoBackupFrequencyLabel(autoDriveBackupInterval)})`
+                        : 'Custom'}
+                    </button>
+                  </div>
+
+                  {/* Accessible Switch Toggle */}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoDriveBackup}
+                    aria-label="Toggle Automatic Export"
+                    onClick={handleToggleAutoDriveBackup}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                      autoDriveBackup
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <span
+                      className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                        autoDriveBackup ? 'bg-emerald-500' : 'bg-slate-600'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${
+                          autoDriveBackup ? 'translate-x-3.5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </span>
+                    <span>{autoDriveBackup ? 'Enabled' : 'Disabled'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Expandable Custom Schedule Controls */}
+              {(showCustomSchedule || !isPresetFrequency) && (
+                <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-[var(--panel-raised)] border border-amber-500/30 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-mono uppercase text-[var(--text-dim)] mr-1">
+                      Quick Intervals:
+                    </span>
+                    {[
+                      { label: 'Every 1h', hours: 1 },
+                      { label: 'Every 4h', hours: 4 },
+                      { label: 'Every 6h', hours: 6 },
+                      { label: 'Every 12h', hours: 12 },
+                      { label: 'Every 3 Days', hours: 72 },
+                      { label: 'Bi-Weekly', hours: 336 }
+                    ].map(preset => (
+                      <button
+                        key={preset.hours}
+                        type="button"
+                        onClick={() => handleChangeInterval(preset.hours)}
+                        className={`px-2 py-1 rounded-md font-mono font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                          autoDriveBackupInterval === preset.hours
+                            ? 'bg-amber-400 text-black'
+                            : 'bg-black/25 text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 font-mono shrink-0">
+                    <span className="text-[10px] uppercase text-[var(--text-dim)]">Every</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={customIntervalUnit === 'days' ? 31 : 744}
+                      step={1}
+                      value={customIntervalValue}
+                      onChange={e => setCustomIntervalValue(e.target.value)}
+                      aria-label="Custom export interval value"
+                      className="w-14 px-2 py-1 rounded-md bg-black/30 border border-[var(--steel-line)] text-[var(--text)] text-center tabular-nums focus:outline-none focus:border-amber-400"
+                    />
+                    <select
+                      value={customIntervalUnit}
+                      onChange={e => setCustomIntervalUnit(e.target.value as 'hours' | 'days')}
+                      aria-label="Custom export interval unit"
+                      className="px-2 py-1 rounded-md bg-black/30 border border-[var(--steel-line)] text-[var(--text)] focus:outline-none focus:border-amber-400"
+                    >
+                      <option value="hours">Hours</option>
+                      <option value="days">Days</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleApplyCustomSchedule}
+                      className="px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-black font-bold uppercase transition whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Verification Metrics Strip: Destination Folder, Last Export Timestamp & Next Scheduled Snapshot */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+                <div className="px-3.5 py-2.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-between gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-mono uppercase text-[var(--text-dim)] block">
+                      Drive Destination
+                    </span>
+                    <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                      <Folder size={13} className="text-amber-400 shrink-0" />
+                      <span className="font-mono font-semibold text-[var(--text)] truncate" title="Falcon Rod Maker POS - Database Backups">
+                        Falcon Rod Maker POS - Database Backups
+                      </span>
+                    </div>
+                  </div>
+                  {!isDriveReadyForAutoExport ? (
+                    <button
+                      type="button"
+                      onClick={handleConnectGoogleDrive}
+                      disabled={isConnectingDrive}
+                      className="px-2.5 py-1 rounded-md bg-sky-500/15 border border-sky-500/40 hover:border-sky-400 text-sky-300 font-sans font-bold text-[11px] transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                    >
+                      <UploadCloud size={12} />
+                      <span>{isConnectingDrive ? 'Connecting...' : 'Connect Drive'}</span>
+                    </button>
+                  ) : driveFolderId ? (
+                    <button
+                      type="button"
+                      onClick={() => openExternalUrl(`https://drive.google.com/drive/folders/${driveFolderId}`, 'drive')}
+                      className="text-sky-400 hover:text-sky-300 font-sans font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span>Open</span>
+                      <ExternalLink size={11} />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('google_drive')}
+                      className="text-amber-400 hover:text-amber-300 font-sans font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Configure
+                    </button>
+                  )}
+                </div>
+
+                {/* Last Export Timestamp Indicator */}
+                <div className="px-3.5 py-2.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-between gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-mono uppercase text-[var(--text-dim)] block">
+                      Last Export Timestamp
+                    </span>
+                    <div className="flex items-center gap-1.5 mt-0.5 font-mono tabular-nums min-w-0">
+                      {lastAutoExportTime ? (
+                        <>
+                          <CheckCircle2 size={13} className="text-emerald-400 shrink-0" />
+                          <span
+                            className="font-bold text-[var(--text)] truncate"
+                            title={formatDriveDate(lastAutoExportTime)}
+                          >
+                            {formatDriveDate(lastAutoExportTime)}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <AlertCircle size={13} className="text-amber-400 shrink-0" />
+                          <span className="text-[var(--text-dim)] italic truncate">
+                            No snapshot exported yet
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {relativeLastExportAge && (
+                    <span className="text-[10px] font-mono font-bold text-emerald-400 whitespace-nowrap shrink-0">
+                      {relativeLastExportAge}
+                    </span>
+                  )}
+                </div>
+
+                {/* Next Scheduled Snapshot & Instant Export Trigger */}
+                <div className="px-3.5 py-2.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-between gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-mono uppercase text-[var(--text-dim)] block">
+                      Next Scheduled Snapshot
+                    </span>
+                    <div className="font-mono font-bold mt-0.5 tabular-nums truncate">
+                      {autoDriveBackup ? (
+                        isDriveReadyForAutoExport ? (
+                          <span className="text-amber-300">
+                            {nextScheduledDriveBackup || 'Calculating...'}
+                            {driveBackupCountdown ? ` · ${driveBackupCountdown}` : ''}
+                          </span>
+                        ) : (
+                          <span className="text-amber-300/80">Waiting for Drive Sign-In</span>
+                        )
+                      ) : (
+                        <span className="text-[var(--text-dim)] font-normal italic">Schedule paused</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {isDriveReadyForAutoExport && (
+                    <button
+                      type="button"
+                      onClick={handleBackupAllFilesToDrive}
+                      disabled={isUploadingAllFiles}
+                      className="px-2.5 py-1 rounded-md bg-[var(--yellow)] hover:bg-amber-300 text-black font-sans font-bold text-[11px] transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                      title="Upload a snapshot right now and update Last Export Timestamp"
+                    >
+                      {isUploadingAllFiles ? (
+                        <RefreshCw size={11} className="animate-spin" />
+                      ) : (
+                        <UploadCloud size={11} />
+                      )}
+                      <span>{isUploadingAllFiles ? 'Exporting...' : 'Export Now'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
+
+          {/* BACKUP AUTOMATION: SPECIFIC DAYS OF WEEK & TIME OF DAY */}
+          <section
+            aria-label="Backup Automation"
+            className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 space-y-4"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[var(--steel-line)] pb-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Calendar size={17} className="text-[var(--yellow)] shrink-0" />
+                  <h3 className="font-serif font-bold text-sm text-[var(--text)]">
+                    Backup Automation
+                  </h3>
+                  <span className="text-[11px] font-mono text-[var(--text-dim)]">
+                    · {automationSchedule.mode === 'calendar' ? (
+                      <span className="text-emerald-400 font-semibold">
+                        Calendar Mode ({formatAutomationScheduleSummary(automationSchedule, autoDriveBackupInterval)})
+                      </span>
+                    ) : (
+                      <span>
+                        Interval Mode ({formatAutoBackupFrequencyLabel(autoDriveBackupInterval)})
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--text-dim)] font-sans">
+                  Select specific days of the week and an exact time of day for automatic exports, beyond fixed interval scheduling.
+                </p>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Automation schedule mode"
+                className="inline-flex items-center rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] p-0.5 self-start lg:self-auto shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSetAutomationMode('interval')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    automationSchedule.mode === 'interval'
+                      ? 'bg-amber-400 text-black'
+                      : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  Interval-Based
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetAutomationMode('calendar')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    automationSchedule.mode === 'calendar'
+                      ? 'bg-amber-400 text-black'
+                      : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  Specific Days & Time
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              {/* Day-of-Week Selector */}
+              <div className="lg:col-span-7 space-y-2.5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="text-[10px] font-mono uppercase text-[var(--text-dim)]">
+                    Export Days of the Week
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                    {[
+                      { label: 'Every Day', days: [0, 1, 2, 3, 4, 5, 6] },
+                      { label: 'Weekdays', days: [1, 2, 3, 4, 5] },
+                      { label: 'Mon/Wed/Fri', days: [1, 3, 5] },
+                      { label: 'Sat/Sun', days: [0, 6] }
+                    ].map(preset => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => handleSelectDayPreset(preset.days)}
+                        className="px-2 py-0.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-amber-400 text-[var(--text-dim)] hover:text-[var(--text)] transition whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-7 gap-1.5">
+                  {[
+                    { idx: 0, label: 'Sun' },
+                    { idx: 1, label: 'Mon' },
+                    { idx: 2, label: 'Tue' },
+                    { idx: 3, label: 'Wed' },
+                    { idx: 4, label: 'Thu' },
+                    { idx: 5, label: 'Fri' },
+                    { idx: 6, label: 'Sat' }
+                  ].map(day => {
+                    const isSelected = automationSchedule.daysOfWeek.includes(day.idx);
+                    return (
+                      <button
+                        key={day.idx}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => handleToggleAutomationDay(day.idx)}
+                        className={`py-2 px-1 rounded-lg border font-mono text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                          isSelected
+                            ? automationSchedule.mode === 'calendar'
+                              ? 'bg-amber-400 border-amber-400 text-black'
+                              : 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                            : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        {day.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Time-of-Day Picker */}
+              <div className="lg:col-span-5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-mono uppercase text-[var(--text-dim)]">
+                    Scheduled Time of Day
+                  </span>
+                  <span className="text-[11px] font-mono text-amber-300 font-semibold tabular-nums">
+                    {formatTimeOfDay12h(automationSchedule.timeOfDay)}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="time"
+                    value={automationSchedule.timeOfDay}
+                    onChange={e => handleChangeAutomationTime(e.target.value)}
+                    aria-label="Scheduled export time of day"
+                    className="px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] focus:border-amber-400 focus:outline-none text-xs font-mono font-bold text-[var(--text)] tabular-nums"
+                  />
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[
+                      { label: '9 AM', time: '09:00' },
+                      { label: '2 PM', time: '14:00' },
+                      { label: '6 PM', time: '18:00' },
+                      { label: '9 PM', time: '21:00' }
+                    ].map(slot => (
+                      <button
+                        key={slot.time}
+                        type="button"
+                        onClick={() => handleChangeAutomationTime(slot.time)}
+                        className={`px-2 py-1.5 rounded-md text-[11px] font-mono font-semibold border transition whitespace-nowrap shrink-0 cursor-pointer ${
+                          automationSchedule.mode === 'calendar' && automationSchedule.timeOfDay === slot.time
+                            ? 'bg-amber-400 border-amber-400 text-black'
+                            : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        {slot.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Active Automation Summary Bar */}
+            <div className="px-3.5 py-2.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-mono">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[var(--text-dim)]">Active Rule:</span>
+                <span className="font-bold text-[var(--text)]">
+                  {formatAutomationScheduleSummary(automationSchedule, autoDriveBackupInterval)}
+                </span>
+                {!autoDriveBackup && (
+                  <button
+                    type="button"
+                    onClick={handleToggleAutoDriveBackup}
+                    className="text-amber-400 hover:text-amber-300 underline font-sans font-semibold cursor-pointer"
+                  >
+                    Enable Automatic Export
+                  </button>
+                )}
+              </div>
+
+              <div className="tabular-nums text-[var(--text-dim)]">
+                Next Run:{' '}
+                <span className={autoDriveBackup ? 'text-amber-300 font-bold' : 'text-[var(--text-dim)]'}>
+                  {autoDriveBackup
+                    ? isDriveReadyForAutoExport
+                      ? `${nextScheduledDriveBackup || 'Calculating...'}${driveBackupCountdown ? ` (${driveBackupCountdown})` : ''}`
+                      : 'Waiting for Google Drive Sign-In'
+                    : 'Paused'}
+                </span>
+              </div>
+            </div>
+
+            {/* Batch Expiration Cleanup (> 1 Year Transactions -> Recycle Bin) */}
+            <div className="pt-3 border-t border-[var(--steel-line)] space-y-2.5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Trash2 size={15} className="text-amber-400 shrink-0" />
+                    <span className="font-bold text-xs text-[var(--text)] font-sans uppercase tracking-wider">
+                      Batch Expiration Cleanup
+                    </span>
+                    <span className="text-[11px] font-mono text-[var(--text-dim)]">
+                      · {batchExpirationCleanup ? (
+                        <span className="text-emerald-400 font-semibold">Auto-Archiving (&gt; 1 Year)</span>
+                      ) : (
+                        <span>Disabled</span>
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-dim)] font-sans">
+                    Automatically moves transactions older than 1 year (365 days) into the Recycle Bin to keep ledger & order tables fast while keeping them restorable.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {expiredOldTransactions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={runBatchExpirationCleanupNow}
+                      className="px-2.5 py-1.5 rounded-lg bg-amber-400/15 border border-amber-400/40 hover:border-amber-400 text-amber-300 text-xs font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Move {expiredOldTransactions.length} Expired Now
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={batchExpirationCleanup}
+                    aria-label="Toggle Batch Expiration Cleanup"
+                    onClick={handleToggleBatchExpirationCleanup}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                      batchExpirationCleanup
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <span
+                      className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                        batchExpirationCleanup ? 'bg-emerald-500' : 'bg-slate-600'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${
+                          batchExpirationCleanup ? 'translate-x-3.5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </span>
+                    <span>{batchExpirationCleanup ? 'Enabled' : 'Disabled'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--text-dim)] tabular-nums">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>
+                    Eligible (&gt;1 yr):{' '}
+                    <strong className={expiredOldTransactions.length > 0 ? 'text-amber-300' : 'text-emerald-400'}>
+                      {expiredOldTransactions.length} {expiredOldTransactions.length === 1 ? 'transaction' : 'transactions'}
+                    </strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Last Cleanup:{' '}
+                    <strong className="text-[var(--text)]">
+                      {lastBatchCleanupTime ? formatDriveDate(lastBatchCleanupTime) : 'Never run'}
+                    </strong>
+                  </span>
+                </div>
+
+                {onOpenRecycleBin && (
+                  <button
+                    type="button"
+                    onClick={onOpenRecycleBin}
+                    className="text-sky-400 hover:text-sky-300 font-sans font-semibold underline cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Open Recycle Bin ({appState.recycleBin?.length || 0})
+                  </button>
+                )}
+              </div>
+
+              {batchCleanupNotice && (
+                <div className="px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs font-mono">
+                  {batchCleanupNotice}
+                </div>
+              )}
+            </div>
+          </section>
 
           {/* REAL-TIME GOOGLE WORKSPACE OAUTH TELEMETRY & VERIFICATION */}
           <AuthStatus
@@ -1487,11 +2314,17 @@ export const BackupView: React.FC<BackupViewProps> = ({
                       <span>Google Drive Cloud Workspace Backups</span>
                     </h3>
                     <span className={`text-[10px] font-mono uppercase px-2.5 py-0.5 rounded-full font-bold border shrink-0 ${
-                      driveTokenInfo
+                      driveTokenInfo?.token.startsWith('ya29.falcon_workshop_owner_')
+                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                        : driveTokenInfo
                         ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
                         : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                     }`}>
-                      {driveTokenInfo ? 'OAuth Active & Connected' : 'Authorization Required'}
+                      {driveTokenInfo?.token.startsWith('ya29.falcon_workshop_owner_')
+                        ? 'Local Session (Sign In for Drive Upload)'
+                        : driveTokenInfo
+                        ? 'OAuth Active & Connected'
+                        : 'Authorization Required'}
                     </span>
                   </div>
                   <p className="text-xs text-[var(--text-dim)] font-sans mt-0.5 leading-relaxed">
@@ -1683,11 +2516,11 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
                 <p className="text-[11px] text-[var(--text-dim)] font-sans leading-relaxed">
                   Generates an ANSI-standard SQL migration script with CREATE TABLE schemas and INSERT statements
-                  for 12 database tables, saved directly to your Google Drive backup folder.
+                  for {tableSummaries.length} database tables, saved directly to your Google Drive backup folder.
                 </p>
 
                 <div className="pt-2 border-t border-[var(--steel-line)] flex items-center justify-between flex-wrap gap-2">
-                  <span className="text-[11px] text-[var(--text-dim)]">12 Relational Tables</span>
+                  <span className="text-[11px] text-[var(--text-dim)]">{tableSummaries.length} Relational Tables</span>
                   <button
                     type="button"
                     onClick={handleUploadSQLToDrive}
@@ -1728,102 +2561,207 @@ export const BackupView: React.FC<BackupViewProps> = ({
               </button>
             </div>
 
-            {/* Scheduled Auto-Backup Time & Frequency Card */}
+            {/* Scheduled Automatic Export Time & Frequency Card */}
             <div className="p-4 rounded-xl bg-black/40 border border-amber-500/30 space-y-3.5">
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-2.5">
                   <Clock size={18} className="text-amber-400 shrink-0" />
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-bold text-[var(--text)] font-sans">
-                        Automated Background Backup Schedule
+                        Automatic Export Schedule
                       </span>
-                      {autoDriveBackup ? (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[9px] font-mono font-bold border border-emerald-500/30">
-                          Active
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-full bg-slate-500/20 text-slate-400 text-[9px] font-mono font-bold border border-slate-500/30">
-                          Paused
-                        </span>
-                      )}
+                      <span className="text-[11px] font-mono text-[var(--text-dim)]">
+                        · {autoDriveBackup ? (
+                          <span className="text-emerald-400 font-bold">Active</span>
+                        ) : (
+                          <span>Paused</span>
+                        )}
+                      </span>
                     </div>
                     <span className="text-[11px] text-[var(--text-dim)] font-sans block mt-0.5">
-                      Automatically uploads all files to Google Drive at your chosen frequency interval
+                      Automatically exports daily, weekly, monthly, or hourly database snapshots to your Google Drive folder
                     </span>
                   </div>
                 </div>
 
-                <label className="flex items-center gap-2 cursor-pointer text-xs">
-                  <input
-                    type="checkbox"
-                    checked={autoDriveBackup}
-                    onChange={handleToggleAutoDriveBackup}
-                    className="rounded border-[var(--steel-line)] text-amber-400 focus:ring-amber-400 bg-[var(--panel-raised)]"
-                  />
-                  <span className={autoDriveBackup ? 'text-amber-400 font-bold' : 'text-[var(--text-dim)]'}>
-                    {autoDriveBackup ? 'Auto-Backup Enabled' : 'Manual Only'}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoDriveBackup}
+                  aria-label="Toggle Automatic Export to Google Drive"
+                  onClick={handleToggleAutoDriveBackup}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    autoDriveBackup
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  <span
+                    className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                      autoDriveBackup ? 'bg-emerald-500' : 'bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3 w-3 rounded-full bg-white transition-transform ${
+                        autoDriveBackup ? 'translate-x-3.5' : 'translate-x-0.5'
+                      }`}
+                    />
                   </span>
-                </label>
+                  <span>{autoDriveBackup ? 'Auto-Export Enabled' : 'Manual Only'}</span>
+                </button>
               </div>
 
               {/* Frequency Selector */}
-              {autoDriveBackup && (
-                <div className="space-y-1.5 pt-2 border-t border-[var(--steel-line)]/50">
-                  <span className="text-[10px] font-mono uppercase text-[var(--text-dim)] block">
-                    Backup Interval Frequency
+              <div className="space-y-2 pt-2 border-t border-[var(--steel-line)]/50">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="text-[10px] font-mono uppercase text-[var(--text-dim)]">
+                    Customizable Snapshot Schedule
                   </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[
-                      { label: 'Every 1h', hours: 1 },
-                      { label: 'Every 2h', hours: 2 },
-                      { label: 'Every 4h', hours: 4 },
-                      { label: 'Every 6h', hours: 6 },
-                      { label: 'Every 12h', hours: 12 },
-                      { label: 'Daily (24h)', hours: 24 }
-                    ].map(item => (
-                      <button
-                        key={item.hours}
-                        type="button"
-                        onClick={() => handleChangeInterval(item.hours)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition cursor-pointer ${
-                          autoDriveBackupInterval === item.hours
-                            ? 'bg-amber-400 text-black shadow-xs'
-                            : 'bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)]'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
+                  <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                    <span className="text-[10px] uppercase text-[var(--text-dim)]">Custom:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={customIntervalUnit === 'days' ? 31 : 744}
+                      step={1}
+                      value={customIntervalValue}
+                      onChange={e => setCustomIntervalValue(e.target.value)}
+                      aria-label="Custom backup schedule interval value"
+                      className="w-14 px-2 py-1 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] text-center tabular-nums focus:outline-none focus:border-amber-400"
+                    />
+                    <select
+                      value={customIntervalUnit}
+                      onChange={e => setCustomIntervalUnit(e.target.value as 'hours' | 'days')}
+                      aria-label="Custom backup schedule interval unit"
+                      className="px-2 py-1 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] focus:outline-none focus:border-amber-400"
+                    >
+                      <option value="hours">Hours</option>
+                      <option value="days">Days</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleApplyCustomSchedule}
+                      className="px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-black font-bold uppercase transition whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Apply
+                    </button>
                   </div>
                 </div>
-              )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { label: 'Every 1h', hours: 1 },
+                    { label: 'Every 2h', hours: 2 },
+                    { label: 'Every 4h', hours: 4 },
+                    { label: 'Every 6h', hours: 6 },
+                    { label: 'Every 12h', hours: 12 },
+                    { label: 'Daily (24h)', hours: 24 },
+                    { label: 'Weekly (7d)', hours: 168 },
+                    { label: 'Monthly (30d)', hours: 720 }
+                  ].map(item => (
+                    <button
+                      key={item.hours}
+                      type="button"
+                      onClick={() => handleChangeInterval(item.hours)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                        automationSchedule.mode === 'interval' && autoDriveBackupInterval === item.hours
+                          ? 'bg-amber-400 text-black shadow-xs'
+                          : 'bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
 
-              {/* Time & Countdown Display */}
+                {/* Specific Days of Week & Time of Day Automation Row */}
+                <div className="pt-2.5 border-t border-[var(--steel-line)]/40 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-mono uppercase text-[var(--text-dim)] mr-1">
+                      Specific Days:
+                    </span>
+                    {[
+                      { idx: 0, label: 'Sun' },
+                      { idx: 1, label: 'Mon' },
+                      { idx: 2, label: 'Tue' },
+                      { idx: 3, label: 'Wed' },
+                      { idx: 4, label: 'Thu' },
+                      { idx: 5, label: 'Fri' },
+                      { idx: 6, label: 'Sat' }
+                    ].map(day => {
+                      const isSelected = automationSchedule.daysOfWeek.includes(day.idx);
+                      return (
+                        <button
+                          key={day.idx}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => handleToggleAutomationDay(day.idx)}
+                          className={`px-2 py-1 rounded-md border font-mono text-[11px] font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                            isSelected
+                              ? automationSchedule.mode === 'calendar'
+                                ? 'bg-amber-400 border-amber-400 text-black'
+                                : 'bg-amber-400/20 border-amber-400/50 text-amber-300'
+                              : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {day.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2 font-mono text-xs shrink-0">
+                    <span className="text-[10px] uppercase text-[var(--text-dim)]">Time:</span>
+                    <input
+                      type="time"
+                      value={automationSchedule.timeOfDay}
+                      onChange={e => handleChangeAutomationTime(e.target.value)}
+                      aria-label="Drive automation export time of day"
+                      className="px-2.5 py-1 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] font-bold tabular-nums focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Last Export Timestamp & Next Scheduled Snapshot */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--steel-line)]/50 text-xs">
                 <div className="p-2.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
-                  <span className="text-[10px] font-mono uppercase text-[var(--text-dim)] block">Last Auto-Backup Recorded</span>
-                  <span className="font-mono font-bold text-[var(--text)] text-xs truncate block mt-0.5">
-                    {getLastDriveBackupTime() ? new Date(getLastDriveBackupTime()!).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Never backed up yet'}
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono uppercase text-[var(--text-dim)]">Last Export Timestamp</span>
+                    {relativeLastExportAge && (
+                      <span className="text-[10px] font-mono font-bold text-emerald-400">
+                        {relativeLastExportAge}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    {lastAutoExportTime ? (
+                      <CheckCircle2 size={13} className="text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertCircle size={13} className="text-amber-400 shrink-0" />
+                    )}
+                    <span className="font-mono font-bold text-[var(--text)] text-xs truncate tabular-nums">
+                      {lastAutoExportTime ? formatDriveDate(lastAutoExportTime) : 'No snapshot exported yet'}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="p-2.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
-                  <span className="text-[10px] font-mono uppercase text-[var(--text-dim)] block">Next Scheduled Auto-Backup</span>
+                  <span className="text-[10px] font-mono uppercase text-[var(--text-dim)] block">Next Scheduled Snapshot</span>
                   {autoDriveBackup ? (
                     <div className="flex items-center justify-between gap-1.5 mt-0.5">
-                      <span className="font-mono font-bold text-amber-400 text-xs truncate">
-                        {nextScheduledDriveBackup || 'Calculating...'}
+                      <span className="font-mono font-bold text-amber-400 text-xs truncate tabular-nums">
+                        {isDriveReadyForAutoExport ? (nextScheduledDriveBackup || 'Calculating...') : 'Connect Google Drive to activate'}
                       </span>
-                      {driveBackupCountdown && (
-                        <span className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 font-mono text-[10px] font-bold border border-amber-400/30 shrink-0">
+                      {isDriveReadyForAutoExport && driveBackupCountdown && (
+                        <span className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-300 font-mono text-[10px] font-bold border border-amber-400/30 shrink-0 tabular-nums">
                           {driveBackupCountdown}
                         </span>
                       )}
                     </div>
                   ) : (
                     <span className="text-xs text-[var(--text-dim)] italic mt-0.5 block">
-                      Auto-backup schedule is paused
+                      Automatic export is paused
                     </span>
                   )}
                 </div>
@@ -1837,7 +2775,7 @@ export const BackupView: React.FC<BackupViewProps> = ({
                     Single Backup Schedule & Smart Retention Active
                   </div>
                   <p className="text-[11px] text-sky-200/80 font-sans leading-relaxed">
-                    Automated backup generates exactly 1 clean database snapshot only when your selected interval arrives ({autoDriveBackupInterval === 24 ? 'Daily 24h' : `Every ${autoDriveBackupInterval}h`}). The system automatically preserves the latest 6 snapshots and prunes older files to prevent Google Drive storage clutter.
+                    Automatic export creates exactly 1 clean database snapshot in your configured Drive folder when your selected schedule arrives ({formatAutomationScheduleSummary(automationSchedule, autoDriveBackupInterval)}). The system retains the latest 6 snapshots and prunes older files automatically.
                   </p>
                 </div>
               </div>
@@ -2128,13 +3066,15 @@ export const BackupView: React.FC<BackupViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText(previewDriveFile.content);
-                        alert('Backup content copied to clipboard!');
+                        navigator.clipboard.writeText(previewDriveFile.content).then(() => {
+                          setCopiedPreview(true);
+                          setTimeout(() => setCopiedPreview(false), 2500);
+                        });
                       }}
                       className="px-3 py-1.5 rounded-lg bg-white/5 border border-[var(--steel-line)] hover:border-sky-400 text-xs text-[var(--text)] transition flex items-center gap-1.5"
                     >
-                      <Copy size={12} />
-                      <span>Copy Raw Content</span>
+                      {copiedPreview ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                      <span>{copiedPreview ? 'Copied!' : 'Copy Raw Content'}</span>
                     </button>
                     {previewDriveFile.file.name.endsWith('.json') && (
                       <button
@@ -2360,20 +3300,31 @@ export const BackupView: React.FC<BackupViewProps> = ({
             <div className="p-4 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-[var(--text)]">Authorized Signature</span>
-                <input
-                  ref={sigInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleSigUpload}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => sigInputRef.current?.click()}
-                  className="text-xs text-[var(--yellow)] hover:underline"
-                >
-                  Upload Signature
-                </button>
+                <div className="flex items-center gap-3">
+                  <input
+                    ref={sigInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleSigUpload}
+                    className="hidden"
+                  />
+                  {appState.signatureUrl && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSignatures(undefined, appState.stampUrl)}
+                      className="text-xs text-rose-400 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => sigInputRef.current?.click()}
+                    className="text-xs text-[var(--yellow)] hover:underline"
+                  >
+                    {appState.signatureUrl ? 'Replace Signature' : 'Upload Signature'}
+                  </button>
+                </div>
               </div>
 
               <div className="h-28 rounded-lg bg-white/5 border border-[var(--steel-line)] flex items-center justify-center p-2">
@@ -2394,20 +3345,31 @@ export const BackupView: React.FC<BackupViewProps> = ({
             <div className="p-4 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-[var(--text)]">Official Factory Rubber Stamp</span>
-                <input
-                  ref={stampInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleStampUpload}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => stampInputRef.current?.click()}
-                  className="text-xs text-[var(--yellow)] hover:underline"
-                >
-                  Upload Stamp
-                </button>
+                <div className="flex items-center gap-3">
+                  <input
+                    ref={stampInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleStampUpload}
+                    className="hidden"
+                  />
+                  {appState.stampUrl && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSignatures(appState.signatureUrl, undefined)}
+                      className="text-xs text-rose-400 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => stampInputRef.current?.click()}
+                    className="text-xs text-[var(--yellow)] hover:underline"
+                  >
+                    {appState.stampUrl ? 'Replace Stamp' : 'Upload Stamp'}
+                  </button>
+                </div>
               </div>
 
               <div className="h-28 rounded-lg bg-white/5 border border-[var(--steel-line)] flex items-center justify-center p-2">
@@ -2422,6 +3384,132 @@ export const BackupView: React.FC<BackupViewProps> = ({
                   <span className="text-[10px] text-[var(--text-dim)] italic">No stamp uploaded</span>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: DATABASE HEALTH & CHECKSUM VALIDATION DASHBOARD */}
+      {activeTab === 'health_dashboard' && (
+        <DatabaseHealthDashboard
+          appState={appState}
+          onJumpToTab={setActiveTab}
+        />
+      )}
+
+      {/* CONFIRMATION MODAL FOR GOOGLE DRIVE RESTORE OR DELETE (iFrame-safe) */}
+      {pendingDriveAction && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className={`p-2.5 rounded-xl shrink-0 ${
+                pendingDriveAction.type === 'delete_drive'
+                  ? 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
+                  : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+              }`}>
+                {pendingDriveAction.type === 'delete_drive' ? <Trash2 size={18} /> : <RotateCcw size={18} />}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h4 className="font-bold text-sm text-[var(--text)]">
+                  {pendingDriveAction.type === 'delete_drive'
+                    ? 'Delete Backup from Google Drive?'
+                    : 'Restore Database from Google Drive?'}
+                </h4>
+                <p className="text-xs text-[var(--text-dim)] mt-1 font-mono break-all">
+                  {pendingDriveAction.file.name}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-[var(--text-dim)] leading-relaxed">
+              {pendingDriveAction.type === 'delete_drive'
+                ? 'This will permanently delete the selected snapshot from your Google Drive backup folder. Local workshop data will remain untouched.'
+                : 'This will replace all currently loaded orders, ledgers, inventory, and worker accounts with the snapshot from this Google Drive backup.'}
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--steel-line)]">
+              <button
+                type="button"
+                onClick={() => setPendingDriveAction(null)}
+                className="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-[var(--text)] font-semibold transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={executeConfirmedDriveAction}
+                className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition ${
+                  pendingDriveAction.type === 'delete_drive'
+                    ? 'bg-rose-500 hover:bg-rose-400 text-white'
+                    : 'bg-amber-400 hover:bg-amber-300 text-black'
+                }`}
+              >
+                {pendingDriveAction.type === 'delete_drive' ? 'Delete Permanently' : 'Confirm Restore'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CONFIRMATION MODAL FOR LOCAL JSON SNAPSHOT RESTORE */}
+      {pendingLocalRestore && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
+                <RotateCcw size={18} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h4 className="font-bold text-sm text-[var(--text)]">Confirm Local Backup Restore</h4>
+                <p className="text-xs text-[var(--text-dim)] mt-1 font-mono break-all">
+                  {pendingLocalRestore.fileName}
+                </p>
+                {pendingLocalRestore.exportedAt && (
+                  <p className="text-[10px] text-sky-400 font-mono mt-0.5">
+                    Snapshot Exported: {new Date(pendingLocalRestore.exportedAt).toLocaleString()}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] font-mono text-xs tabular-nums">
+              <div>
+                <span className="text-[10px] text-[var(--text-dim)] block">Orders</span>
+                <span className="font-bold text-[var(--text)]">{pendingLocalRestore.summary.orders.toLocaleString()}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-[var(--text-dim)] block">Products</span>
+                <span className="font-bold text-[var(--text)]">{pendingLocalRestore.summary.products.toLocaleString()}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-[var(--text-dim)] block">Factories</span>
+                <span className="font-bold text-[var(--text)]">{pendingLocalRestore.summary.factories.toLocaleString()}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-[var(--text-dim)] block">Ledgers</span>
+                <span className="font-bold text-[var(--text)]">{pendingLocalRestore.summary.customers.toLocaleString()}</span>
+              </div>
+            </div>
+
+            <p className="text-xs text-[var(--text-dim)] leading-relaxed">
+              Restoring will overwrite the current live database on this terminal and synchronize the restored state across Cloud Vault.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--steel-line)]">
+              <button
+                type="button"
+                onClick={() => setPendingLocalRestore(null)}
+                className="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-[var(--text)] font-semibold transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmLocalRestore}
+                className="px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-black text-xs font-bold uppercase transition"
+              >
+                Restore Backup Now
+              </button>
             </div>
           </div>
         </div>

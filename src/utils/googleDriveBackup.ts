@@ -32,6 +32,7 @@ const STORAGE_KEY_EMAIL = 'falcon_gdrive_email';
 const STORAGE_KEY_FOLDER_ID = 'falcon_gdrive_folder_id';
 const STORAGE_KEY_LAST_BACKUP = 'falcon_gdrive_last_backup_time';
 const STORAGE_KEY_AUTO_BACKUP = 'falcon_gdrive_autobackup';
+const STORAGE_KEY_DRIVE_DISCONNECTED = 'falcon_gdrive_manually_disconnected';
 const THIRTY_DAYS_MS = 30 * 24 * 3600 * 1000;
 
 /**
@@ -42,9 +43,10 @@ export function getStoredDriveToken(allowGracePeriod: boolean = true): DriveToke
     let token = getPersistent(STORAGE_KEY_TOKEN);
     let expiresStr = getPersistent(STORAGE_KEY_EXPIRES);
     let userEmail = getPersistent(STORAGE_KEY_EMAIL) || 'umarzaman7777777@gmail.com';
+    const manuallyDisconnected = getPersistent(STORAGE_KEY_DRIVE_DISCONNECTED) === 'true';
     
-    // Cross-fallback: if drive token is not present, check sheets token
-    if (!token) {
+    // Cross-fallback: if drive token is not present and user didn't explicitly disconnect Drive, check sheets token
+    if (!token && !manuallyDisconnected) {
       const sheetsToken = getPersistent('falcon_gsheets_token');
       if (sheetsToken) {
         token = sheetsToken;
@@ -89,6 +91,7 @@ export function storeDriveToken(token: string, expiresInSeconds: number = 3600, 
   try {
     const validDuration = expiresInSeconds > 0 && expiresInSeconds <= 86400 ? expiresInSeconds : 3600;
     const expiresAt = Date.now() + (validDuration * 1000);
+    removePersistent(STORAGE_KEY_DRIVE_DISCONNECTED);
     setPersistent(STORAGE_KEY_TOKEN, token);
     setPersistent(STORAGE_KEY_EXPIRES, expiresAt.toString());
     // Also store to Google Sheets token so Sheets sync shares credentials seamlessly
@@ -98,14 +101,16 @@ export function storeDriveToken(token: string, expiresInSeconds: number = 3600, 
       setPersistent(STORAGE_KEY_EMAIL, email);
       setPersistent('falcon_gsheets_email', email);
     }
-    // Automatically replicate to Firestore cloud sync
-    publishWorkspaceTokensToFirestore({
-      driveToken: token,
-      sheetsToken: token,
-      expiresInSec: validDuration,
-      email: email || 'umarzaman7777777@gmail.com',
-      driveFolderId: getStoredDriveFolderId() || undefined
-    }).catch(() => {});
+    // Automatically replicate real Google OAuth tokens to Firestore cloud sync (skip local synthetic sessions)
+    if (!token.startsWith('ya29.falcon_workshop_owner_')) {
+      publishWorkspaceTokensToFirestore({
+        driveToken: token,
+        sheetsToken: token,
+        expiresInSec: validDuration,
+        email: email || 'umarzaman7777777@gmail.com',
+        driveFolderId: getStoredDriveFolderId() || undefined
+      }).catch(() => {});
+    }
     notifyWorkspaceSyncUpdated();
   } catch (err) {
     console.error('Failed to store Drive token', err);
@@ -117,6 +122,7 @@ export function storeDriveToken(token: string, expiresInSeconds: number = 3600, 
  */
 export function clearDriveToken(): void {
   try {
+    setPersistent(STORAGE_KEY_DRIVE_DISCONNECTED, 'true');
     removePersistent(STORAGE_KEY_TOKEN);
     removePersistent(STORAGE_KEY_EXPIRES);
     removePersistent(STORAGE_KEY_EMAIL);
@@ -161,6 +167,91 @@ export function setLastDriveBackupTime(time: string): void {
 }
 
 export const STORAGE_KEY_AUTO_BACKUP_INTERVAL = 'falcon_gdrive_autobackup_interval_hours';
+export const STORAGE_KEY_AUTOMATION_SCHEDULE = 'falcon_gdrive_automation_schedule';
+
+export interface DriveAutomationSchedule {
+  mode: 'interval' | 'calendar';
+  daysOfWeek: number[]; // 0 = Sun ... 6 = Sat
+  timeOfDay: string; // 'HH:mm' 24h
+}
+
+const DEFAULT_AUTOMATION_SCHEDULE: DriveAutomationSchedule = {
+  mode: 'interval',
+  daysOfWeek: [1, 3, 5],
+  timeOfDay: '21:00'
+};
+
+export function getDriveAutomationSchedule(): DriveAutomationSchedule {
+  try {
+    const raw = getPersistent(STORAGE_KEY_AUTOMATION_SCHEDULE);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const mode: 'interval' | 'calendar' = parsed?.mode === 'calendar' ? 'calendar' : 'interval';
+      const daysOfWeek = Array.isArray(parsed?.daysOfWeek)
+        ? parsed.daysOfWeek
+            .map((d: any) => Number(d))
+            .filter((d: number) => Number.isInteger(d) && d >= 0 && d <= 6)
+        : DEFAULT_AUTOMATION_SCHEDULE.daysOfWeek;
+      const timeStr =
+        typeof parsed?.timeOfDay === 'string' && /^\d{2}:\d{2}$/.test(parsed.timeOfDay)
+          ? parsed.timeOfDay
+          : DEFAULT_AUTOMATION_SCHEDULE.timeOfDay;
+      return {
+        mode,
+        daysOfWeek: daysOfWeek.length > 0 ? Array.from(new Set<number>(daysOfWeek)).sort((a, b) => a - b) : [1, 3, 5],
+        timeOfDay: timeStr
+      };
+    }
+  } catch {}
+  return { ...DEFAULT_AUTOMATION_SCHEDULE };
+}
+
+export function setDriveAutomationSchedule(schedule: DriveAutomationSchedule): void {
+  try {
+    const cleanDays = Array.from(
+      new Set(
+        (schedule.daysOfWeek || [])
+          .map(Number)
+          .filter(d => Number.isInteger(d) && d >= 0 && d <= 6)
+      )
+    ).sort((a, b) => a - b);
+    const cleanSchedule: DriveAutomationSchedule = {
+      mode: schedule.mode === 'calendar' ? 'calendar' : 'interval',
+      daysOfWeek: cleanDays.length > 0 ? cleanDays : [1],
+      timeOfDay: /^\d{2}:\d{2}$/.test(schedule.timeOfDay) ? schedule.timeOfDay : '21:00'
+    };
+    setPersistent(STORAGE_KEY_AUTOMATION_SCHEDULE, JSON.stringify(cleanSchedule));
+    notifyWorkspaceSyncUpdated();
+  } catch (err) {
+    console.error('Failed to store Drive automation schedule', err);
+  }
+}
+
+const WEEKDAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+export function formatTimeOfDay12h(timeOfDay: string): string {
+  const [hRaw, mRaw] = (timeOfDay || '21:00').split(':').map(Number);
+  const h = isNaN(hRaw) ? 21 : Math.max(0, Math.min(23, hRaw));
+  const m = isNaN(mRaw) ? 0 : Math.max(0, Math.min(59, mRaw));
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+export function formatAutomationScheduleSummary(
+  schedule: DriveAutomationSchedule,
+  intervalHours: number
+): string {
+  if (schedule.mode === 'calendar') {
+    const days = schedule.daysOfWeek.length === 7
+      ? 'Every day'
+      : schedule.daysOfWeek.length === 0
+      ? 'Daily'
+      : schedule.daysOfWeek.map(d => WEEKDAY_SHORT_NAMES[d]).join(', ');
+    return `${days} at ${formatTimeOfDay12h(schedule.timeOfDay)}`;
+  }
+  return formatAutoBackupFrequencyLabel(intervalHours);
+}
 
 export function getDriveAutoBackupIntervalHours(): number {
   try {
@@ -175,7 +266,7 @@ export function getDriveAutoBackupIntervalHours(): number {
 
 export function setDriveAutoBackupIntervalHours(hours: number): void {
   try {
-    const validHours = Math.max(0.5, Math.min(72, hours));
+    const validHours = Math.max(0.5, Math.min(744, hours));
     setPersistent(STORAGE_KEY_AUTO_BACKUP_INTERVAL, validHours.toString());
     notifyWorkspaceSyncUpdated();
   } catch (err) {
@@ -183,10 +274,70 @@ export function setDriveAutoBackupIntervalHours(hours: number): void {
   }
 }
 
+export function formatAutoBackupFrequencyLabel(hours: number): string {
+  if (hours === 24) return 'Daily (24h)';
+  if (hours === 168) return 'Weekly (7d)';
+  if (hours === 720) return 'Monthly (30d)';
+  if (hours >= 24 && hours % 24 === 0) {
+    const days = hours / 24;
+    return `Every ${days} ${days === 1 ? 'Day' : 'Days'} (${hours}h)`;
+  }
+  return `Every ${hours}h`;
+}
+
+export function formatRelativeBackupAge(isoDateString: string | null): string | null {
+  if (!isoDateString) return null;
+  const ts = new Date(isoDateString).getTime();
+  if (isNaN(ts)) return null;
+  const diffMs = Math.max(0, Date.now() - ts);
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
+}
+
 /**
- * Calculates next scheduled backup time based on last backup and interval
+ * Calculates next scheduled backup time based on interval or calendar day/time schedule
  */
-export function getNextDriveBackupDate(lastBackupTime: string | null, intervalHours: number = 4): Date {
+export function getNextDriveBackupDate(
+  lastBackupTime: string | null,
+  intervalHours: number = 4,
+  automationSchedule?: DriveAutomationSchedule
+): Date {
+  const schedule = automationSchedule || getDriveAutomationSchedule();
+  if (schedule.mode === 'calendar') {
+    const [hhRaw, mmRaw] = (schedule.timeOfDay || '21:00').split(':').map(Number);
+    const hh = isNaN(hhRaw) ? 21 : Math.max(0, Math.min(23, hhRaw));
+    const mm = isNaN(mmRaw) ? 0 : Math.max(0, Math.min(59, mmRaw));
+    const activeDays = schedule.daysOfWeek.length > 0 ? schedule.daysOfWeek : [0, 1, 2, 3, 4, 5, 6];
+    const now = new Date();
+    const lastMs = lastBackupTime ? new Date(lastBackupTime).getTime() : NaN;
+
+    for (let offset = 0; offset <= 7; offset++) {
+      const candidate = new Date(now);
+      candidate.setDate(now.getDate() + offset);
+      candidate.setHours(hh, mm, 0, 0);
+
+      if (!activeDays.includes(candidate.getDay())) continue;
+
+      if (offset === 0) {
+        if (candidate.getTime() > now.getTime()) {
+          return candidate;
+        }
+        // Scheduled slot earlier today has arrived; run if not already completed after today's slot
+        if (isNaN(lastMs) || lastMs < candidate.getTime()) {
+          return candidate;
+        }
+        continue;
+      }
+
+      return candidate;
+    }
+  }
+
   const intervalMs = intervalHours * 3600 * 1000;
   if (!lastBackupTime) {
     // If never backed up, schedule immediate backup in 1 minute
@@ -201,18 +352,23 @@ export function getNextDriveBackupDate(lastBackupTime: string | null, intervalHo
 }
 
 /**
- * Returns human-readable countdown string, e.g., "in 1h 45m" or "Due now"
+ * Returns human-readable countdown string, e.g., "in 6d 23h", "in 1h 45m", or "Due now"
  */
 export function formatBackupCountdown(targetDate: Date): string {
   const diffMs = targetDate.getTime() - Date.now();
   if (diffMs <= 0) return 'Due now (Auto-backing up)';
   
   const totalMins = Math.floor(diffMs / 60000);
-  const hours = Math.floor(totalMins / 60);
+  const totalHours = Math.floor(totalMins / 60);
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
   const mins = totalMins % 60;
-  
-  if (hours > 0) {
-    return `in ${hours}h ${mins}m`;
+
+  if (days > 0) {
+    return hours > 0 ? `in ${days}d ${hours}h` : `in ${days}d`;
+  }
+  if (totalHours > 0) {
+    return `in ${totalHours}h ${mins}m`;
   }
   if (mins > 0) {
     return `in ${mins}m`;
@@ -235,6 +391,43 @@ export function setDriveAutoBackupEnabled(enabled: boolean): void {
     notifyWorkspaceSyncUpdated();
   } catch (err) {
     console.error('Failed to store Drive auto backup setting', err);
+  }
+}
+
+export const STORAGE_KEY_BATCH_EXPIRATION_CLEANUP = 'falcon_batch_expiration_cleanup';
+export const STORAGE_KEY_LAST_BATCH_CLEANUP = 'falcon_last_batch_cleanup_time';
+
+export function getBatchExpirationCleanupEnabled(): boolean {
+  try {
+    return getPersistent(STORAGE_KEY_BATCH_EXPIRATION_CLEANUP) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setBatchExpirationCleanupEnabled(enabled: boolean): void {
+  try {
+    setPersistent(STORAGE_KEY_BATCH_EXPIRATION_CLEANUP, enabled ? 'true' : 'false');
+    notifyWorkspaceSyncUpdated();
+  } catch (err) {
+    console.error('Failed to store batch expiration cleanup setting', err);
+  }
+}
+
+export function getLastBatchCleanupTime(): string | null {
+  try {
+    return getPersistent(STORAGE_KEY_LAST_BATCH_CLEANUP);
+  } catch {
+    return null;
+  }
+}
+
+export function setLastBatchCleanupTime(time: string): void {
+  try {
+    setPersistent(STORAGE_KEY_LAST_BATCH_CLEANUP, time);
+    notifyWorkspaceSyncUpdated();
+  } catch (err) {
+    console.error('Failed to store last batch cleanup time', err);
   }
 }
 
@@ -561,13 +754,31 @@ export async function deleteGoogleDriveBackup(accessToken: string, fileId: strin
  * and prevent hundreds of accumulated files.
  */
 export async function pruneGoogleDriveBackups(accessToken: string, maxToKeep: number = 6): Promise<number> {
-  if (!isRealGoogleOAuthToken(accessToken) || maxToKeep <= 0) return 0;
+  if (!isRealGoogleOAuthToken(accessToken) || accessToken.startsWith('ya29.falcon_workshop_owner_') || maxToKeep <= 0) {
+    return 0;
+  }
   try {
     const { files } = await listGoogleDriveBackups(accessToken);
     if (!files || files.length <= maxToKeep) return 0;
 
-    // Files are sorted descending by createdTime
-    const filesToDelete = files.slice(maxToKeep);
+    // Files are already sorted descending by createdTime.
+    // Retain up to `maxToKeep` snapshots PER extension (.json and .sql independently)
+    // so SQL uploads never wipe out restorable JSON snapshots.
+    const jsonFiles = files.filter(f => f.name.toLowerCase().endsWith('.json'));
+    const sqlFiles = files.filter(f => f.name.toLowerCase().endsWith('.sql'));
+    const otherFiles = files.filter(f => {
+      const lower = f.name.toLowerCase();
+      return !lower.endsWith('.json') && !lower.endsWith('.sql');
+    });
+
+    const filesToDelete = [
+      ...jsonFiles.slice(maxToKeep),
+      ...sqlFiles.slice(maxToKeep),
+      ...otherFiles.slice(maxToKeep)
+    ];
+
+    if (filesToDelete.length === 0) return 0;
+
     let deletedCount = 0;
 
     for (const file of filesToDelete) {

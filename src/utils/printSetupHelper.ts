@@ -255,10 +255,17 @@ export function saveEffectivePageSetup(updated: Partial<PrintPageSetup>): PrintP
       includeSignatures: next.includeSignatures,
       includeTimestamp: next.includeTimestamp,
       includePageNumbers: next.includePageNumbers,
+      showWatermark: next.showWatermark,
+      customWidthMm: next.customWidthMm,
+      customHeightMm: next.customHeightMm,
+      customMarginMm: next.customMarginMm,
       printCopies: next.printCopies,
       footerNote: next.footerNote
     };
     localStorage.setItem('falcon_printer_settings_v1', JSON.stringify(updatedLegacy));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('falcon-printer-settings-updated', { detail: updatedLegacy }));
+    }
   } catch (_) {}
 
   if (typeof window !== 'undefined') {
@@ -323,9 +330,11 @@ export function calculatePrintPageStyles(setup: PrintPageSetup): {
     sizeCss = `${rollWidthMm}mm auto`;
     bodyWidthCss = `${rollWidthMm - (setup.margins === 'none' ? 2 : 4)}mm`;
     aspectRatio = 80 / 180;
-  } else if (setup.paperSize === 'custom' && setup.customWidthMm && setup.customHeightMm) {
-    const w = effectiveOrientation === 'landscape' ? setup.customHeightMm : setup.customWidthMm;
-    const h = effectiveOrientation === 'landscape' ? setup.customWidthMm : setup.customHeightMm;
+  } else if (setup.paperSize === 'custom') {
+    const baseW = setup.customWidthMm || 210;
+    const baseH = setup.customHeightMm || 297;
+    const w = effectiveOrientation === 'landscape' ? baseH : baseW;
+    const h = effectiveOrientation === 'landscape' ? baseW : baseH;
     sizeCss = `${w}mm ${h}mm`;
     bodyWidthCss = `${w}mm`;
     aspectRatio = w / h;

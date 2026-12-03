@@ -309,22 +309,36 @@ export function useFirestoreSync(
         localStorage.setItem('falcon_erp_state_version', String(version));
       }
 
+      let serializedState = JSON.stringify(stateToPush);
+      // Guard Firestore 1 MiB document size ceiling (trim heavy export thumbnail dataUrls only in remote sync copy)
+      if (serializedState.length > 900000 && Array.isArray(stateToPush.exportedItems)) {
+        const compacted = {
+          ...stateToPush,
+          exportedItems: stateToPush.exportedItems.map(item => ({ ...item, dataUrl: undefined }))
+        };
+        serializedState = JSON.stringify(compacted);
+      }
+
       const payload = {
         workspaceId: 'falcon_rod_maker',
         updatedAt: new Date().toISOString(),
         updatedByTerminal: terminalId,
-        statePayload: JSON.stringify(stateToPush),
+        statePayload: serializedState,
         version
       };
 
       // Dual-write: Primary workshop multi-terminal document and dedicated Gmail owner vault
       const primaryDoc = doc(db, 'sync_states', 'falcon_workshop');
       const gmailDoc = doc(db, 'sync_states', 'gmail_umarzaman7777777_gmail_com');
-      
-      await Promise.allSettled([
+
+      const writeResults = await Promise.allSettled([
         setDoc(primaryDoc, payload, { merge: true }),
         setDoc(gmailDoc, payload, { merge: true })
       ]);
+
+      if (writeResults[0].status === 'rejected' && writeResults[1].status === 'rejected') {
+        throw writeResults[0].reason || writeResults[1].reason || new Error('Firestore sync write failed');
+      }
 
       // If there were any previous queued items, we can clear them now since this state encompasses all changes
       saveOfflineQueue([]);
@@ -388,9 +402,12 @@ export function useFirestoreSync(
         setLastSyncTime(now);
         setSyncState('synced');
         setSyncErrorMsg(null);
+        const ledgerCount = Array.isArray(parsed.customerLedgers)
+          ? parsed.customerLedgers.length
+          : Object.keys(parsed.customerLedgers || {}).length;
         return {
           success: true,
-          message: `Restored ${parsed.transactions?.length || 0} orders, ${parsed.customerLedgers?.length || 0} customer accounts, and all inventory to this device!`,
+          message: `Restored ${parsed.transactions?.length || 0} orders, ${ledgerCount} customer accounts, and all inventory to this device!`,
           data: parsed
         };
       }

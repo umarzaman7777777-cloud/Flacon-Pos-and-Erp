@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   CreditCard,
   Plus,
@@ -25,7 +25,8 @@ import {
   ChevronRight,
   List as ListIcon,
   X,
-  Package
+  Package,
+  Bell
 } from 'lucide-react';
 import {
   AppState,
@@ -43,6 +44,18 @@ import {
 } from '../utils/chequeManager';
 import { summarizeTrackedChequeBatches } from '../utils/batchTrackingGenerator';
 import { hapticTap, hapticTransactionComplete } from '../utils/haptics';
+import {
+  isChequeMaturingWithin48Hours,
+  pushCheque48HourMaturityNotifications,
+  scheduleNativeLockscreenReminders,
+  syncAlertsSnapshotToServiceWorker,
+  Cheque48hPushResult
+} from '../utils/workshopNotifications';
+import {
+  getNotificationPermissionStatus,
+  requestNotificationPermission,
+  PermissionStateStatus
+} from '../utils/mobilePermissions';
 import { ChequeDetailSidePanel } from './ChequeDetailSidePanel';
 
 interface ChequesViewProps {
@@ -113,6 +126,187 @@ const getChequeStatusStyle = (status: ChequeStatus) => {
   }
 };
 
+const UPCOMING_MATURITY_WINDOW_DAYS = 7;
+
+const isChequeNearingMaturity = (cheque: ChequeRecord): boolean => {
+  const isActivePending = cheque.status === 'pending' || cheque.status === 'presented';
+  return (
+    isActivePending &&
+    cheque.daysRemaining >= 0 &&
+    cheque.daysRemaining <= UPCOMING_MATURITY_WINDOW_DAYS
+  );
+};
+
+const getChequeCountdownMeta = (
+  cheque: ChequeRecord
+): {
+  text: string;
+  subnote?: string;
+  badgeCls: string;
+  tone: 'cleared' | 'bounced' | 'overdue' | 'today' | 'urgent' | 'upcoming' | 'soon' | 'normal';
+} => {
+  if (cheque.status === 'cleared') {
+    return {
+      text: 'Cleared in bank',
+      badgeCls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+      tone: 'cleared'
+    };
+  }
+  if (cheque.status === 'bounced' || cheque.status === 'returned') {
+    return {
+      text: 'Dishonoured',
+      badgeCls: 'bg-red-500/20 text-red-200 border-red-400/50',
+      tone: 'bounced'
+    };
+  }
+  if (cheque.status === 'overdue' || cheque.daysRemaining < 0) {
+    const overdueDays = Math.abs(cheque.daysRemaining);
+    return {
+      text: `${overdueDays} ${overdueDays === 1 ? 'day' : 'days'} overdue`,
+      badgeCls: 'bg-orange-600/25 text-orange-200 border-orange-400/55',
+      tone: 'overdue'
+    };
+  }
+  if (cheque.daysRemaining === 0) {
+    return {
+      text: 'Due today · 0 days left',
+      subnote: cheque.status === 'presented' ? 'Presented at bank' : undefined,
+      badgeCls: 'bg-rose-500/25 text-rose-100 border-rose-400/60',
+      tone: 'today'
+    };
+  }
+  if (cheque.daysRemaining <= 3) {
+    return {
+      text: `${cheque.daysRemaining} ${cheque.daysRemaining === 1 ? 'day' : 'days'} left`,
+      subnote: cheque.status === 'presented' ? 'Presented at bank' : undefined,
+      badgeCls: 'bg-amber-500/20 text-amber-200 border-amber-400/55',
+      tone: 'urgent'
+    };
+  }
+  if (cheque.daysRemaining <= UPCOMING_MATURITY_WINDOW_DAYS) {
+    return {
+      text: `${cheque.daysRemaining} days left`,
+      subnote: cheque.status === 'presented' ? 'Presented at bank' : undefined,
+      badgeCls: 'bg-sky-500/18 text-sky-200 border-sky-400/50',
+      tone: 'upcoming'
+    };
+  }
+  if (cheque.daysRemaining <= 14) {
+    return {
+      text: `${cheque.daysRemaining} days left`,
+      subnote: cheque.status === 'presented' ? 'Presented at bank' : undefined,
+      badgeCls: 'bg-teal-500/15 text-teal-200 border-teal-500/40',
+      tone: 'soon'
+    };
+  }
+  return {
+    text: `${cheque.daysRemaining} days left`,
+    subnote: cheque.status === 'presented' ? 'Presented at bank' : undefined,
+    badgeCls: 'bg-zinc-800/80 text-zinc-300 border-zinc-600/50',
+    tone: 'normal'
+  };
+};
+
+interface MaturityHeatmapMeta {
+  level: 'safe' | 'warning' | 'critical';
+  label: 'Safe' | 'Warning' | 'Critical';
+  detail: string;
+  pingCls: string;
+  dotCls: string;
+  ringCls: string;
+  textCls: string;
+}
+
+const getMaturityHeatmapMeta = (cheque: ChequeRecord): MaturityHeatmapMeta => {
+  if (cheque.status === 'bounced' || cheque.status === 'returned') {
+    return {
+      level: 'critical',
+      label: 'Critical',
+      detail: 'Dishonoured / bounced — immediate recovery needed',
+      pingCls: 'bg-red-500',
+      dotCls: 'bg-red-500',
+      ringCls: 'ring-red-500/35',
+      textCls: 'text-red-300'
+    };
+  }
+
+  if (
+    cheque.status !== 'cleared' &&
+    (cheque.status === 'overdue' || cheque.daysRemaining <= 0)
+  ) {
+    const overdueDays = Math.abs(cheque.daysRemaining);
+    return {
+      level: 'critical',
+      label: 'Critical',
+      detail:
+        cheque.daysRemaining === 0
+          ? 'Due today (maturity reached)'
+          : `${overdueDays} ${overdueDays === 1 ? 'day' : 'days'} past maturity`,
+      pingCls: 'bg-red-500',
+      dotCls: 'bg-red-500',
+      ringCls: 'ring-red-500/35',
+      textCls: 'text-red-300'
+    };
+  }
+
+  if (
+    cheque.status !== 'cleared' &&
+    (cheque.daysRemaining <= UPCOMING_MATURITY_WINDOW_DAYS || cheque.isBatchDueSoon)
+  ) {
+    return {
+      level: 'warning',
+      label: 'Warning',
+      detail: `Approaching maturity (${cheque.daysRemaining} ${cheque.daysRemaining === 1 ? 'day' : 'days'} left)`,
+      pingCls: 'bg-amber-400',
+      dotCls: 'bg-amber-400',
+      ringCls: 'ring-amber-400/35',
+      textCls: 'text-amber-300'
+    };
+  }
+
+  return {
+    level: 'safe',
+    label: 'Safe',
+    detail:
+      cheque.status === 'cleared'
+        ? 'Cleared in bank'
+        : `${cheque.daysRemaining} days until maturity`,
+    pingCls: 'bg-emerald-400',
+    dotCls: 'bg-emerald-400',
+    ringCls: 'ring-emerald-400/35',
+    textCls: 'text-emerald-300'
+  };
+};
+
+const MaturityHeatmapIndicator: React.FC<{
+  cheque: ChequeRecord;
+  reduceMotion?: boolean;
+}> = ({ cheque, reduceMotion }) => {
+  const heatmap = getMaturityHeatmapMeta(cheque);
+
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 shrink-0"
+      title={`Maturity Heatmap · ${heatmap.label}: ${heatmap.detail}`}
+      aria-label={`Maturity Heatmap: ${heatmap.label} (${heatmap.detail})`}
+    >
+      <span className="relative inline-flex h-2.5 w-2.5 items-center justify-center">
+        {!reduceMotion && (
+          <span
+            className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-65 ${heatmap.pingCls}`}
+          />
+        )}
+        <span
+          className={`relative inline-flex h-2 w-2 rounded-full ring-2 ${heatmap.dotCls} ${heatmap.ringCls}`}
+        />
+      </span>
+      <span className={`text-[10px] font-mono font-bold ${heatmap.textCls}`}>
+        {heatmap.label}
+      </span>
+    </span>
+  );
+};
+
 export const ChequesView: React.FC<ChequesViewProps> = ({
   state,
   onUpdateState,
@@ -125,17 +319,21 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
   const [searchTerm, setSearchTerm] = useState('');
   const [searchField, setSearchField] = useState<'all' | 'customer' | 'amount' | 'chequeNo'>('all');
-  const [activeTab, setActiveTab] = useState<'all' | 'endorsed' | 'presented' | 'overdue' | 'pending' | 'cleared' | 'bounced'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'upcoming' | 'endorsed' | 'presented' | 'overdue' | 'pending' | 'cleared' | 'bounced'>('all');
   const [selectedBank, setSelectedBank] = useState<string>('all');
   const [selectedAccountType, setSelectedAccountType] = useState<
     'all' | 'customer_received' | 'endorsed_to_supplier' | 'company_issued' | 'raw_supplier' | 'other_ledger'
   >('all');
   const [dateWindowPreset, setDateWindowPreset] = useState<
-    'all' | 'today' | 'next_7_days' | 'this_month' | 'last_30_days' | 'overdue_window' | 'custom'
+    'all' | 'today' | 'next_48_hours' | 'next_7_days' | 'this_month' | 'last_30_days' | 'overdue_window' | 'custom'
   >('all');
   const [filterStartDate, setFilterStartDate] = useState<string>('');
   const [filterEndDate, setFilterEndDate] = useState<string>('');
   const [selectedBatchFilter, setSelectedBatchFilter] = useState<string>('all');
+  const [notifPermissionStatus, setNotifPermissionStatus] = useState<PermissionStateStatus>('prompt');
+  const [isPushing48hAlerts, setIsPushing48hAlerts] = useState<boolean>(false);
+  const [last48hPushResult, setLast48hPushResult] = useState<Cheque48hPushResult | null>(null);
+  const [push48hMessage, setPush48hMessage] = useState<string | null>(null);
 
   // Calendar State
   const todayStr = todayISO();
@@ -187,6 +385,106 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
     );
   }, [viewDetailsCheque, allCheques]);
 
+  // Cheques reaching maturity within 48 hours (today, tomorrow / <24h, or <=48h)
+  const maturingWithin48hCheques = useMemo(
+    () =>
+      allCheques
+        .filter(isChequeMaturingWithin48Hours)
+        .sort((a, b) => a.daysRemaining - b.daysRemaining),
+    [allCheques]
+  );
+
+  const maturing48hTotalAmount = useMemo(
+    () => maturingWithin48hCheques.reduce((sum, c) => sum + c.amount, 0),
+    [maturingWithin48hCheques]
+  );
+
+  const maturing48hSignature = useMemo(
+    () =>
+      maturingWithin48hCheques
+        .map(c => `${c.id}:${c.status}:${c.chequeDate}:${c.daysRemaining}`)
+        .join('|'),
+    [maturingWithin48hCheques]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const dispatchAutomatic48hMobileAlerts = async () => {
+      const perm = await getNotificationPermissionStatus();
+      if (cancelled) return;
+      setNotifPermissionStatus(perm);
+
+      // Always sync SW & native Android AlarmManager schedules for offline/lockscreen delivery
+      syncAlertsSnapshotToServiceWorker(state).catch(() => {});
+      scheduleNativeLockscreenReminders(state).catch(() => {});
+
+      if (maturingWithin48hCheques.length === 0) {
+        setLast48hPushResult(null);
+        setPush48hMessage(null);
+        return;
+      }
+
+      if (perm === 'granted') {
+        const result = await pushCheque48HourMaturityNotifications(maturingWithin48hCheques);
+        if (cancelled) return;
+        setLast48hPushResult(result);
+        if (result.pushedCount > 0) {
+          setPush48hMessage(
+            `Pushed ${result.pushedCount} mobile alert${result.pushedCount === 1 ? '' : 's'} for cheques maturing within 48h`
+          );
+        } else if (result.skippedCooldownCount > 0) {
+          setPush48hMessage(
+            `Mobile alert already sent for ${result.eligibleCount} cheque${result.eligibleCount === 1 ? '' : 's'} due within 48h`
+          );
+        }
+      }
+    };
+
+    dispatchAutomatic48hMobileAlerts().catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [maturing48hSignature]);
+
+  const handleManualPush48hAlerts = async () => {
+    hapticTap();
+    if (maturingWithin48hCheques.length === 0 || isPushing48hAlerts) return;
+    setIsPushing48hAlerts(true);
+    try {
+      let perm = await getNotificationPermissionStatus();
+      if (perm !== 'granted') {
+        const req = await requestNotificationPermission();
+        perm = req.status;
+        setNotifPermissionStatus(perm);
+        if (perm !== 'granted') {
+          setPush48hMessage(req.message);
+          return;
+        }
+      }
+
+      await scheduleNativeLockscreenReminders(state);
+      const result = await pushCheque48HourMaturityNotifications(maturingWithin48hCheques, {
+        force: true,
+        bypassCategoryPref: true
+      });
+      setLast48hPushResult(result);
+
+      if (result.pushedCount > 0) {
+        const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        setPush48hMessage(
+          `Sent ${result.pushedCount} local alert${result.pushedCount === 1 ? '' : 's'} to device (${nowStr})`
+        );
+        hapticTransactionComplete();
+      } else {
+        setPush48hMessage('No notifications could be dispatched. Check device notification settings.');
+      }
+    } finally {
+      setIsPushing48hAlerts(false);
+    }
+  };
+
   // Summarize tracked batches linked to cheques and flag batches within 3 days of due date
   const trackedBatchSummaries = useMemo(
     () => summarizeTrackedChequeBatches(allCheques, 3),
@@ -227,7 +525,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
 
   // Apply quick maturity date-window preset
   const handleDateWindowPresetChange = (
-    preset: 'all' | 'today' | 'next_7_days' | 'this_month' | 'last_30_days' | 'overdue_window' | 'custom'
+    preset: 'all' | 'today' | 'next_48_hours' | 'next_7_days' | 'this_month' | 'last_30_days' | 'overdue_window' | 'custom'
   ) => {
     hapticTap();
     setDateWindowPreset(preset);
@@ -242,6 +540,14 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
     } else if (preset === 'today') {
       setFilterStartDate(todayStr);
       setFilterEndDate(todayStr);
+    } else if (preset === 'next_48_hours') {
+      const end = new Date(base);
+      end.setDate(end.getDate() + 2);
+      setFilterStartDate(todayStr);
+      setFilterEndDate(toISO(end));
+      if (viewMode === 'calendar') {
+        setViewMode('list');
+      }
     } else if (preset === 'next_7_days') {
       const end = new Date(base);
       end.setDate(end.getDate() + 7);
@@ -287,10 +593,49 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
     setFilterEndDate('');
   };
 
+  const handleFilterByMaturityDateFromPanel = (isoDate: string | null) => {
+    hapticTap();
+    if (!isoDate || (filterStartDate === isoDate && filterEndDate === isoDate)) {
+      setFilterStartDate('');
+      setFilterEndDate('');
+      setDateWindowPreset('all');
+      return;
+    }
+    setFilterStartDate(isoDate);
+    setFilterEndDate(isoDate);
+    setDateWindowPreset('custom');
+    if (activeTab === 'cleared' || activeTab === 'bounced' || activeTab === 'overdue') {
+      setActiveTab('all');
+    }
+    if (viewMode === 'calendar') {
+      setViewMode('list');
+    }
+  };
+
+  const handleSaveBatchNote = (batchKey: string, note: string) => {
+    const cleanKey = batchKey.trim();
+    if (!cleanKey) return;
+    const nextNotes = { ...(state.batchNotes || {}) };
+    if (!note.trim()) {
+      delete nextNotes[cleanKey];
+    } else {
+      nextNotes[cleanKey] = {
+        batchKey: cleanKey,
+        note,
+        updatedAt: new Date().toISOString()
+      };
+    }
+    onUpdateState({
+      ...state,
+      batchNotes: nextNotes
+    });
+  };
+
   // Filtered Cheques
   const filteredCheques = useMemo(() => {
     return allCheques.filter(cheque => {
       // Tab filter
+      if (activeTab === 'upcoming' && !isChequeNearingMaturity(cheque)) return false;
       if (activeTab === 'endorsed' && cheque.chequeType !== 'endorsed_to_supplier') return false;
       if (activeTab === 'presented' && cheque.status !== 'presented') return false;
       if (activeTab === 'overdue' && cheque.status !== 'overdue') return false;
@@ -552,6 +897,8 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
     let totalCirculationAmount = 0;
     let pendingCount = 0;
     let presentedCount = 0;
+    let upcomingCount = 0;
+    let upcomingAmount = 0;
     let overdueCount = 0;
     let overdueAmount = 0;
     let endorsedCount = 0;
@@ -566,6 +913,10 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
       }
       if (c.status === 'presented') {
         presentedCount++;
+      }
+      if (isChequeNearingMaturity(c)) {
+        upcomingCount++;
+        upcomingAmount += c.amount;
       }
       if (c.status === 'overdue') {
         overdueCount++;
@@ -585,6 +936,8 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
       totalCirculationAmount,
       pendingCount,
       presentedCount,
+      upcomingCount,
+      upcomingAmount,
       overdueCount,
       overdueAmount,
       endorsedCount,
@@ -1141,6 +1494,101 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
         </div>
       </div>
 
+      {/* 48-Hour Maturity Mobile Local Notification Alert Strip */}
+      {maturingWithin48hCheques.length > 0 && (
+        <div
+          id="cheques-48h-maturity-alert-strip"
+          className="bg-[var(--panel)] border border-amber-500/45 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <Bell size={18} className="text-amber-400 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap font-semibold text-amber-200">
+                <span className="tabular-nums">
+                  {maturingWithin48hCheques.length} Cheque
+                  {maturingWithin48hCheques.length === 1 ? '' : 's'} Maturing Within 48 Hours
+                </span>
+                <span aria-hidden="true" className="text-zinc-500">·</span>
+                <span className="font-mono text-[var(--text)] tabular-nums">
+                  {fmt(maturing48hTotalAmount)}
+                </span>
+              </div>
+
+              <div className="text-[11px] font-mono text-zinc-300 tabular-nums truncate">
+                {maturingWithin48hCheques
+                  .slice(0, 3)
+                  .map(
+                    c =>
+                      `#${c.chequeNo} (${
+                        c.daysRemaining === 0
+                          ? 'Today'
+                          : c.daysRemaining === 1
+                          ? 'Tomorrow'
+                          : '48h'
+                      } · ${fmt(c.amount)})`
+                  )
+                  .join(' · ')}
+                {maturingWithin48hCheques.length > 3
+                  ? ` · +${maturingWithin48hCheques.length - 3} more`
+                  : ''}
+              </div>
+
+              <div className="text-[11px] text-zinc-400">
+                {push48hMessage
+                  ? push48hMessage
+                  : notifPermissionStatus === 'granted'
+                  ? 'Mobile device notifications active for cheques within 48h of maturity.'
+                  : notifPermissionStatus === 'denied'
+                  ? 'Mobile notifications are blocked in browser settings. Allow Notifications to receive 48h maturity alerts.'
+                  : notifPermissionStatus === 'unsupported'
+                  ? 'Device notification API unavailable in this browser context.'
+                  : 'Enable mobile notifications to push 48-hour maturity banking alerts directly to your device.'}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            <button
+              type="button"
+              id="cheques-filter-48h-btn"
+              onClick={() => {
+                if (dateWindowPreset === 'next_48_hours') {
+                  handleDateWindowPresetChange('all');
+                } else {
+                  handleDateWindowPresetChange('next_48_hours');
+                }
+              }}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                dateWindowPreset === 'next_48_hours'
+                  ? 'bg-amber-500 text-black border-amber-400'
+                  : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-zinc-200 hover:border-amber-400'
+              }`}
+            >
+              {dateWindowPreset === 'next_48_hours' ? 'Show All Dates' : 'Filter 48h Due'}
+            </button>
+
+            <button
+              type="button"
+              id="cheques-push-48h-mobile-btn"
+              disabled={isPushing48hAlerts}
+              onClick={handleManualPush48hAlerts}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Bell size={13} />
+              <span>
+                {isPushing48hAlerts
+                  ? 'Sending...'
+                  : notifPermissionStatus === 'granted'
+                  ? last48hPushResult && last48hPushResult.pushedCount > 0
+                    ? 'Resend Mobile Alerts'
+                    : 'Push Mobile Alerts'
+                  : 'Enable & Notify'}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Cross-Ledger Protection Explainer Banner */}
       <div className="bg-[var(--panel-raised)] border border-amber-500/30 rounded-xl p-3.5 flex items-start gap-3 text-xs">
         <Info size={18} className="text-amber-400 shrink-0 mt-0.5" />
@@ -1163,12 +1611,12 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
         {/* Top Row: Search Input + Account Type + Date Range + Bank */}
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Search Input Bar (Customer Name, Amount, or Cheque #) */}
-          <div className="flex items-center gap-1.5 flex-1 min-w-[260px]">
+          <div className="flex items-center gap-1.5 flex-1 min-w-0 w-full sm:min-w-[260px]">
             <select
               aria-label="Search field"
               value={searchField}
               onChange={e => setSearchField(e.target.value as 'all' | 'customer' | 'amount' | 'chequeNo')}
-              className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-amber-300 font-bold focus:outline-hidden focus:border-amber-400 shrink-0 cursor-pointer"
+              className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-mono text-amber-300 font-bold focus:outline-hidden focus:border-amber-400 shrink-0 cursor-pointer"
             >
               <option value="all">All Fields</option>
               <option value="customer">Customer</option>
@@ -1192,7 +1640,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                     ? 'Filter by cheque number (e.g. 849102)...'
                     : 'Search customer name, amount, or cheque #...'
                 }
-                className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-9 pr-24 py-1.5 text-xs text-[var(--text)] placeholder-zinc-500 focus:outline-hidden focus:border-amber-400 font-mono"
+                className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-9 pr-20 sm:pr-24 py-1.5 text-xs text-[var(--text)] placeholder-zinc-500 focus:outline-hidden focus:border-amber-400 font-mono"
               />
               {searchTerm.trim() && (
                 <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
@@ -1287,6 +1735,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
             >
               <option value="all">All Maturity Dates</option>
               <option value="today">Maturing Today ({todayStr})</option>
+              <option value="next_48_hours">Within 48 Hours Window</option>
               <option value="next_7_days">Next 7 Days Window</option>
               <option value="this_month">This Month</option>
               <option value="last_30_days">Past 30 Days</option>
@@ -1362,6 +1811,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
         <div className="flex flex-wrap items-center gap-1 pt-2 border-t border-[var(--steel-line)]/60">
           {[
             { id: 'all', label: 'All', count: allCheques.length, dotCls: '' },
+            { id: 'upcoming', label: 'Upcoming (≤7d)', count: stats.upcomingCount, dotCls: 'bg-sky-400' },
             { id: 'endorsed', label: 'Endorsed (3rd-Party)', count: stats.endorsedCount, dotCls: 'bg-sky-400' },
             { id: 'presented', label: 'Presented', count: stats.presentedCount, dotCls: 'bg-amber-400' },
             { id: 'overdue', label: 'Overdue', count: stats.overdueCount, isAlert: stats.overdueCount > 0, dotCls: 'bg-orange-400' },
@@ -1591,18 +2041,18 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
           {/* Calendar Grid + Selected Date Side Drawer */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Main Monthly Grid (8 cols) */}
-            <div className="lg:col-span-8 bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 space-y-2.5 shadow-xs">
-              <div className="grid grid-cols-7 gap-1.5 text-center font-mono text-[11px] uppercase text-zinc-400 font-bold">
+            <div className="lg:col-span-8 bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-2 sm:p-3.5 space-y-2 sm:space-y-2.5 shadow-xs overflow-x-auto">
+              <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center font-mono text-[10px] sm:text-[11px] uppercase text-zinc-400 font-bold">
                 {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(wd => (
                   <div key={wd} className="py-1">{wd}</div>
                 ))}
               </div>
 
-              <div className="grid grid-cols-7 gap-1.5 font-mono">
+              <div className="grid grid-cols-7 gap-1 sm:gap-1.5 font-mono">
                 {Array.from({ length: calendarGrid.firstDowMondayStart }).map((_, i) => (
                   <div
                     key={`cal_blank_${i}`}
-                    className="min-h-[82px] sm:min-h-[96px] rounded-xl bg-black/15 border border-transparent"
+                    className="min-h-[60px] sm:min-h-[96px] rounded-lg sm:rounded-xl bg-black/15 border border-transparent"
                   />
                 ))}
 
@@ -1618,7 +2068,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                         hapticTap();
                         setSelectedCalendarDate(cell.isoDate);
                       }}
-                      className={`min-h-[82px] sm:min-h-[96px] p-1.5 rounded-xl border text-left flex flex-col justify-between transition cursor-pointer ${
+                      className={`min-h-[60px] sm:min-h-[96px] p-1 sm:p-1.5 rounded-lg sm:rounded-xl border text-left flex flex-col justify-between transition cursor-pointer ${
                         isSelected
                           ? 'bg-amber-500/15 border-amber-400 ring-1 ring-amber-400'
                           : cell.hasBounced
@@ -1781,6 +2231,10 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                         <div className="flex items-start justify-between gap-2">
                           <div>
                             <div className="flex items-center gap-1.5 font-mono flex-wrap">
+                              <MaturityHeatmapIndicator
+                                cheque={cheque}
+                                reduceMotion={state.reduceMotion}
+                              />
                               <span className="font-bold text-sm text-[var(--yellow)]">#{cheque.chequeNo}</span>
                               <span className="text-zinc-400">{cheque.bankName || 'Bank'}</span>
                               {cheque.batchId && (
@@ -1932,6 +2386,27 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
         </div>
       ) : (
         <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl overflow-hidden shadow-xs">
+          {/* Compact Maturity Heatmap Key Strip */}
+          <div className="px-3 py-2 bg-[var(--panel-raised)]/45 border-b border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
+            <span className="font-semibold text-zinc-300">Maturity Heatmap</span>
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                <span>Safe (&gt;7d / Cleared)</span>
+              </span>
+              <span aria-hidden="true" className="text-zinc-600">·</span>
+              <span className="inline-flex items-center gap-1.5 text-amber-300">
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-400" />
+                <span>Warning (1–7d)</span>
+              </span>
+              <span aria-hidden="true" className="text-zinc-600">·</span>
+              <span className="inline-flex items-center gap-1.5 text-red-300">
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-red-500" />
+                <span>Critical (Due / Past Maturity)</span>
+              </span>
+            </div>
+          </div>
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
@@ -1953,6 +2428,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                   const isCleared = cheque.status === 'cleared';
                   const statusStyle = getChequeStatusStyle(cheque.status);
                   const isRowSelected = liveDetailCheque?.id === cheque.id;
+                  const isUpcoming = isChequeNearingMaturity(cheque);
 
                   return (
                     <tr
@@ -1961,14 +2437,22 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                         hapticTap();
                         setViewDetailsCheque(cheque);
                       }}
-                      className={`transition cursor-pointer ${statusStyle.rowBg} ${
-                        cheque.isBatchDueSoon ? 'border-l-2 border-l-amber-400/75 bg-amber-500/[0.04]' : ''
-                      } ${isRowSelected ? 'ring-1 ring-inset ring-amber-400/80 bg-amber-500/[0.09]' : ''}`}
+                      className={`transition cursor-pointer ${
+                        isUpcoming
+                          ? cheque.daysRemaining <= 3 || cheque.isBatchDueSoon
+                            ? 'bg-amber-500/[0.09] hover:bg-amber-500/[0.15]'
+                            : 'bg-sky-500/[0.08] hover:bg-sky-500/[0.14]'
+                          : statusStyle.rowBg
+                      } ${isRowSelected ? 'ring-1 ring-inset ring-amber-400/80 bg-amber-500/[0.12]' : ''}`}
                     >
                       {/* Cheque # & Bank */}
                       <td className="py-3 px-3 align-top">
                         <div className="flex flex-col">
-                          <div className="flex items-center gap-1.5 flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <MaturityHeatmapIndicator
+                              cheque={cheque}
+                              reduceMotion={state.reduceMotion}
+                            />
                             <span className="font-mono font-bold text-sm text-[var(--yellow)]">
                               #{cheque.chequeNo}
                             </span>
@@ -2062,57 +2546,44 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                         </div>
                       </td>
 
-                      {/* Due Date & Remaining */}
-                      <td className="py-3 px-3 align-top font-mono">
-                        <div className="flex flex-col">
-                          <span className="text-xs text-[var(--text)] font-semibold">
-                            {cheque.chequeDate}
-                          </span>
-                          {isCleared ? (
-                            <span className="text-[10px] text-emerald-400 font-sans">
-                              Cleared in bank
-                            </span>
-                          ) : isBounced ? (
-                            <span className="text-[10px] text-red-400 font-sans font-bold">
-                              Dishonoured / Bounced
-                            </span>
-                          ) : isOverdue ? (
-                            <span className="text-[10px] text-orange-400 font-sans font-bold flex items-center gap-1">
-                              <AlertTriangle size={11} />
-                              Overdue by {Math.abs(cheque.daysRemaining)} days
-                            </span>
-                          ) : cheque.isBatchDueSoon ? (
-                            <span
-                              className="text-[10px] text-amber-300 font-sans font-semibold flex items-center gap-1"
-                              title="Within 3 days of due date"
-                            >
-                              <AlertTriangle size={11} className="text-amber-400/90 shrink-0" />
-                              <span>
-                                {cheque.daysRemaining === 0
-                                  ? 'Due Today!'
-                                  : cheque.daysRemaining === 1
-                                  ? 'Due Tomorrow (≤3d)'
-                                  : `Due in ${cheque.daysRemaining} days`}
+                      {/* Due Date & Color-Coded Duration Countdown */}
+                      <td className="py-3 px-3 align-top font-mono tabular-nums">
+                        {(() => {
+                          const countdown = getChequeCountdownMeta(cheque);
+                          return (
+                            <div className="flex flex-col items-start gap-1">
+                              <span className="text-xs text-[var(--text)] font-semibold">
+                                {cheque.chequeDate}
                               </span>
-                            </span>
-                          ) : isPresented ? (
-                            <span className="text-[10px] text-amber-300 font-sans font-semibold">
-                              Presented at bank
-                            </span>
-                          ) : cheque.daysRemaining === 0 ? (
-                            <span className="text-[10px] text-amber-400 font-sans font-bold">
-                              Due Today!
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-zinc-400 font-sans">
-                              Due in {cheque.daysRemaining} days
-                            </span>
-                          )}
-                        </div>
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap ${countdown.badgeCls}`}
+                                title={`Maturity countdown: ${countdown.text}`}
+                              >
+                                {countdown.tone === 'cleared' ? (
+                                  <CheckCircle2 size={11} className="shrink-0" />
+                                ) : countdown.tone === 'bounced' ? (
+                                  <XCircle size={11} className="shrink-0" />
+                                ) : countdown.tone === 'overdue' ||
+                                  countdown.tone === 'today' ||
+                                  countdown.tone === 'urgent' ? (
+                                  <AlertTriangle size={11} className="shrink-0" />
+                                ) : (
+                                  <Clock size={11} className="shrink-0" />
+                                )}
+                                <span>{countdown.text}</span>
+                              </span>
+                              {countdown.subnote && (
+                                <span className="text-[10px] text-amber-300/90 font-sans">
+                                  {countdown.subnote}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Amount */}
-                      <td className="py-3 px-3 align-top text-right font-mono">
+                      <td className="py-3 px-3 align-top text-right font-mono tabular-nums">
                         <span className="text-sm font-bold text-[var(--text)]">
                           {fmt(cheque.amount)}
                         </span>
@@ -2120,16 +2591,27 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
 
                       {/* Status Badge */}
                       <td className="py-3 px-3 align-top text-center">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-bold text-[11px] border ${statusStyle.badgeBg}`}
-                        >
-                          {isCleared && <CheckCircle2 size={13} />}
-                          {isPresented && <Clock size={13} />}
-                          {isBounced && <XCircle size={13} />}
-                          {isOverdue && <AlertTriangle size={13} />}
-                          {cheque.status === 'pending' && <Clock size={13} />}
-                          <span>{statusStyle.label}</span>
-                        </span>
+                        <div className="inline-flex flex-col items-center gap-1">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-bold text-[11px] border ${statusStyle.badgeBg}`}
+                          >
+                            {isCleared && <CheckCircle2 size={13} />}
+                            {isPresented && <Clock size={13} />}
+                            {isBounced && <XCircle size={13} />}
+                            {isOverdue && <AlertTriangle size={13} />}
+                            {cheque.status === 'pending' && <Clock size={13} />}
+                            <span>{statusStyle.label}</span>
+                          </span>
+                          {isUpcoming && (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-sky-400/60 bg-sky-500/20 text-sky-200 font-mono font-bold text-[10px] tracking-wide uppercase"
+                              title={`Nearing maturity date (${cheque.daysRemaining === 0 ? 'Due Today' : `${cheque.daysRemaining}d remaining`})`}
+                            >
+                              <Clock size={10} className="text-sky-300 shrink-0" />
+                              <span>Upcoming</span>
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Actions */}
@@ -2483,10 +2965,16 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
       <ChequeDetailSidePanel
         state={state}
         cheque={liveDetailCheque}
+        allCheques={allCheques}
         filteredCheques={filteredCheques}
+        activeDateFilter={
+          filterStartDate && filterEndDate && filterStartDate === filterEndDate ? filterStartDate : null
+        }
+        onFilterByMaturityDate={handleFilterByMaturityDateFromPanel}
         onClose={() => setViewDetailsCheque(null)}
         onSelectCheque={cheque => setViewDetailsCheque(cheque)}
         onUpdateStatus={handleUpdateStatus}
+        onSaveBatchNote={handleSaveBatchNote}
         onNavigateToView={onNavigateToView}
         getStatusStyle={getChequeStatusStyle}
       />
@@ -2639,8 +3127,8 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="border border-[var(--steel-line)] rounded-xl overflow-hidden">
-                  <table className="w-full text-left text-xs border-collapse font-mono">
+                <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto max-w-full ledger-scroll-container">
+                  <table className="w-full text-left text-xs border-collapse font-mono min-w-[540px]">
                     <thead>
                       <tr className="bg-[var(--panel-raised)] text-zinc-400 border-b border-[var(--steel-line)] uppercase text-[10px]">
                         <th className="py-2.5 px-3">Customer / Factory</th>

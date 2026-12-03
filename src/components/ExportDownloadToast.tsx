@@ -621,7 +621,7 @@ export const ExportDownloadToast: React.FC = () => {
 
                         {/* Tabular Content */}
                         {pdfSheetData?.headers && pdfSheetData?.rows ? (
-                          <div className="border border-slate-300 rounded overflow-hidden mb-5">
+                          <div className="border border-slate-300 rounded overflow-x-auto max-w-full mb-5">
                             <table className="w-full text-left text-xs border-collapse">
                               <thead className="bg-slate-800 text-slate-100 font-bold border-b border-slate-400">
                                 <tr>
@@ -708,7 +708,7 @@ export const ExportDownloadToast: React.FC = () => {
                 <div className="w-full flex flex-col gap-3">
                   {/* Top toolbar */}
                   <div className="flex items-center justify-between gap-2 p-2.5 bg-slate-900 border border-slate-800 rounded-xl flex-wrap">
-                    <div className="relative flex-1 min-w-[200px]">
+                    <div className="relative flex-1 min-w-0 w-full sm:min-w-[200px]">
                       <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                       <input
                         type="text"

@@ -11,6 +11,8 @@ import {
   PAPER_SIZE_SPECS
 } from './printSetupHelper';
 import { triggerDirectPrint } from './printPortal';
+import { getPrinterSettings } from './printerManager';
+import { recordPrintLog } from './printLogManager';
 
 export interface ParsedItemRow {
   name: string;
@@ -121,6 +123,7 @@ export interface ExportTransactionPdfOptions {
   stampUrl?: string;
   pageSetup?: Partial<PrintPageSetup>;
   customExportConfig?: Partial<ExportDocumentConfig>;
+  autoPrint?: boolean;
 }
 
 /**
@@ -473,12 +476,14 @@ export function printStyledTransactionDocument({
   customerPayments,
   companyName = 'Falcon Rod Maker',
   companyTagline = 'Precision Fan Rod Manufacturing ERP · Gujrat, Pakistan',
-  pageSetup
+  pageSetup,
+  autoPrint = false
 }: ExportTransactionPdfOptions) {
   const effectiveSetup = { ...getEffectivePageSetup(), ...pageSetup };
   const styles = calculatePrintPageStyles(effectiveSetup);
   const spec = PAPER_SIZE_SPECS[effectiveSetup.paperSize] || PAPER_SIZE_SPECS.a4;
   const isLandscape = styles.effectiveOrientation === 'landscape';
+  const copies = Math.max(1, Math.min(3, effectiveSetup.printCopies || 1));
 
   const relevantPayments = customerPayments.filter(p => p.txnId === transaction.id);
   const paymentsSum = relevantPayments.reduce((s, p) => s + p.amount, 0);
@@ -724,14 +729,30 @@ export function printStyledTransactionDocument({
       margin-bottom: 6px;
       font-family: 'IBM Plex Mono', monospace;
     }
+    .copy-block-break {
+      margin-top: 28px;
+      padding-top: 20px;
+      border-top: 2px dashed #cbd5e1;
+    }
+    @media print {
+      .copy-block-break {
+        margin-top: 0;
+        padding-top: 0;
+        border-top: none;
+        page-break-before: always;
+        break-before: page;
+      }
+    }
   </style>
 </head>
 <body>
+  ${Array.from({ length: copies }, (_, copyIndex) => `
+  <div class="${copyIndex > 0 ? 'copy-block-break' : ''}">
   <!-- Header Page Setup Stamp -->
   <div class="page-setup-stamp">
-    <span>FORMAT: ${spec.name.toUpperCase()} · ${styles.effectiveOrientation.toUpperCase()} · MARGINS: ${effectiveSetup.margins.toUpperCase()}</span>
+    <span>FORMAT: ${spec.name.toUpperCase()} · ${styles.effectiveOrientation.toUpperCase()} · MARGINS: ${effectiveSetup.margins.toUpperCase()}${copies > 1 ? ` · COPY ${copyIndex + 1}/${copies}` : ''}</span>
     ${effectiveSetup.includeTimestamp ? `<span>PRINTED: ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()}</span>` : ''}
-    ${effectiveSetup.includePageNumbers ? `<span>PAGE 1 OF 1</span>` : ''}
+    ${effectiveSetup.includePageNumbers ? `<span>PAGE ${copyIndex + 1} OF ${copies}</span>` : ''}
   </div>
 
   <div class="hazard-strip"></div>
@@ -895,48 +916,34 @@ export function printStyledTransactionDocument({
 
   <!-- Footer Bar -->
   <div class="footer-bar">
-    ${effectiveSetup.footerNote || 'FALCON ROD MAKER · POS & ERP SYSTEM · INDUSTRIAL GRADE FAN ACCESSORIES · GUJRAT, PUNJAB'}
+    ${effectiveSetup.footerNote || 'FALCON ROD MAKER · POS &amp; ERP SYSTEM · INDUSTRIAL GRADE FAN ACCESSORIES · GUJRAT, PUNJAB'}
   </div>
-
-  <!-- Mobile Action Header -->
-  <div class="no-print print-header-bar" style="position: sticky; top: 0; left: 0; right: 0; background: #0f172a; color: #fff; padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; z-index: 9999; box-shadow: 0 4px 12px rgba(0,0,0,0.5); font-family: sans-serif; gap: 8px;">
-    <span style="font-weight: bold; font-size: 13px; color: #fbbf24;">🦅 Falcon Rod Maker · Invoice #${transaction.id}</span>
-    <div style="display: flex; gap: 8px;">
-      <button onclick="window.print()" style="background: #f59e0b; color: #000; border: none; padding: 8px 16px; border-radius: 6px; font-weight: bold; font-size: 13px; cursor: pointer;">🖨 Print / Save PDF</button>
-      <button onclick="window.close()" style="background: #334155; color: #fff; border: none; padding: 8px 12px; border-radius: 6px; font-size: 13px; cursor: pointer;">✕ Close</button>
-    </div>
   </div>
-
-  <style>
-    @media print {
-      .no-print, .print-header-bar { display: none !important; }
-    }
-  </style>
-
-  <script>
-    window.onload = function() {
-      setTimeout(function() {
-        try {
-          window.print();
-        } catch (_) {}
-      }, 400);
-    };
-  </script>
+  `).join('\n')}
 </body>
 </html>
   `;
 
   triggerDirectPrint({
     html: htmlContent,
-    title: `Invoice #${transaction.id} — ${transaction.factory || 'Order'}`
+    title: `Invoice #${transaction.id} — ${transaction.factory || 'Order'}`,
+    paperSize: effectiveSetup.paperSize,
+    autoPrint
   });
 }
 
-/**
- * Triggers a browser print-friendly layout for an individual transaction,
- * specially optimized for 80mm / 58mm thermal receipt roll printers.
- */
-export function printThermalReceiptDocument(options: ExportTransactionPdfOptions) {
+interface BuiltThermalReceiptPayload {
+  copiesHtml: string;
+  escPosText: string;
+  rollWidth: string;
+  bodyWidth: string;
+  is58mm: boolean;
+  paperSize: '58mm' | '80mm';
+  copies: number;
+  styleCss: string;
+}
+
+function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): BuiltThermalReceiptPayload {
   const {
     transaction,
     customerPayments,
@@ -949,6 +956,9 @@ export function printThermalReceiptDocument(options: ExportTransactionPdfOptions
   const is58mm = effectiveSetup.paperSize === '58mm';
   const rollWidth = is58mm ? '58mm' : '80mm';
   const bodyWidth = is58mm ? '54mm' : '76mm';
+  const lineCols = is58mm ? 32 : 42;
+  const copies = Math.max(1, Math.min(3, effectiveSetup.printCopies || 1));
+  const sep = '-'.repeat(lineCols);
 
   const relevantPayments = customerPayments.filter((p: CustomerPayment) => p.txnId === transaction.id);
   const paymentsSum = relevantPayments.reduce((s: number, p: CustomerPayment) => s + p.amount, 0);
@@ -962,13 +972,186 @@ export function printThermalReceiptDocument(options: ExportTransactionPdfOptions
   const amountWordsEn = amountInWordsEnglish(transaction.total);
   const amountWordsUr = amountInWordsUrdu(transaction.total);
 
-  const htmlContent = `
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>Receipt #${transaction.id} - ${companyName} (${rollWidth})</title>
-  <style>
+  const escPosLines: string[] = [
+    companyName.toUpperCase(),
+    companyTagline,
+    'Small Industrial Estate, Gujrat',
+    'Ph: 0300-6268884 | 0321-7299990',
+    sep,
+    `INV #: ${transaction.id}   DATE: ${transaction.date}`,
+    `TIME : ${transaction.time || '00:00'}   TERM: ${transaction.device || 'Counter 1'}`,
+    `CLIENT: ${transaction.factory || 'Walk-in Cash Order'}`,
+    `STATUS: ${isPaid ? 'PAID IN FULL' : isPartial ? 'PARTIAL PAID' : 'UNPAID / CREDIT'}`,
+    sep,
+    'ITEM                 QTY    RATE     TOTAL',
+    sep
+  ];
+
+  items.forEach((it, idx) => {
+    escPosLines.push(`${idx + 1}. ${it.name}`);
+    const qtyStr = String(it.qty).padStart(4, ' ');
+    const rateStr = fmt(it.rate).padStart(9, ' ');
+    const totStr = fmt(it.total).padStart(10, ' ');
+    const specLine = [it.size || '', it.color || ''].filter(Boolean).join('/');
+    escPosLines.push(`  ${specLine.slice(0, 12).padEnd(12, ' ')} ${qtyStr} ${rateStr} ${totStr}`);
+  });
+
+  escPosLines.push(sep);
+  escPosLines.push(`TOTAL ITEMS : ${items.length} (${totalQty} pcs)`);
+  escPosLines.push(`NET PAYABLE : ${fmt(transaction.total)}`);
+  escPosLines.push(`RECEIVED    : ${fmt(totalPaid)}`);
+  escPosLines.push(`BALANCE DUE : ${dueAmount > 0 ? fmt(dueAmount) + ' (DUE)' : 'Rs 0 (NIL)'}`);
+  escPosLines.push(sep);
+  escPosLines.push(`Words: ${amountWordsEn}`);
+  escPosLines.push(effectiveSetup.footerNote || 'THANK YOU FOR YOUR BUSINESS!');
+
+  const escPosText = escPosLines.join('\n');
+
+  const receiptCopyHtml = (copyIndex: number) => `
+  <div class="receipt-copy ${copyIndex > 0 ? 'page-break-before' : ''}">
+    <!-- Thermal Header -->
+    <div class="text-center">
+      ${effectiveSetup.includeLogo !== false ? `
+      <img src="/falcon-theme-rod-logo.svg" alt="Falcon Rod Maker" style="max-height: 46px; max-width: 136px; margin: 0 auto 5px auto; display: block;" />
+      ` : ''}
+      <div class="title-large">${companyName}</div>
+      <div class="sub-title">${companyTagline}</div>
+      <div class="sub-title">Small Industrial Estate, Gujrat</div>
+      <div class="sub-title">Ph: 0300-6268884 · 0321-7299990</div>
+      <div class="badge-bar">
+        *** SALE MEMO &amp; DISPATCH RECEIPT ${copies > 1 ? `(${copyIndex + 1}/${copies})` : ''} ***
+      </div>
+    </div>
+
+    <!-- Meta Info -->
+    <table class="meta-table">
+      <tr>
+        <td class="bold" style="width: 50%;">INV #: ${transaction.id}</td>
+        <td class="text-right bold" style="width: 50%;">DATE: ${transaction.date}</td>
+      </tr>
+      ${effectiveSetup.includeTimestamp !== false ? `
+      <tr>
+        <td>TIME: ${transaction.time || '00:00'}</td>
+        <td class="text-right">TERM: ${transaction.device || 'Counter 1'}</td>
+      </tr>
+      ` : ''}
+      <tr>
+        <td colspan="2" class="bold" style="padding-top: 3px;">
+          CLIENT: ${transaction.factory || 'Walk-in Cash Order'}
+        </td>
+      </tr>
+      <tr>
+        <td colspan="2">
+          STATUS: <strong>${isPaid ? 'PAID IN FULL [✓]' : isPartial ? 'PARTIALLY PAID [~]' : 'UNPAID / CREDIT [!]'}</strong>
+        </td>
+      </tr>
+    </table>
+
+    <!-- Items Table Header -->
+    <table class="items-table">
+      <thead>
+        <tr>
+          <th class="text-left" style="width: 50%;">ITEM</th>
+          <th class="text-center" style="width: 15%;">QTY</th>
+          <th class="text-right" style="width: 15%;">RATE</th>
+          <th class="text-right" style="width: 20%;">TOTAL</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items.map((it, idx) => `
+          <tr>
+            <td colspan="4" class="item-desc">${idx + 1}. ${it.name}</td>
+          </tr>
+          <tr>
+            <td class="item-sub">
+              ${[it.size ? 'Sz: ' + it.size : '', it.color ? 'Clr: ' + it.color : ''].filter(Boolean).join(' | ') || '-'}
+            </td>
+            <td class="text-center bold">${it.qty}</td>
+            <td class="text-right">${fmt(it.rate)}</td>
+            <td class="text-right bold">${fmt(it.total)}</td>
+          </tr>
+        `).join('')}
+      </tbody>
+    </table>
+
+    <div class="divider-dash"></div>
+
+    <!-- Summary Totals -->
+    <table class="summary-table">
+      <tr>
+        <td>TOTAL ITEMS / QTY:</td>
+        <td class="text-right bold">${items.length} items (${totalQty} pcs)</td>
+      </tr>
+      <tr>
+        <td>SUBTOTAL AMOUNT:</td>
+        <td class="text-right bold">${fmt(transaction.total)}</td>
+      </tr>
+      <tr class="grand-row">
+        <td class="bold">NET PAYABLE:</td>
+        <td class="text-right bold">${fmt(transaction.total)}</td>
+      </tr>
+      <tr>
+        <td>AMOUNT RECEIVED:</td>
+        <td class="text-right bold">${fmt(totalPaid)}</td>
+      </tr>
+      <tr style="font-size: 11.5px; font-weight: bold;">
+        <td>BALANCE DUE:</td>
+        <td class="text-right">
+          ${dueAmount > 0 ? fmt(dueAmount) + ' (DUE)' : 'Rs 0 (NIL)'}
+        </td>
+      </tr>
+    </table>
+
+    <!-- Amount in Words -->
+    <div class="words-box">
+      <div><strong>In Words:</strong> ${amountWordsEn}</div>
+      ${effectiveSetup.includeUrduAmount !== false ? `
+      <div style="direction: rtl; text-align: right; margin-top: 2px;"><strong>حساب:</strong> ${amountWordsUr}</div>
+      ` : ''}
+    </div>
+
+    ${relevantPayments.length > 0 ? `
+    <div class="payments-box">
+      <div class="bold" style="margin-bottom: 2px;">PAYMENT RECEIPTS LOG:</div>
+      ${relevantPayments.map((p: CustomerPayment) => `
+        <div style="display: flex; justify-content: space-between;">
+          <span>• ${p.date} (${p.method}):</span>
+          <span class="bold">${fmt(p.amount)}</span>
+        </div>
+        ${p.detail ? `<div style="font-size: 8.5px; padding-left: 8px; color: #333;">Ref: ${p.detail}</div>` : ''}
+      `).join('')}
+    </div>
+    ` : ''}
+
+    <div class="divider-dash"></div>
+
+    ${effectiveSetup.includeSignatures !== false ? `
+    <div style="margin-top: 10px; display: flex; justify-content: space-between; font-size: 9px;">
+      <div style="border-top: 1px dashed #000; width: 45%; text-align: center; padding-top: 2px;">
+        Operator Sign
+      </div>
+      <div style="border-top: 1px dashed #000; width: 45%; text-align: center; padding-top: 2px;">
+        Customer Sign
+      </div>
+    </div>
+    ` : ''}
+
+    <div class="text-center" style="margin-top: 10px;">
+      <div class="barcode-mock">*FALCON-${transaction.id}*</div>
+      <div class="footer-note">
+        THANK YOU FOR YOUR BUSINESS!<br/>
+        Goods once sold cannot be returned without verified gate pass.<br/>
+        ${effectiveSetup.footerNote || 'FALCON POS &amp; INDUSTRIAL ERP · GUJRAT'}
+      </div>
+    </div>
+
+    <div class="cut-line">
+      - - - - - - - - - [ TEAR HERE ] - - - - - - - - -
+    </div>
+  </div>
+  `;
+
+  const styleCss = `
     @page {
       size: ${rollWidth} auto;
       margin: 0;
@@ -983,22 +1166,23 @@ export function printThermalReceiptDocument(options: ExportTransactionPdfOptions
       max-width: ${rollWidth};
       margin: 0 auto;
       padding: 6px 4px 18px 4px;
-      font-family: 'Courier New', Courier, monospace, monospace;
+      font-family: 'Courier New', Courier, monospace;
       font-size: ${is58mm ? '10px' : '11px'};
       line-height: 1.25;
       color: #000;
       background: #FFF;
+      font-variant-numeric: tabular-nums;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
       ${effectiveSetup.scale && effectiveSetup.scale !== 100 ? `zoom: ${effectiveSetup.scale / 100};` : ''}
+      ${effectiveSetup.colorMode === 'monochrome' ? 'filter: grayscale(100%) contrast(125%);' : ''}
     }
     .text-center { text-align: center; }
     .text-right { text-align: right; }
     .text-left { text-align: left; }
     .bold { font-weight: bold; }
-    
     .title-large {
-      font-size: 15px;
+      font-size: ${is58mm ? '13px' : '15px'};
       font-weight: 900;
       text-transform: uppercase;
       letter-spacing: 0.5px;
@@ -1010,16 +1194,19 @@ export function printThermalReceiptDocument(options: ExportTransactionPdfOptions
       margin-bottom: 2px;
     }
     .badge-bar {
-      font-size: 10px;
+      font-size: ${is58mm ? '9px' : '10px'};
       font-weight: 900;
       border-top: 1px solid #000;
       border-bottom: 1px solid #000;
       padding: 3px 0;
       margin: 4px 0;
     }
-    .meta-table {
+    .meta-table, .items-table, .summary-table {
       width: 100%;
       border-collapse: collapse;
+      font-variant-numeric: tabular-nums;
+    }
+    .meta-table {
       margin-bottom: 5px;
       font-size: 10px;
     }
@@ -1031,18 +1218,8 @@ export function printThermalReceiptDocument(options: ExportTransactionPdfOptions
       border-bottom: 1px dashed #000;
       margin: 4px 0;
     }
-    .divider-double {
-      border-bottom: 2px solid #000;
-      margin: 5px 0;
-    }
-    .divider-solid {
-      border-bottom: 1px solid #000;
-      margin: 4px 0;
-    }
     .items-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 10.5px;
+      font-size: ${is58mm ? '9.5px' : '10.5px'};
       margin: 4px 0;
     }
     .items-table th {
@@ -1050,7 +1227,7 @@ export function printThermalReceiptDocument(options: ExportTransactionPdfOptions
       border-bottom: 1px dashed #000;
       padding: 3px 0;
       font-weight: bold;
-      font-size: 10px;
+      font-size: ${is58mm ? '9px' : '10px'};
     }
     .items-table td {
       padding: 2.5px 0;
@@ -1066,8 +1243,6 @@ export function printThermalReceiptDocument(options: ExportTransactionPdfOptions
       padding-left: 2px;
     }
     .summary-table {
-      width: 100%;
-      border-collapse: collapse;
       font-size: 11px;
       margin-top: 4px;
     }
@@ -1112,182 +1287,252 @@ export function printThermalReceiptDocument(options: ExportTransactionPdfOptions
       font-size: 8px;
       padding-top: 2px;
     }
+    .page-break-before {
+      margin-top: 14px;
+    }
+    .batch-queue-break {
+      margin-top: 20px;
+      padding-top: 10px;
+      border-top: 2px solid #000;
+    }
     @media print {
       body {
         width: 100%;
         margin: 0;
         padding: 2mm 1mm 8mm 1mm;
       }
-      .no-print {
-        display: none !important;
+      .page-break-before,
+      .batch-queue-break {
+        margin-top: 0;
+        padding-top: 0;
+        border-top: none;
+        page-break-before: always;
+        break-before: page;
       }
     }
-  </style>
+  `;
+
+  return {
+    copiesHtml: Array.from({ length: copies }, (_, idx) => receiptCopyHtml(idx)).join('\n'),
+    escPosText,
+    rollWidth,
+    bodyWidth,
+    is58mm,
+    paperSize: is58mm ? '58mm' : '80mm',
+    copies,
+    styleCss
+  };
+}
+
+/**
+ * Generates plain-text ESC/POS receipt content for a single transaction.
+ */
+export function getThermalEscPosForTransaction(options: ExportTransactionPdfOptions): string {
+  return buildThermalReceiptPayload(options).escPosText;
+}
+
+/**
+ * Triggers a browser print-friendly layout for an individual transaction,
+ * specially optimized for 80mm / 58mm thermal receipt roll printers, and builds
+ * a matching ESC/POS command payload for direct Bluetooth printing.
+ */
+export function printThermalReceiptDocument(options: ExportTransactionPdfOptions) {
+  const {
+    transaction,
+    companyName = 'Falcon Rod Maker',
+    autoPrint = false
+  } = options;
+
+  const built = buildThermalReceiptPayload(options);
+
+  const htmlContent = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Receipt #${transaction.id} - ${companyName} (${built.rollWidth})</title>
+  <style>${built.styleCss}</style>
 </head>
 <body>
-  <!-- Thermal Header -->
-  <div class="text-center">
-    <img src="/falcon-theme-rod-logo.svg" alt="Falcon Rod Maker" style="max-height: 48px; max-width: 140px; margin: 0 auto 5px auto; display: block;" />
-    <div class="title-large" style="font-size: 15px; font-weight: 900; text-transform: uppercase; margin-bottom: 2px;">${companyName}</div>
-    <div class="sub-title">${companyTagline}</div>
-    <div class="sub-title">Small Industrial Estate, Gujrat</div>
-    <div class="sub-title">Ph: 0300-6268884 · 0321-7299990</div>
-    <div class="badge-bar">
-      *** SALE MEMO & DISPATCH RECEIPT ***
-    </div>
-  </div>
-
-  <!-- Meta Info -->
-  <table class="meta-table">
-    <tr>
-      <td class="bold" style="width: 50%;">INV #: ${transaction.id}</td>
-      <td class="text-right bold" style="width: 50%;">DATE: ${transaction.date}</td>
-    </tr>
-    <tr>
-      <td>TIME: ${transaction.time || '00:00'}</td>
-      <td class="text-right">TERM: ${transaction.device || 'Counter 1'}</td>
-    </tr>
-    <tr>
-      <td colspan="2" class="bold" style="padding-top: 3px;">
-        CLIENT: ${transaction.factory || 'Walk-in Cash Order'}
-      </td>
-    </tr>
-    <tr>
-      <td colspan="2">
-        STATUS: <strong>${isPaid ? 'PAID IN FULL [✓]' : isPartial ? 'PARTIALLY PAID [~]' : 'UNPAID / CREDIT [!]'}</strong>
-      </td>
-    </tr>
-  </table>
-
-  <!-- Items Table Header -->
-  <table class="items-table">
-    <thead>
-      <tr>
-        <th class="text-left" style="width: 50%;">ITEM</th>
-        <th class="text-center" style="width: 15%;">QTY</th>
-        <th class="text-right" style="width: 15%;">RATE</th>
-        <th class="text-right" style="width: 20%;">TOTAL</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${items.map((it, idx) => `
-        <tr>
-          <td colspan="4" class="item-desc">${idx + 1}. ${it.name}</td>
-        </tr>
-        <tr>
-          <td class="item-sub">
-            ${[it.size ? 'Sz: ' + it.size : '', it.color ? 'Clr: ' + it.color : ''].filter(Boolean).join(' | ') || '-'}
-          </td>
-          <td class="text-center bold">${it.qty}</td>
-          <td class="text-right">${fmt(it.rate)}</td>
-          <td class="text-right bold">${fmt(it.total)}</td>
-        </tr>
-      `).join('')}
-    </tbody>
-  </table>
-
-  <div class="divider-dash"></div>
-
-  <!-- Summary Totals -->
-  <table class="summary-table">
-    <tr>
-      <td>TOTAL ITEMS / QTY:</td>
-      <td class="text-right bold">${items.length} items (${totalQty} pcs)</td>
-    </tr>
-    <tr>
-      <td>SUBTOTAL AMOUNT:</td>
-      <td class="text-right bold">${fmt(transaction.total)}</td>
-    </tr>
-    <tr class="grand-row">
-      <td class="bold">NET PAYABLE:</td>
-      <td class="text-right bold">${fmt(transaction.total)}</td>
-    </tr>
-    <tr>
-      <td>AMOUNT RECEIVED:</td>
-      <td class="text-right bold">${fmt(totalPaid)}</td>
-    </tr>
-    <tr style="font-size: 11.5px; font-weight: bold;">
-      <td>BALANCE DUE:</td>
-      <td class="text-right ${dueAmount > 0 ? 'bold' : ''}">
-        ${dueAmount > 0 ? fmt(dueAmount) + ' (DUE)' : 'Rs 0 (NIL)'}
-      </td>
-    </tr>
-  </table>
-
-  <!-- Amount in Words -->
-  <div class="words-box">
-    <div><strong>In Words:</strong> ${amountWordsEn}</div>
-    <div style="direction: rtl; text-align: right; margin-top: 2px;"><strong>حساب:</strong> ${amountWordsUr}</div>
-  </div>
-
-  ${relevantPayments.length > 0 ? `
-  <div class="payments-box">
-    <div class="bold" style="margin-bottom: 2px;">PAYMENT RECEIPTS LOG:</div>
-    ${relevantPayments.map((p: CustomerPayment) => `
-      <div style="display: flex; justify-content: space-between;">
-        <span>• ${p.date} (${p.method}):</span>
-        <span class="bold">${fmt(p.amount)}</span>
-      </div>
-      ${p.detail ? `<div style="font-size: 8.5px; padding-left: 8px; color: #333;">Ref: ${p.detail}</div>` : ''}
-    `).join('')}
-  </div>
-  ` : ''}
-
-  <div class="divider-dash"></div>
-
-  <!-- Signatures and Barcode -->
-  <div style="margin-top: 10px; display: flex; justify-content: space-between; font-size: 9px;">
-    <div style="border-top: 1px dashed #000; width: 45%; text-align: center; padding-top: 2px;">
-      Operator Sign
-    </div>
-    <div style="border-top: 1px dashed #000; width: 45%; text-align: center; padding-top: 2px;">
-      Customer Sign
-    </div>
-  </div>
-
-  <div class="text-center" style="margin-top: 10px;">
-    <div class="barcode-mock">*FALCON-${transaction.id}*</div>
-    <div class="footer-note">
-      THANK YOU FOR YOUR BUSINESS!<br/>
-      Goods once sold cannot be returned without verified gate pass.<br/>
-      FALCON POS SYSTEM v2.4 · INDUSTRIAL ERP
-    </div>
-  </div>
-
-  <div class="cut-line">
-    - - - - - - - - - [ TEAR HERE ] - - - - - - - - -
-  </div>
-
-  <!-- Mobile Action Header -->
-  <div class="no-print print-header-bar" style="position: sticky; top: 0; left: 0; right: 0; background: #0f172a; color: #fff; padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; z-index: 9999; box-shadow: 0 4px 12px rgba(0,0,0,0.5); font-family: sans-serif; gap: 8px;">
-    <span style="font-weight: bold; font-size: 13px; color: #fbbf24;">🦅 Thermal Receipt #${transaction.id}</span>
-    <div style="display: flex; gap: 8px;">
-      <button onclick="window.print()" style="background: #f59e0b; color: #000; border: none; padding: 8px 16px; border-radius: 6px; font-weight: bold; font-size: 13px; cursor: pointer;">🖨 Print Thermal</button>
-      <button onclick="window.close()" style="background: #334155; color: #fff; border: none; padding: 8px 12px; border-radius: 6px; font-size: 13px; cursor: pointer;">✕ Close</button>
-    </div>
-  </div>
-
-  <style>
-    @media print {
-      .no-print, .print-header-bar { display: none !important; }
-    }
-  </style>
-
-  <script>
-    window.onload = function() {
-      setTimeout(function() {
-        try {
-          window.print();
-        } catch (_) {}
-      }, 350);
-    };
-  </script>
+  ${built.copiesHtml}
 </body>
 </html>
   `;
 
+  const printerConf = getPrinterSettings();
+  recordPrintLog({
+    transactionId: transaction.id,
+    customerName: transaction.factory || 'Walk-in Cash Order',
+    amount: transaction.total,
+    paperSize: built.paperSize,
+    connectionType: printerConf.connectionType,
+    printChannel: autoPrint ? 'auto-sale' : 'preview',
+    copies: built.copies
+  });
+
   triggerDirectPrint({
     html: htmlContent,
-    title: `Receipt #${transaction.id} — ${companyName}`
+    title: `Receipt #${transaction.id} — ${companyName}`,
+    paperSize: built.paperSize,
+    escPosText: built.escPosText,
+    autoPrint,
+    transactionId: transaction.id,
+    customerName: transaction.factory || 'Walk-in Cash Order',
+    amount: transaction.total
+  });
+}
+
+export interface BatchThermalPrintOptions {
+  transactions: Transaction[];
+  customerPayments: CustomerPayment[];
+  companyName: string;
+  companyTagline?: string;
+  pageSetup?: Partial<PrintPageSetup>;
+  autoPrint?: boolean;
+  skipLogRecording?: boolean;
+  continuousFeed?: boolean;
+}
+
+export interface BuiltBatchThermalBundle {
+  htmlContent: string;
+  combinedEscPos: string;
+  rollWidth: string;
+  paperSize: '58mm' | '80mm';
+  copies: number;
+  payloads: BuiltThermalReceiptPayload[];
+}
+
+export function buildBatchThermalReceiptBundle(options: BatchThermalPrintOptions): BuiltBatchThermalBundle {
+  const {
+    transactions,
+    customerPayments,
+    companyName = 'Falcon Rod Maker',
+    companyTagline,
+    pageSetup,
+    continuousFeed = false
+  } = options;
+
+  const payloads = transactions.map(txn =>
+    buildThermalReceiptPayload({
+      transaction: txn,
+      customerPayments,
+      companyName,
+      companyTagline,
+      pageSetup
+    })
+  );
+
+  const primary = payloads[0];
+  const combinedHtmlBody = payloads
+    .map((p, idx) =>
+      idx === 0
+        ? p.copiesHtml
+        : `<div class="${continuousFeed ? 'batch-queue-continuous' : 'batch-queue-break'}">${p.copiesHtml}</div>`
+    )
+    .join('\n');
+
+  const combinedEscPos = payloads
+    .map((p, idx) => `--- RECEIPT ${idx + 1}/${transactions.length} (#${transactions[idx].id}) ---\n${p.escPosText}`)
+    .join('\n\n================================\n\n');
+
+  const continuousStyle = `
+    .batch-queue-continuous {
+      margin-top: 14px;
+      padding-top: 10px;
+      border-top: 1.5px dashed #000;
+    }
+  `;
+
+  const htmlContent = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Batch Queue (${transactions.length} Receipts) - ${companyName} (${primary.rollWidth})</title>
+  <style>${primary.styleCss}${continuousStyle}</style>
+</head>
+<body>
+  ${combinedHtmlBody}
+</body>
+</html>
+  `;
+
+  return {
+    htmlContent,
+    combinedEscPos,
+    rollWidth: primary.rollWidth,
+    paperSize: primary.paperSize,
+    copies: primary.copies,
+    payloads
+  };
+}
+
+/**
+ * Combines multiple selected transactions into a single automated thermal print queue,
+ * logs each receipt to PrintLogManager, and dispatches the combined thermal spooler document.
+ */
+export function printBatchThermalReceipts(options: BatchThermalPrintOptions) {
+  const {
+    transactions,
+    customerPayments,
+    companyName = 'Falcon Rod Maker',
+    companyTagline,
+    pageSetup,
+    autoPrint = true,
+    skipLogRecording = false,
+    continuousFeed = false
+  } = options;
+
+  if (!transactions || transactions.length === 0) return;
+
+  if (transactions.length === 1) {
+    printThermalReceiptDocument({
+      transaction: transactions[0],
+      customerPayments,
+      companyName,
+      companyTagline,
+      pageSetup,
+      autoPrint
+    });
+    return;
+  }
+
+  const bundle = buildBatchThermalReceiptBundle({
+    transactions,
+    customerPayments,
+    companyName,
+    companyTagline,
+    pageSetup,
+    continuousFeed
+  });
+
+  const batchItems = transactions.map(txn => ({
+    transactionId: txn.id,
+    customerName: txn.factory || 'Walk-in Cash Order',
+    amount: txn.total
+  }));
+
+  if (!skipLogRecording) {
+    const printerConf = getPrinterSettings();
+    transactions.forEach((txn, idx) => {
+      recordPrintLog({
+        transactionId: txn.id,
+        customerName: txn.factory || 'Walk-in Cash Order',
+        amount: txn.total,
+        paperSize: bundle.payloads[idx].paperSize,
+        connectionType: printerConf.connectionType,
+        printChannel: autoPrint ? 'auto-sale' : 'preview',
+        copies: bundle.payloads[idx].copies
+      });
+    });
+  }
+
+  triggerDirectPrint({
+    html: bundle.htmlContent,
+    title: `Batch Queue · ${transactions.length} Thermal Receipts — ${companyName}`,
+    paperSize: bundle.paperSize,
+    escPosText: bundle.combinedEscPos,
+    autoPrint,
+    batchItems
   });
 }

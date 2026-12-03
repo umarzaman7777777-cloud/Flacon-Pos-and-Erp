@@ -51,6 +51,7 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
 }) => {
   const [selectedPainterIdx, setSelectedPainterIdx] = useState<number | null>(null);
   const [addPainterModal, setAddPainterModal] = useState(false);
+  const [confirmDeletePainter, setConfirmDeletePainter] = useState<string | null>(null);
   const [newPainterName, setNewPainterName] = useState('');
 
   // Entry Form State
@@ -66,7 +67,7 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
   const [isDamage, setIsDamage] = useState(false);
   const [method, setMethod] = useState('Cash');
   const [detail] = useState('');
-  const [date] = useState(todayISO());
+  const [date, setDate] = useState(todayISO());
 
   // Detailed payment & Studio states
   const [editingEntry, setEditingEntry] = useState<PaintEntry | null>(null);
@@ -322,12 +323,8 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (confirm((t('confirm_delete_painter') || 'Delete painter {name}?').replace('{name}', p.name))) {
-                      onDeletePainter(p.name);
-                    }
-                  }}
-                  className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:text-red-400 opacity-80 group-hover:opacity-100 transition"
+                  onClick={() => setConfirmDeletePainter(p.name)}
+                  className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:text-red-400 opacity-80 group-hover:opacity-100 transition cursor-pointer"
                   title="Delete"
                 >
                   <Trash2 size={12} />
@@ -579,7 +576,7 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                           }`}
                         >
                           <span className="tabular-nums">{fmt(Math.abs(e.runningBalance))}</span>
-                          <span className="text-[9px] font-normal ml-1 px-1 py-0.2 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] inline-block">
+                          <span className="text-[9px] font-normal ml-1 px-1 py-0.5 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] inline-block">
                             {e.runningBalance > 0 ? 'Payable' : e.runningBalance < 0 ? 'Adv' : ''}
                           </span>
                         </td>
@@ -631,15 +628,23 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
 
             {/* Quick Add Entry Form */}
             <form onSubmit={handleAddEntry} className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2 text-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="font-bold text-xs uppercase text-[var(--yellow)]">+ Add Paint Entry</div>
-                <button
-                  type="button"
-                  onClick={() => setShowExtendedPaymentFields(!showExtendedPaymentFields)}
-                  className="text-[10px] text-[var(--yellow)] hover:underline flex items-center gap-1 cursor-pointer font-bold"
-                >
-                  {showExtendedPaymentFields ? 'Hide Payment Channels' : '+ Detailed Payment (By / To / A/C)'}
-                </button>
+                <div className="flex items-center gap-3">
+                  <input
+                    type="date"
+                    value={date}
+                    onChange={e => setDate(e.target.value)}
+                    className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)] font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowExtendedPaymentFields(!showExtendedPaymentFields)}
+                    className="text-[10px] text-[var(--yellow)] hover:underline flex items-center gap-1 cursor-pointer font-bold"
+                  >
+                    {showExtendedPaymentFields ? 'Hide Payment Channels' : '+ Detailed Payment (By / To / A/C)'}
+                  </button>
+                </div>
               </div>
 
               {/* Extended Payment Channels when toggled */}
@@ -651,9 +656,10 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                     className="bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)]"
                   >
                     <option value="Cash">Cash</option>
-                    <option value="Bank">Bank Transfer</option>
-                    <option value="Online">Online / EasyPaisa</option>
+                    <option value="Online Transfer">Online Transfer</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
                     <option value="Cheque">Cheque</option>
+                    <option value="JazzCash / EasyPaisa">JazzCash / EasyPaisa</option>
                   </select>
                   <input
                     type="text"
@@ -770,8 +776,10 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                     className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)]"
                   >
                     <option value="Cash">Cash</option>
-                    <option value="Online">Online</option>
+                    <option value="Online Transfer">Online Transfer</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
                     <option value="Cheque">Cheque</option>
+                    <option value="JazzCash / EasyPaisa">JazzCash / EasyPaisa</option>
                   </select>
                 </div>
 
@@ -1139,11 +1147,43 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
           onUpdateColumnConfig={handleUpdateColConfig}
           companyName={companyName}
           activeBalance={currentBalance}
-          sampleRows={currentPainter.entries}
+          sampleRows={computePainterLedgerDetails(currentPainter.entries).entriesWithBalance}
           onExportCSV={cfg => handleExportCSV(cfg)}
           onExportPDF={(cfg, docCfg) => handleExportPDF(cfg, docCfg)}
           onExportJPG={(cfg, docCfg) => handleExportJPG(cfg, docCfg)}
         />
+      )}
+
+      {/* Confirm Delete Painter Modal */}
+      {confirmDeletePainter && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4">
+            <h4 className="font-serif font-bold text-base text-[var(--text)]">Delete Painter Ledger?</h4>
+            <p className="text-xs text-[var(--text-dim)]">
+              {(t('confirm_delete_painter') || 'Delete painter {name}?').replace('{name}', confirmDeletePainter)}
+            </p>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--steel-line)]">
+              <button
+                type="button"
+                onClick={() => setConfirmDeletePainter(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-[var(--steel-line)] text-xs font-semibold text-[var(--text)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeletePainter(confirmDeletePainter);
+                  setConfirmDeletePainter(null);
+                  setSelectedPainterIdx(null);
+                }}
+                className="px-4 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

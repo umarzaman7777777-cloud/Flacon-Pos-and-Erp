@@ -22,8 +22,11 @@ import {
   RawSupplier,
   RawEntry,
   Worker,
+  LabourEntry,
   ScrapBuyer,
+  ScrapEntry,
   ProductReturn,
+  Expense,
   VisualSettings,
   CartLine,
   CustomLedger,
@@ -91,7 +94,17 @@ import { useWorkspaceSync } from './hooks/useWorkspaceSync';
 import { checkRedirectAuthResult, initNativeOAuthDeepLinkListener } from './utils/googleAuthHelper';
 import { initPersistentStorage } from './utils/persistentStorage';
 import { testConnection } from './firebase/config';
-import { buildRecycleBinItem, restoreItemFromBin, purgeItemFromBin, emptyRecycleBin } from './utils/recycleBin';
+import {
+  buildRecycleBinItem,
+  restoreItemFromBin,
+  restoreMultipleFromBin,
+  purgeItemFromBin,
+  purgeMultipleFromBin,
+  emptyRecycleBin,
+  sortRecycleBinParentFirst,
+  archiveExpiredTransactionsToRecycleBin
+} from './utils/recycleBin';
+import { getBatchExpirationCleanupEnabled, setLastBatchCleanupTime } from './utils/googleDriveBackup';
 import { RecycleBinModal } from './components/RecycleBinModal';
 import { GmailCloudVaultModal } from './components/GmailCloudVaultModal';
 import {
@@ -109,6 +122,7 @@ import { initBackgroundSyncEngine } from './utils/backgroundSyncEngine';
 import { saveDocumentToVault, getDocumentFromVault } from './utils/documentVault';
 import { GatePassUploadModal } from './components/GatePassUploadModal';
 import { printThermalReceiptDocument } from './utils/transactionPdf';
+import { getPrinterSettings } from './utils/printerManager';
 
 const STORAGE_KEY = 'falcon_rod_erp_state_v1';
 
@@ -409,7 +423,7 @@ export const App: React.FC = () => {
   const [selectedLedgerFactory, setSelectedLedgerFactory] = useState<string | null>(null);
   const [printerTabTrigger, setPrinterTabTrigger] = useState(0);
   const [backupInitialTab, setBackupInitialTab] = useState<'cloud_status' | 'google_drive' | 'google_sheets' | 'sql_export' | 'json_backup' | 'signatures'>('cloud_status');
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'all' | 'logo' | 'visual_studio' | 'branding' | 'security' | 'printer' | 'sync' | 'debug_logs'>('all');
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'all' | 'quick_actions' | 'logo' | 'visual_studio' | 'branding' | 'security' | 'printer' | 'sync' | 'debug_logs'>('all');
 
   // Document Export Studio Modal (PDF & JPG with Full Customization)
   const [globalExportPayload, setGlobalExportPayload] = useState<ExportTablePayload | null>(null);
@@ -732,19 +746,44 @@ export const App: React.FC = () => {
 
   const [globalUploadGatePassTxn, setGlobalUploadGatePassTxn] = useState<Transaction | null>(null);
 
+  const recentlyRestoredTxnIdsRef = useRef<Set<string>>(new Set());
+
   const handleRestoreBinItem = (item: RecycleBinItem) => {
+    if (item.itemType === 'transaction' && item.originalId) {
+      recentlyRestoredTxnIdsRef.current.add(item.originalId);
+    }
     setState(prev => {
       const restored = restoreItemFromBin(item, prev);
       pushStateImmediately(restored);
       return restored;
     });
-    setUndoToast(null);
+    setUndoToast(prev => (prev && prev.binItem.id === item.id ? null : prev));
+  };
+
+  const handleRestoreSelectedBinItems = (itemIds: string[]) => {
+    if (!itemIds || itemIds.length === 0) return;
+    const idSet = new Set(itemIds);
+    setState(prev => {
+      const { nextState, restoredItems } = restoreMultipleFromBin(itemIds, prev);
+      for (const item of restoredItems) {
+        if (item.itemType === 'transaction' && item.originalId) {
+          recentlyRestoredTxnIdsRef.current.add(item.originalId);
+        }
+      }
+      pushStateImmediately(nextState);
+      return nextState;
+    });
+    setUndoToast(prev => (prev && idSet.has(prev.binItem.id) ? null : prev));
   };
 
   const handleRestoreAllBinItems = () => {
     setState(prev => {
+      const sorted = sortRecycleBinParentFirst(prev.recycleBin || []);
       let current = prev;
-      for (const item of (prev.recycleBin || [])) {
+      for (const item of sorted) {
+        if (item.itemType === 'transaction' && item.originalId) {
+          recentlyRestoredTxnIdsRef.current.add(item.originalId);
+        }
         current = restoreItemFromBin(item, current);
       }
       current = { ...current, recycleBin: [] };
@@ -760,6 +799,18 @@ export const App: React.FC = () => {
       pushStateImmediately(purged);
       return purged;
     });
+    setUndoToast(prev => (prev && prev.binItem.id === itemId ? null : prev));
+  };
+
+  const handlePurgeSelectedBinItems = (itemIds: string[]) => {
+    if (!itemIds || itemIds.length === 0) return;
+    const idSet = new Set(itemIds);
+    setState(prev => {
+      const purged = purgeMultipleFromBin(itemIds, prev);
+      pushStateImmediately(purged);
+      return purged;
+    });
+    setUndoToast(prev => (prev && idSet.has(prev.binItem.id) ? null : prev));
   };
 
   const handleEmptyBin = () => {
@@ -768,7 +819,39 @@ export const App: React.FC = () => {
       pushStateImmediately(emptied);
       return emptied;
     });
+    setUndoToast(null);
   };
+
+  // Automatic Batch Expiration Cleanup: archive >1-year-old transactions into Recycle Bin when enabled
+  useEffect(() => {
+    if (!getBatchExpirationCleanupEnabled()) return;
+
+    const runCleanupCheck = () => {
+      if (!getBatchExpirationCleanupEnabled()) return;
+      setState(prev => {
+        const eligibleState: AppState = {
+          ...prev,
+          transactions: (prev.transactions || []).filter(t => !recentlyRestoredTxnIdsRef.current.has(t.id))
+        };
+        const { nextState, movedCount, movedIds } = archiveExpiredTransactionsToRecycleBin(eligibleState, 365);
+        if (movedCount === 0) return prev;
+
+        const movedSet = new Set(movedIds);
+        const restoredKept = (prev.transactions || []).filter(t => recentlyRestoredTxnIdsRef.current.has(t.id) && !movedSet.has(t.id));
+        const finalState: AppState = {
+          ...nextState,
+          transactions: [...restoredKept, ...(nextState.transactions || [])]
+        };
+        setLastBatchCleanupTime(new Date().toISOString());
+        pushStateImmediately(finalState).catch(() => {});
+        return finalState;
+      });
+    };
+
+    runCleanupCheck();
+    const timer = setInterval(runCleanupCheck, 60 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [state.transactions.length]);
 
   // Central Google Workspace synchronization (Google Sheets live mirror & Google Drive auto-backups)
   const workspaceSync = useWorkspaceSync(state, terminalId);
@@ -1205,6 +1288,19 @@ export const App: React.FC = () => {
     // 10. Trigger high-priority order success toast with instant Print Slip and Gate Pass actions
     setOrderSuccessToast({ txn: newTxn });
 
+    // 11. Auto-print thermal receipt if enabled in Hardware Printer Configuration
+    try {
+      const printerCfg = getPrinterSettings();
+      if (printerCfg.autoPrintOnSale) {
+        printThermalReceiptDocument({
+          transaction: newTxn,
+          customerPayments: updatedState.customerPayments,
+          companyName: state.companyName,
+          autoPrint: true
+        });
+      }
+    } catch (_) {}
+
     console.info(`[Falcon ERP] State committed with Order #${assignedId}. Total transactions in state: ${updatedState.transactions.length}`);
 
     setActiveView('transactions');
@@ -1482,58 +1578,57 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteTransaction = (id: string) => {
-    if (confirm(`Are you sure you want to delete Order #${id}? It will be kept in Recycle Bin.`)) {
-      hapticWarning();
-      const targetTxn = state.transactions.find(t => t.id === id);
-      if (!targetTxn) return;
+    hapticWarning();
+    const targetTxn = state.transactions.find(t => t.id === id);
+    if (!targetTxn) return;
 
-      const associatedPayment = (state.customerPayments || []).find(p => p.txnId === id);
-      const associatedLedgerEntries = (state.customerLedgers || [])
-        .find(cl => cl.name === targetTxn.factory)
-        ?.entries.filter(e => e.desc.includes(`Order #${id}`) || e.desc.includes(`Order #${id} `)) || [];
+    const associatedPayments = (state.customerPayments || []).filter(p => p.txnId === id);
+    const associatedLedgerEntries = (state.customerLedgers || [])
+      .find(cl => cl.name === targetTxn.factory)
+      ?.entries.filter(e => e.desc.includes(`Order #${id}`) || e.desc.includes(`Order #${id} `)) || [];
 
-      const binItem = buildRecycleBinItem({
-        itemType: 'transaction',
-        originalId: id,
-        title: `Order #${id} - ${targetTxn.factory || 'Walk-in'}`,
-        subtitle: `${targetTxn.itemCount || 0} items • PKR ${fmt(targetTxn.total)}`,
-        amount: targetTxn.total,
-        parentEntityName: targetTxn.factory || undefined,
-        payload: {
-          transaction: targetTxn,
-          customerPayment: associatedPayment,
-          customerLedgerEntries: associatedLedgerEntries
+    const binItem = buildRecycleBinItem({
+      itemType: 'transaction',
+      originalId: id,
+      title: `Order #${id} - ${targetTxn.factory || 'Walk-in'}`,
+      subtitle: `${targetTxn.itemCount || 0} items • PKR ${fmt(targetTxn.total)}`,
+      amount: targetTxn.total,
+      parentEntityName: targetTxn.factory || undefined,
+      payload: {
+        transaction: targetTxn,
+        customerPayment: associatedPayments[0],
+        customerPayments: associatedPayments,
+        customerLedgerEntries: associatedLedgerEntries
+      }
+    });
+
+    setState(prev => {
+      // Remove order debit & payment credit entries from the customer ledger
+      const updatedCustomerLedgers = prev.customerLedgers.map(cl => {
+        if (targetTxn?.factory && cl.name === targetTxn.factory) {
+          return {
+            ...cl,
+            entries: cl.entries.filter(
+              e => !e.desc.includes(`Order #${id}`) && !e.desc.includes(`Order #${id} `)
+            )
+          };
         }
+        return cl;
       });
 
-      setState(prev => {
-        // Remove order debit & payment credit entries from the customer ledger
-        const updatedCustomerLedgers = prev.customerLedgers.map(cl => {
-          if (targetTxn?.factory && cl.name === targetTxn.factory) {
-            return {
-              ...cl,
-              entries: cl.entries.filter(
-                e => !e.desc.includes(`Order #${id}`) && !e.desc.includes(`Order #${id} `)
-              )
-            };
-          }
-          return cl;
-        });
+      const newState: AppState = {
+        ...prev,
+        transactions: prev.transactions.filter(t => t.id !== id),
+        customerPayments: prev.customerPayments.filter(p => p.txnId !== id),
+        customerLedgers: updatedCustomerLedgers,
+        recycleBin: [binItem, ...(prev.recycleBin || [])]
+      };
 
-        const newState: AppState = {
-          ...prev,
-          transactions: prev.transactions.filter(t => t.id !== id),
-          customerPayments: prev.customerPayments.filter(p => p.txnId !== id),
-          customerLedgers: updatedCustomerLedgers,
-          recycleBin: [binItem, ...(prev.recycleBin || [])]
-        };
+      pushStateImmediately(newState);
+      return newState;
+    });
 
-        pushStateImmediately(newState);
-        return newState;
-      });
-
-      triggerUndoToast(binItem, `Order #${id} moved to Recycle Bin`);
-    }
+    triggerUndoToast(binItem, `Order #${id} moved to Recycle Bin`);
   };
 
   // ----------------------------------------------------
@@ -1543,18 +1638,34 @@ export const App: React.FC = () => {
     const effectiveId = id ?? ('id' in productData ? (productData as Product).id : undefined);
     setState(prev => {
       let newState: AppState;
-      if (effectiveId && prev.products.some(p => p.id === effectiveId)) {
-        newState = {
-          ...prev,
-          products: prev.products.map(p => (p.id === effectiveId ? ({ ...productData, id: effectiveId } as Product) : p))
-        };
-      } else {
-        const nextId = effectiveId || (prev.products.reduce((max, p) => Math.max(max, p.id), 0) + 1);
-        newState = {
-          ...prev,
-          products: [...prev.products, { ...productData, id: nextId } as Product]
-        };
-      }
+      const savedProduct: Product =
+        effectiveId && prev.products.some(p => p.id === effectiveId)
+          ? ({ ...productData, id: effectiveId } as Product)
+          : ({
+              ...productData,
+              id: effectiveId || prev.products.reduce((max, p) => Math.max(max, p.id), 0) + 1
+            } as Product);
+
+      const updatedProducts =
+        effectiveId && prev.products.some(p => p.id === effectiveId)
+          ? prev.products.map(p => (p.id === effectiveId ? savedProduct : p))
+          : [...prev.products, savedProduct];
+
+      const mergeUnique = (list: string[] | undefined, value?: string) => {
+        const base = list ? [...list] : [];
+        const v = (value || '').trim();
+        if (v && !base.includes(v)) base.push(v);
+        return base;
+      };
+
+      newState = {
+        ...prev,
+        products: updatedProducts,
+        productNames: mergeUnique(prev.productNames, savedProduct.name),
+        productSizes: mergeUnique(prev.productSizes, savedProduct.size),
+        productColours: mergeUnique(prev.productColours, savedProduct.color),
+        productWeights: mergeUnique(prev.productWeights, savedProduct.weight)
+      };
       pushStateImmediately(newState);
       return newState;
     });
@@ -1577,6 +1688,7 @@ export const App: React.FC = () => {
       const newState: AppState = {
         ...prev,
         products: prev.products.filter(p => p.id !== id),
+        items: (prev.items || []).filter(p => p.id !== id),
         recycleBin: [binItem, ...(prev.recycleBin || [])]
       };
       pushStateImmediately(newState);
@@ -1600,23 +1712,32 @@ export const App: React.FC = () => {
     setState(prev => {
       let newState: AppState;
       if (oldName) {
+        const hasLedger = prev.customerLedgers.some(cl => cl.name === oldName);
         newState = {
           ...prev,
           factories: prev.factories.map(f => (f.name === oldName ? factory : f)),
-          customerLedgers: prev.customerLedgers.map(cl =>
-            cl.name === oldName ? { ...cl, name: factory.name } : cl
-          )
+          customerLedgers: hasLedger
+            ? prev.customerLedgers.map(cl =>
+                cl.name === oldName ? { ...cl, name: factory.name } : cl
+              )
+            : [...prev.customerLedgers, { name: factory.name, entries: [] }]
         };
       } else {
+        const hasLedger = prev.customerLedgers.some(cl => cl.name === factory.name);
         newState = {
           ...prev,
           factories: [...prev.factories, factory],
-          customerLedgers: [...prev.customerLedgers, { name: factory.name, entries: [] }]
+          customerLedgers: hasLedger
+            ? prev.customerLedgers
+            : [...prev.customerLedgers, { name: factory.name, entries: [] }]
         };
       }
       pushStateImmediately(newState);
       return newState;
     });
+    if (oldName && selectedLedgerFactory === oldName) {
+      setSelectedLedgerFactory(factory.name);
+    }
   };
 
   const handleDeleteFactory = (name: string) => {
@@ -1643,23 +1764,29 @@ export const App: React.FC = () => {
       return newState;
     });
 
+    if (selectedLedgerFactory === name) {
+      setSelectedLedgerFactory(null);
+    }
+
     triggerUndoToast(binItem, `${name} moved to Recycle Bin`);
   };
 
   const handleAddLedgerEntry = (factoryName: string, entryData: any) => {
     hapticTransactionComplete();
     setState(prev => {
+      const exists = prev.customerLedgers.some(cl => cl.name === factoryName);
+      const newEntry = { ...entryData, id: generateId('cledger') };
+      const updatedCustomerLedgers = exists
+        ? prev.customerLedgers.map(cl =>
+            cl.name === factoryName
+              ? { ...cl, entries: [...cl.entries, newEntry] }
+              : cl
+          )
+        : [...prev.customerLedgers, { name: factoryName, entries: [newEntry] }];
+
       const newState: AppState = {
         ...prev,
-        customerLedgers: prev.customerLedgers.map(cl => {
-          if (cl.name === factoryName) {
-            return {
-              ...cl,
-              entries: [...cl.entries, { ...entryData, id: generateId('cledger') }]
-            };
-          }
-          return cl;
-        })
+        customerLedgers: updatedCustomerLedgers
       };
       pushStateImmediately(newState);
       return newState;
@@ -2218,13 +2345,20 @@ export const App: React.FC = () => {
   // ----------------------------------------------------
   // LABOUR LEDGER ACTIONS
   // ----------------------------------------------------
-  const handleSaveWorker = (worker: Worker) => {
+  const handleSaveWorker = (worker: Worker, oldName?: string) => {
     setState(prev => {
       let newState: AppState;
-      const idx = prev.workers.findIndex(w => w.name === worker.name);
+      const matchName = oldName || worker.name;
+      const idx = prev.workers.findIndex(w => w.name === matchName);
       if (idx >= 0) {
+        const existing = prev.workers[idx];
+        const mergedWorker: Worker = {
+          ...existing,
+          ...worker,
+          entries: worker.entries && worker.entries.length > 0 ? worker.entries : existing.entries
+        };
         const updated = [...prev.workers];
-        updated[idx] = worker;
+        updated[idx] = mergedWorker;
         newState = { ...prev, workers: updated };
       } else {
         newState = { ...prev, workers: [...prev.workers, worker] };
@@ -2250,6 +2384,7 @@ export const App: React.FC = () => {
       const newState: AppState = {
         ...prev,
         workers: prev.workers.filter(w => w.name !== name),
+        labourWorkers: (prev.labourWorkers || []).filter(w => w.name !== name),
         recycleBin: [binItem, ...(prev.recycleBin || [])]
       };
       pushStateImmediately(newState);
@@ -2325,29 +2460,57 @@ export const App: React.FC = () => {
 
   const handleBulkAttendance = (
     attendanceMap: Record<string, 'present' | 'half' | 'absent' | 'leave'>,
-    date: string
+    date: string,
+    batchId?: string
   ) => {
     setState(prev => {
+      const normalizedBatch = batchId && batchId.trim() ? batchId.trim().toUpperCase() : undefined;
       const updatedWorkers = prev.workers.map(w => {
         const status = attendanceMap[w.name];
-        if (!status || w.rateType !== 'daily') return w;
+        if (!status || (w.rateType !== 'daily' && w.rateType !== 'both')) return w;
 
-        const credit = status === 'present' ? w.rate : status === 'half' ? w.rate / 2 : 0;
-        const newEntry = {
-          id: generateId('labour'),
+        const isNonWorking = status === 'absent' || status === 'leave';
+        const credit = status === 'present' ? w.rate : status === 'half' ? Math.round(w.rate / 2) : 0;
+        const shifts = status === 'present' ? 1 : status === 'half' ? 0.5 : 0;
+
+        // Avoid duplicating a pure daily-attendance entry on the same date
+        const existingIdx = w.entries.findIndex(
+          e =>
+            e.kind === 'attendance' &&
+            e.date === date &&
+            e.workMode !== 'product' &&
+            !e.itemName &&
+            !e.productName
+        );
+
+        const baseEntry: LabourEntry = {
+          id: existingIdx >= 0 ? w.entries[existingIdx].id : generateId('labour'),
           date,
           time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
-          kind: 'attendance' as const,
+          kind: 'attendance',
           status,
+          workMode: isNonWorking ? 'non_working' : 'work_type',
+          dutyShift: status === 'half' ? 'half' : status === 'present' ? 'full' : undefined,
+          shifts,
+          units: shifts,
+          dailyWageRate: isNonWorking ? undefined : w.rate,
+          rate: isNonWorking ? undefined : w.rate,
+          batchId: isNonWorking ? undefined : normalizedBatch || w.entries[existingIdx]?.batchId,
           debit: 0,
           credit,
-          workType: w.workType,
-          note: `Daily Attendance (${status})`
+          workType: isNonWorking ? undefined : w.workType,
+          note: `Daily Attendance (${status})${!isNonWorking && normalizedBatch ? ` · ${normalizedBatch}` : ''}`
         };
+
+        if (existingIdx >= 0) {
+          const nextEntries = [...w.entries];
+          nextEntries[existingIdx] = baseEntry;
+          return { ...w, entries: nextEntries };
+        }
 
         return {
           ...w,
-          entries: [...w.entries, newEntry]
+          entries: [...w.entries, baseEntry]
         };
       });
 
@@ -2641,10 +2804,29 @@ export const App: React.FC = () => {
   // ----------------------------------------------------
   // PRODUCT RETURNS ACTIONS
   // ----------------------------------------------------
-  const handleLogReturn = (entryData: any) => {
+  const handleLogReturn = (entryData: Omit<ProductReturn, 'id' | 'status'>): boolean => {
+    const trimmedReason = String(entryData?.reason ?? '').trim();
+    if (!trimmedReason) {
+      return false;
+    }
+
+    hapticTransactionComplete();
+    const qtyVal = Math.max(1, Number(entryData.qty ?? entryData.quantity ?? 1) || 1);
+    const productLabel = (entryData.productName || entryData.product || 'Product').trim();
+    const estProcessingRaw = Number(entryData.estimatedProcessingCost ?? 0);
+    const estProcessingCost =
+      Number.isFinite(estProcessingRaw) && estProcessingRaw > 0
+        ? Math.round(estProcessingRaw * 100) / 100
+        : undefined;
     const newReturn: ProductReturn = {
       ...entryData,
       id: generateId('ret'),
+      productName: productLabel,
+      qty: qtyVal,
+      factory: (entryData.factory || 'Walk-in Customer').trim(),
+      reason: trimmedReason,
+      estimatedProcessingCost: estProcessingCost,
+      loggedAt: new Date().toISOString(),
       status: 'pending'
     };
     setState(prev => {
@@ -2655,36 +2837,179 @@ export const App: React.FC = () => {
       pushStateImmediately(newState);
       return newState;
     });
+    return true;
   };
 
   const handleResolveReturn = (
     id: string,
     resolution: 'reworked' | 'scrapped',
-    notes?: string
+    notes?: string,
+    extra?: {
+      reworkCost?: number;
+      logReworkExpense?: boolean;
+      logScrapRecovery?: boolean;
+      scrapBuyerName?: string;
+      scrapWeightKg?: number;
+      scrapRatePerKg?: number;
+      scrapAmount?: number;
+    }
   ) => {
+    hapticTransactionComplete();
     setState(prev => {
       const target = prev.productReturns.find(r => r.id === id);
       if (!target) return prev;
 
+      const returnQty = Number(target.qty ?? target.quantity ?? 0) || 0;
+      const targetName = target.productName || target.product || '';
+      const wasReworked = target.status === 'resolved' && target.resolution === 'reworked';
+
       let updatedProducts = prev.products;
-      if (resolution === 'reworked') {
-        // Restore finished goods product stock
-        const returnQty = target.qty || target.quantity || 0;
+      if (target.status === 'pending' && resolution === 'reworked' && returnQty > 0) {
         updatedProducts = prev.products.map(p =>
-          p.name === (target.productName || target.product) ? { ...p, stock: (p.stock || 0) + returnQty } : p
+          p.name === targetName ? { ...p, stock: (p.stock || 0) + returnQty } : p
+        );
+      } else if (wasReworked && resolution === 'scrapped' && returnQty > 0) {
+        updatedProducts = prev.products.map(p =>
+          p.name === targetName ? { ...p, stock: Math.max(0, (p.stock || 0) - returnQty) } : p
+        );
+      }
+
+      const reworkCostVal = extra?.reworkCost && extra.reworkCost > 0 ? extra.reworkCost : target.reworkCost;
+      let updatedExpenses = prev.expenses;
+      let updatedCategories = prev.expenseCategories;
+      if (extra?.logReworkExpense && extra.reworkCost && extra.reworkCost > 0) {
+        const reworkExpense: Expense = {
+          id: generateId('exp'),
+          date: todayISO(),
+          time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+          desc: `Rework Cost: ${targetName} (${returnQty} pcs · ${target.factory || 'Customer'})${notes ? ` — ${notes}` : ''}`,
+          category: 'Repair/Rework',
+          amount: extra.reworkCost,
+          method: 'Cash',
+          paidTo: 'Workshop Rework',
+          detail: `Return #${id.slice(-6)}`
+        };
+        updatedExpenses = [reworkExpense, ...prev.expenses];
+        if (!updatedCategories.includes('Repair/Rework')) {
+          updatedCategories = [...updatedCategories, 'Repair/Rework'];
+        }
+      }
+
+      let updatedScrapBuyers = prev.scrapBuyers;
+      if (
+        resolution === 'scrapped' &&
+        extra?.logScrapRecovery &&
+        extra.scrapBuyerName &&
+        extra.scrapAmount &&
+        extra.scrapAmount > 0
+      ) {
+        const newScrapEntry: ScrapEntry = {
+          id: generateId('scrap'),
+          date: todayISO(),
+          time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+          desc: `Scrapped Return: ${targetName} (${returnQty} pcs · ${target.factory || 'Customer'})${notes ? ` — ${notes}` : ''}`,
+          itemName: targetName || 'Defective / Rejected Rods',
+          weight: extra.scrapWeightKg && extra.scrapWeightKg > 0 ? extra.scrapWeightKg : undefined,
+          rate: extra.scrapRatePerKg && extra.scrapRatePerKg > 0 ? extra.scrapRatePerKg : undefined,
+          debit: Math.round(extra.scrapAmount * 100) / 100,
+          credit: 0,
+          detail: `Return #${id.slice(-6)}`,
+          returnId: id
+        };
+        updatedScrapBuyers = prev.scrapBuyers.map(b =>
+          b.name === extra.scrapBuyerName ? { ...b, entries: [...b.entries, newScrapEntry] } : b
         );
       }
 
       const newState: AppState = {
         ...prev,
         products: updatedProducts,
+        expenses: updatedExpenses,
+        expenseCategories: updatedCategories,
+        scrapBuyers: updatedScrapBuyers,
         productReturns: prev.productReturns.map(r =>
-          r.id === id ? { ...r, status: 'resolved', resolution, resolutionNotes: notes } : r
+          r.id === id
+            ? {
+                ...r,
+                status: 'resolved',
+                resolution,
+                resolutionNotes: notes,
+                resolvedAt: new Date().toISOString(),
+                reworkCost: reworkCostVal
+              }
+            : r
         )
       };
       pushStateImmediately(newState);
       return newState;
     });
+  };
+
+  const handleReopenReturn = (id: string) => {
+    setState(prev => {
+      const target = prev.productReturns.find(r => r.id === id);
+      if (!target || target.status === 'pending') return prev;
+      const returnQty = Number(target.qty ?? target.quantity ?? 0) || 0;
+      const targetName = target.productName || target.product || '';
+      const updatedProducts =
+        target.resolution === 'reworked' && returnQty > 0
+          ? prev.products.map(p =>
+              p.name === targetName ? { ...p, stock: Math.max(0, (p.stock || 0) - returnQty) } : p
+            )
+          : prev.products;
+
+      const newState: AppState = {
+        ...prev,
+        products: updatedProducts,
+        productReturns: prev.productReturns.map(r =>
+          r.id === id
+            ? {
+                ...r,
+                status: 'pending',
+                resolution: undefined,
+                resolutionNotes: undefined,
+                resolvedAt: undefined
+              }
+            : r
+        )
+      };
+      pushStateImmediately(newState);
+      return newState;
+    });
+  };
+
+  const handleDeleteReturn = (id: string) => {
+    const ret = (state.productReturns || []).find(r => r.id === id);
+    if (!ret) return;
+    const prodName = ret.productName || ret.product || 'Product';
+    const retQty = ret.qty ?? ret.quantity ?? 1;
+
+    const binItem = buildRecycleBinItem({
+      itemType: 'product_return',
+      originalId: id,
+      title: `Return: ${prodName} (${retQty} pcs)`,
+      subtitle: `${ret.factory || 'Customer'} • ${ret.date}${ret.reason ? ` • ${ret.reason}` : ''}`,
+      payload: ret
+    });
+
+    setState(prev => {
+      const updatedProducts =
+        ret.status === 'resolved' && ret.resolution === 'reworked' && retQty > 0
+          ? prev.products.map(p =>
+              p.name === prodName ? { ...p, stock: Math.max(0, (p.stock || 0) - retQty) } : p
+            )
+          : prev.products;
+      const newState: AppState = {
+        ...prev,
+        products: updatedProducts,
+        productReturns: prev.productReturns.filter(r => r.id !== id),
+        recycleBin: [binItem, ...(prev.recycleBin || [])]
+      };
+      pushStateImmediately(newState);
+      return newState;
+    });
+
+    triggerUndoToast(binItem, 'Product return moved to Recycle Bin');
   };
 
   // ----------------------------------------------------
@@ -2748,6 +3073,38 @@ export const App: React.FC = () => {
     });
 
     triggerUndoToast(binItem, `Expense moved to Recycle Bin`);
+  };
+
+  const handleBulkDeleteExpenses = (ids: string[]) => {
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    const targets = (state.expenses || []).filter(e => idSet.has(e.id));
+    if (targets.length === 0) return;
+
+    const binItems = targets.map(exp =>
+      buildRecycleBinItem({
+        itemType: 'expense',
+        originalId: exp.id,
+        title: `Expense: ${exp.desc || exp.category}`,
+        subtitle: `${exp.category} • PKR ${fmt(exp.amount)}`,
+        amount: exp.amount,
+        payload: exp
+      })
+    );
+
+    setState(prev => {
+      const newState: AppState = {
+        ...prev,
+        expenses: prev.expenses.filter(e => !idSet.has(e.id)),
+        recycleBin: [...binItems, ...(prev.recycleBin || [])]
+      };
+      pushStateImmediately(newState);
+      return newState;
+    });
+
+    if (binItems[0]) {
+      triggerUndoToast(binItems[0], `${targets.length} expense${targets.length > 1 ? 's' : ''} moved to Recycle Bin`);
+    }
   };
 
   const handleAddCategory = (category: string) => {
@@ -2859,14 +3216,73 @@ export const App: React.FC = () => {
   };
 
   const handleRestoreState = (restored: AppState) => {
-    setState(restored);
+    const normalizedProducts = Array.isArray(restored.products) ? restored.products : INITIAL_STATE.products;
+    const normalizedWorkers =
+      Array.isArray(restored.workers) && restored.workers.length > 0
+        ? restored.workers
+        : Array.isArray(restored.labourWorkers)
+        ? restored.labourWorkers
+        : INITIAL_STATE.labourWorkers;
+    const rawReturns =
+      Array.isArray(restored.productReturns) && restored.productReturns.length > 0
+        ? restored.productReturns
+        : Array.isArray(restored.returns)
+        ? restored.returns
+        : INITIAL_STATE.productReturns;
+    const normalizedReturns = rawReturns.map(r => ({
+      ...r,
+      reason: String(r?.reason ?? '').trim() || 'Customer Return'
+    }));
+
+    const normalized: AppState = {
+      ...INITIAL_STATE,
+      ...restored,
+      products: normalizedProducts,
+      items: Array.isArray(restored.items) && restored.items.length > 0 ? restored.items : INITIAL_STATE.items,
+      factories: Array.isArray(restored.factories) ? restored.factories : INITIAL_STATE.factories,
+      customerLedgers: restored.customerLedgers ?? INITIAL_STATE.customerLedgers,
+      painters: Array.isArray(restored.painters) ? restored.painters : INITIAL_STATE.painters,
+      rawSuppliers: Array.isArray(restored.rawSuppliers) ? restored.rawSuppliers : INITIAL_STATE.rawSuppliers,
+      labourWorkers: normalizedWorkers,
+      workers: normalizedWorkers,
+      scrapBuyers: Array.isArray(restored.scrapBuyers) ? restored.scrapBuyers : INITIAL_STATE.scrapBuyers,
+      withdrawals: Array.isArray(restored.withdrawals) ? restored.withdrawals : INITIAL_STATE.withdrawals,
+      customLedgersList: Array.isArray(restored.customLedgersList) ? restored.customLedgersList : INITIAL_STATE.customLedgersList,
+      returns: normalizedReturns,
+      productReturns: normalizedReturns,
+      expenses: Array.isArray(restored.expenses) ? restored.expenses : INITIAL_STATE.expenses,
+      transactions: Array.isArray(restored.transactions) ? restored.transactions : INITIAL_STATE.transactions,
+      customerPayments: Array.isArray(restored.customerPayments) ? restored.customerPayments : INITIAL_STATE.customerPayments,
+      rawStock: Array.isArray(restored.rawStock) ? restored.rawStock : INITIAL_STATE.rawStock,
+      inquiries: Array.isArray(restored.inquiries) ? restored.inquiries : INITIAL_STATE.inquiries,
+      cart: Array.isArray(restored.cart) ? restored.cart : [],
+      recycleBin: Array.isArray(restored.recycleBin) ? restored.recycleBin : [],
+      chequeStatusLogs: Array.isArray(restored.chequeStatusLogs) ? restored.chequeStatusLogs : [],
+      batchNotes: restored.batchNotes && typeof restored.batchNotes === 'object' ? restored.batchNotes : {},
+      visualSettings: {
+        ...INITIAL_STATE.visualSettings,
+        ...(restored.visualSettings || {})
+      }
+    };
+
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+      localStorage.setItem('falcon_erp_state_version', String(Date.now()));
+    } catch (err) {
+      console.warn('Could not persist restored state synchronously to localStorage:', err);
+    }
+
+    setState(normalized);
+    pushStateImmediately(normalized).catch(() => {});
   };
 
   const handleOpenPrinterConfig = () => {
     setActiveView('printer');
     setPrinterTabTrigger(prev => prev + 1);
     setTimeout(() => {
-      const el = document.getElementById('settings-printer-section');
+      const el =
+        document.getElementById('section-printer') ||
+        document.getElementById('settings-printer-section');
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
@@ -2993,6 +3409,11 @@ export const App: React.FC = () => {
         recycleBinCount={state.recycleBin?.length || 0}
         onOpenRecycleBin={() => setIsRecycleBinOpen(true)}
         onOpenGmailVault={() => setIsGmailVaultOpen(true)}
+        onOpenSettings={() => {
+          setSettingsInitialTab('all');
+          setActiveView('settings');
+        }}
+        isSettingsActive={activeView === 'settings' || activeView === 'visual_studio' || activeView === 'visualstudio'}
       />
 
       {/* Mobile Permissions & Push Notifications Ambient Status Bar */}
@@ -3100,6 +3521,11 @@ export const App: React.FC = () => {
                 setActiveView('factories');
               }}
               onUpdateState={setState}
+              onLogReturn={handleLogReturn}
+              onConfigureQuickActions={() => {
+                setSettingsInitialTab('quick_actions');
+                setActiveView('settings');
+              }}
             />
           )}
 
@@ -3112,9 +3538,12 @@ export const App: React.FC = () => {
                   language={state.language}
                   rawMaterialNames={state.rawItemNames || []}
                   rawStock={state.rawStock || []}
+                  rawSuppliers={state.rawSuppliers || []}
+                  cart={state.cart}
                   productColors={state.productColours || []}
                   productSizes={state.productSizes || []}
                   productWeights={state.productWeights || []}
+                  onSelectCategory={setActiveCategory}
                   onAddToCart={handleAddToCart}
                   onSaveProduct={handleSaveProduct}
                   onDeleteProduct={handleDeleteProduct}
@@ -3167,6 +3596,8 @@ export const App: React.FC = () => {
               customerPayments={state.customerPayments}
               rawStock={state.rawStock}
               products={state.products}
+              expenses={state.expenses}
+              productionProjects={state.productionProjects || []}
               language={state.language}
               companyName={state.companyName}
               onConfirmOrder={handleConfirmOrder}
@@ -3174,6 +3605,7 @@ export const App: React.FC = () => {
               onAttachGatePass={handleAttachGatePass}
               onNilOrder={handleNilOrder}
               onDeleteTransaction={handleDeleteTransaction}
+              onBookNewOrder={() => setActiveView('products')}
             />
           )}
 
@@ -3239,6 +3671,8 @@ export const App: React.FC = () => {
             <LabourLedgerView
               workers={state.workers}
               products={state.products}
+              transactions={state.transactions}
+              productionProjects={state.productionProjects}
               language={state.language}
               companyName={state.companyName}
               onSaveWorker={handleSaveWorker}
@@ -3255,6 +3689,7 @@ export const App: React.FC = () => {
               buyers={state.scrapBuyers}
               rawStock={state.rawStock}
               transactions={state.transactions}
+              productReturns={state.productReturns}
               language={state.language}
               companyName={state.companyName}
               onSaveBuyer={handleSaveScrapBuyer}
@@ -3307,10 +3742,14 @@ export const App: React.FC = () => {
               returns={state.productReturns}
               factories={state.factories}
               products={state.products}
+              transactions={state.transactions}
+              scrapBuyers={state.scrapBuyers}
               language={state.language}
               companyName={state.companyName}
               onLogReturn={handleLogReturn}
               onResolveReturn={handleResolveReturn}
+              onReopenReturn={handleReopenReturn}
+              onDeleteReturn={handleDeleteReturn}
             />
           )}
 
@@ -3322,6 +3761,7 @@ export const App: React.FC = () => {
               companyName={state.companyName}
               onAddExpense={handleAddExpense}
               onDeleteExpense={handleDeleteExpense}
+              onBulkDeleteExpenses={handleBulkDeleteExpenses}
               onUpdateExpense={handleUpdateExpense}
               onAddCategory={handleAddCategory}
             />
@@ -3587,8 +4027,10 @@ export const App: React.FC = () => {
         items={state.recycleBin || []}
         language={state.language}
         onRestoreItem={handleRestoreBinItem}
+        onRestoreSelected={handleRestoreSelectedBinItems}
         onRestoreAll={handleRestoreAllBinItems}
         onPurgeItem={handlePurgeBinItem}
+        onPurgeSelected={handlePurgeSelectedBinItems}
         onEmptyBin={handleEmptyBin}
       />
 

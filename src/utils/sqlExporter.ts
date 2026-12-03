@@ -170,9 +170,14 @@ export function generateSQLDump(appState: AppState, userEmail?: string, projectI
 
   if (appState.customerLedgers) {
     const allLedgerRows: string[] = [];
-    Object.entries(appState.customerLedgers).forEach(([partyName, account]) => {
+    const ledgerList = Array.isArray(appState.customerLedgers)
+      ? appState.customerLedgers.map(acc => [acc?.name || 'Unknown Party', acc] as const)
+      : Object.entries(appState.customerLedgers as Record<string, any>);
+
+    ledgerList.forEach(([partyKey, account]) => {
+      const partyName = account?.name || String(partyKey || 'Unknown Party');
       if (account && Array.isArray(account.entries)) {
-        account.entries.forEach(entry => {
+        account.entries.forEach((entry: any) => {
           allLedgerRows.push(
             `  (${sqlEscape(entry.id)}, ${sqlEscape(partyName)}, ${sqlEscape(entry.date)}, ${sqlEscape(entry.desc)}, ${entry.debit || 0}, ${entry.credit || 0}, ${sqlEscape(entry.method)}, ${sqlEscape(entry.chequeStatus)})`
           );
@@ -187,8 +192,15 @@ export function generateSQLDump(appState: AppState, userEmail?: string, projectI
   }
 
   // ---------------------------------------------------------------------
-  // Table: labour_workers & labour_entries
+  // 7 & 8. Tables: labour_workers & labour_entries
   // ---------------------------------------------------------------------
+  const resolvedWorkers =
+    Array.isArray(appState.workers) && appState.workers.length > 0
+      ? appState.workers
+      : Array.isArray(appState.labourWorkers)
+      ? appState.labourWorkers
+      : [];
+
   sql += `-- ---------------------------------------------------------------------\n`;
   sql += `-- Table: labour_workers\n`;
   sql += `-- ---------------------------------------------------------------------\n`;
@@ -199,9 +211,9 @@ export function generateSQLDump(appState: AppState, userEmail?: string, projectI
   sql += `  rate DECIMAL(10, 2) DEFAULT 0.00\n`;
   sql += `);\n\n`;
 
-  if (Array.isArray(appState.workers) && appState.workers.length > 0) {
+  if (resolvedWorkers.length > 0) {
     sql += `INSERT INTO labour_workers (name, work_type, rate_type, rate) VALUES\n`;
-    const wRows = appState.workers.map(w =>
+    const wRows = resolvedWorkers.map(w =>
       `  (${sqlEscape(w.name)}, ${sqlEscape(w.workType)}, ${sqlEscape(w.rateType)}, ${w.rate || 0})`
     );
     sql += wRows.join(',\n') + ';\n\n';
@@ -230,9 +242,9 @@ export function generateSQLDump(appState: AppState, userEmail?: string, projectI
   sql += `  note TEXT\n`;
   sql += `);\n\n`;
 
-  if (Array.isArray(appState.workers)) {
+  if (resolvedWorkers.length > 0) {
     const allLabourRows: string[] = [];
-    appState.workers.forEach(w => {
+    resolvedWorkers.forEach(w => {
       if (Array.isArray(w.entries)) {
         w.entries.forEach(e => {
           allLabourRows.push(
@@ -246,6 +258,130 @@ export function generateSQLDump(appState: AppState, userEmail?: string, projectI
       sql += `INSERT INTO labour_entries (id, worker_name, entry_date, kind, status, item_name, size, item_components, work_type, duty_shift, shifts, units, rate, daily_wage_rate, debit, credit, note) VALUES\n`;
       sql += allLabourRows.join(',\n') + ';\n\n';
     }
+  }
+
+  // ---------------------------------------------------------------------
+  // 9. Table: paint_ledger_entries (Painters & Coating Ledgers)
+  // ---------------------------------------------------------------------
+  sql += `-- ---------------------------------------------------------------------\n`;
+  sql += `-- Table: paint_ledger_entries\n`;
+  sql += `-- ---------------------------------------------------------------------\n`;
+  sql += `CREATE TABLE IF NOT EXISTS paint_ledger_entries (\n`;
+  sql += `  id VARCHAR(64) PRIMARY KEY,\n`;
+  sql += `  painter_name VARCHAR(255) NOT NULL,\n`;
+  sql += `  entry_date VARCHAR(20),\n`;
+  sql += `  color VARCHAR(100),\n`;
+  sql += `  description TEXT,\n`;
+  sql += `  debit DECIMAL(12, 2) DEFAULT 0.00,\n`;
+  sql += `  credit DECIMAL(12, 2) DEFAULT 0.00,\n`;
+  sql += `  payment_method VARCHAR(50)\n`;
+  sql += `);\n\n`;
+
+  if (Array.isArray(appState.painters)) {
+    const paintRows: string[] = [];
+    appState.painters.forEach(p => {
+      if (Array.isArray(p.entries)) {
+        p.entries.forEach(e => {
+          paintRows.push(
+            `  (${sqlEscape(e.id)}, ${sqlEscape(p.name)}, ${sqlEscape(e.date)}, ${sqlEscape(e.color)}, ${sqlEscape(e.desc)}, ${e.debit || 0}, ${e.credit || 0}, ${sqlEscape(e.method)})`
+          );
+        });
+      }
+    });
+    if (paintRows.length > 0) {
+      sql += `INSERT INTO paint_ledger_entries (id, painter_name, entry_date, color, description, debit, credit, payment_method) VALUES\n`;
+      sql += paintRows.join(',\n') + ';\n\n';
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // 10. Table: raw_supplier_entries (Raw Material Purchases & Cheques)
+  // ---------------------------------------------------------------------
+  sql += `-- ---------------------------------------------------------------------\n`;
+  sql += `-- Table: raw_supplier_entries\n`;
+  sql += `-- ---------------------------------------------------------------------\n`;
+  sql += `CREATE TABLE IF NOT EXISTS raw_supplier_entries (\n`;
+  sql += `  id VARCHAR(64) PRIMARY KEY,\n`;
+  sql += `  supplier_name VARCHAR(255) NOT NULL,\n`;
+  sql += `  entry_date VARCHAR(20),\n`;
+  sql += `  stock_name VARCHAR(255),\n`;
+  sql += `  weight_in DECIMAL(10, 2),\n`;
+  sql += `  debit DECIMAL(12, 2) DEFAULT 0.00,\n`;
+  sql += `  credit DECIMAL(12, 2) DEFAULT 0.00,\n`;
+  sql += `  payment_method VARCHAR(50),\n`;
+  sql += `  cheque_no VARCHAR(64),\n`;
+  sql += `  cheque_status VARCHAR(50)\n`;
+  sql += `);\n\n`;
+
+  if (Array.isArray(appState.rawSuppliers)) {
+    const rawSupRows: string[] = [];
+    appState.rawSuppliers.forEach(s => {
+      if (Array.isArray(s.entries)) {
+        s.entries.forEach(e => {
+          rawSupRows.push(
+            `  (${sqlEscape(e.id)}, ${sqlEscape(s.name)}, ${sqlEscape(e.date)}, ${sqlEscape(e.stockName)}, ${e.weightIn ?? 'NULL'}, ${e.debit || 0}, ${e.credit || 0}, ${sqlEscape(e.method)}, ${sqlEscape(e.chequeNo)}, ${sqlEscape(e.chequeStatus)})`
+          );
+        });
+      }
+    });
+    if (rawSupRows.length > 0) {
+      sql += `INSERT INTO raw_supplier_entries (id, supplier_name, entry_date, stock_name, weight_in, debit, credit, payment_method, cheque_no, cheque_status) VALUES\n`;
+      sql += rawSupRows.join(',\n') + ';\n\n';
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // 11. Table: withdrawals (Owner / Cash Withdrawals)
+  // ---------------------------------------------------------------------
+  sql += `-- ---------------------------------------------------------------------\n`;
+  sql += `-- Table: withdrawals\n`;
+  sql += `-- ---------------------------------------------------------------------\n`;
+  sql += `CREATE TABLE IF NOT EXISTS withdrawals (\n`;
+  sql += `  id VARCHAR(64) PRIMARY KEY,\n`;
+  sql += `  withdrawal_date VARCHAR(20),\n`;
+  sql += `  description TEXT,\n`;
+  sql += `  amount DECIMAL(12, 2) DEFAULT 0.00,\n`;
+  sql += `  payment_method VARCHAR(50),\n`;
+  sql += `  withdrawn_by VARCHAR(100)\n`;
+  sql += `);\n\n`;
+
+  if (Array.isArray(appState.withdrawals) && appState.withdrawals.length > 0) {
+    sql += `INSERT INTO withdrawals (id, withdrawal_date, description, amount, payment_method, withdrawn_by) VALUES\n`;
+    const wdRows = appState.withdrawals.map(w =>
+      `  (${sqlEscape(w.id)}, ${sqlEscape(w.date)}, ${sqlEscape(w.desc)}, ${w.amount || 0}, ${sqlEscape(w.method)}, ${sqlEscape(w.withdrawnBy)})`
+    );
+    sql += wdRows.join(',\n') + ';\n\n';
+  }
+
+  // ---------------------------------------------------------------------
+  // 12. Table: product_returns (Defective & Rework Logs)
+  // ---------------------------------------------------------------------
+  const resolvedReturns =
+    Array.isArray(appState.productReturns) && appState.productReturns.length > 0
+      ? appState.productReturns
+      : Array.isArray(appState.returns)
+      ? appState.returns
+      : [];
+
+  sql += `-- ---------------------------------------------------------------------\n`;
+  sql += `-- Table: product_returns\n`;
+  sql += `-- ---------------------------------------------------------------------\n`;
+  sql += `CREATE TABLE IF NOT EXISTS product_returns (\n`;
+  sql += `  id VARCHAR(64) PRIMARY KEY,\n`;
+  sql += `  return_date VARCHAR(20),\n`;
+  sql += `  party_name VARCHAR(255),\n`;
+  sql += `  product_name VARCHAR(255),\n`;
+  sql += `  quantity INTEGER DEFAULT 0,\n`;
+  sql += `  status VARCHAR(50),\n`;
+  sql += `  reason TEXT\n`;
+  sql += `);\n\n`;
+
+  if (resolvedReturns.length > 0) {
+    sql += `INSERT INTO product_returns (id, return_date, party_name, product_name, quantity, status, reason) VALUES\n`;
+    const retRows = resolvedReturns.map(r =>
+      `  (${sqlEscape(r.id)}, ${sqlEscape(r.date)}, ${sqlEscape(r.factory)}, ${sqlEscape(r.productName || r.product)}, ${r.qty ?? r.quantity ?? 0}, ${sqlEscape(r.status)}, ${sqlEscape(r.reason)})`
+    );
+    sql += retRows.join(',\n') + ';\n\n';
   }
 
   sql += `COMMIT;\n`;
@@ -281,10 +417,35 @@ export function downloadSQLFile(appState: AppState, userEmail?: string, projectI
 export function getSQLTableSummaries(appState: AppState): SQLTableSummary[] {
   let ledgerCount = 0;
   if (appState.customerLedgers) {
-    Object.values(appState.customerLedgers).forEach(acc => {
+    const accounts = Array.isArray(appState.customerLedgers)
+      ? appState.customerLedgers
+      : Object.values(appState.customerLedgers as Record<string, any>);
+    accounts.forEach(acc => {
       if (acc && Array.isArray(acc.entries)) ledgerCount += acc.entries.length;
     });
   }
+
+  const resolvedWorkers =
+    Array.isArray(appState.workers) && appState.workers.length > 0
+      ? appState.workers
+      : Array.isArray(appState.labourWorkers)
+      ? appState.labourWorkers
+      : [];
+
+  const paintEntryCount = Array.isArray(appState.painters)
+    ? appState.painters.reduce((sum, p) => sum + (p.entries?.length || 0), 0)
+    : 0;
+
+  const rawSupplierEntryCount = Array.isArray(appState.rawSuppliers)
+    ? appState.rawSuppliers.reduce((sum, s) => sum + (s.entries?.length || 0), 0)
+    : 0;
+
+  const resolvedReturns =
+    Array.isArray(appState.productReturns) && appState.productReturns.length > 0
+      ? appState.productReturns
+      : Array.isArray(appState.returns)
+      ? appState.returns
+      : [];
 
   return [
     {
@@ -365,7 +526,7 @@ export function getSQLTableSummaries(appState: AppState): SQLTableSummary[] {
     },
     {
       tableName: 'labour_workers',
-      rowCount: appState.workers?.length || 0,
+      rowCount: resolvedWorkers.length,
       columns: [
         { name: 'name', type: 'VARCHAR(255) (PK)' },
         { name: 'work_type', type: 'VARCHAR(100)' },
@@ -376,7 +537,7 @@ export function getSQLTableSummaries(appState: AppState): SQLTableSummary[] {
     },
     {
       tableName: 'labour_entries',
-      rowCount: appState.workers ? appState.workers.reduce((acc, w) => acc + (w.entries?.length || 0), 0) : 0,
+      rowCount: resolvedWorkers.reduce((acc, w) => acc + (w.entries?.length || 0), 0),
       columns: [
         { name: 'id', type: 'VARCHAR(64) (PK)' },
         { name: 'worker_name', type: 'VARCHAR(255)' },
@@ -395,6 +556,57 @@ export function getSQLTableSummaries(appState: AppState): SQLTableSummary[] {
         { name: 'credit', type: 'DECIMAL(12,2)' }
       ],
       sampleSQL: 'SELECT worker_name, entry_date, item_name, work_type, debit, credit FROM labour_entries ORDER BY entry_date DESC LIMIT 10;'
+    },
+    {
+      tableName: 'paint_ledger_entries',
+      rowCount: paintEntryCount,
+      columns: [
+        { name: 'id', type: 'VARCHAR(64) (PK)' },
+        { name: 'painter_name', type: 'VARCHAR(255)' },
+        { name: 'entry_date', type: 'VARCHAR(20)' },
+        { name: 'color', type: 'VARCHAR(100)' },
+        { name: 'debit', type: 'DECIMAL(12,2)' },
+        { name: 'credit', type: 'DECIMAL(12,2)' }
+      ],
+      sampleSQL: 'SELECT painter_name, color, SUM(credit) - SUM(debit) AS balance FROM paint_ledger_entries GROUP BY painter_name, color;'
+    },
+    {
+      tableName: 'raw_supplier_entries',
+      rowCount: rawSupplierEntryCount,
+      columns: [
+        { name: 'id', type: 'VARCHAR(64) (PK)' },
+        { name: 'supplier_name', type: 'VARCHAR(255)' },
+        { name: 'entry_date', type: 'VARCHAR(20)' },
+        { name: 'stock_name', type: 'VARCHAR(255)' },
+        { name: 'weight_in', type: 'DECIMAL(10,2)' },
+        { name: 'cheque_no', type: 'VARCHAR(64)' }
+      ],
+      sampleSQL: 'SELECT supplier_name, SUM(credit) - SUM(debit) AS payable FROM raw_supplier_entries GROUP BY supplier_name;'
+    },
+    {
+      tableName: 'withdrawals',
+      rowCount: appState.withdrawals?.length || 0,
+      columns: [
+        { name: 'id', type: 'VARCHAR(64) (PK)' },
+        { name: 'withdrawal_date', type: 'VARCHAR(20)' },
+        { name: 'description', type: 'TEXT' },
+        { name: 'amount', type: 'DECIMAL(12,2)' },
+        { name: 'payment_method', type: 'VARCHAR(50)' }
+      ],
+      sampleSQL: 'SELECT withdrawal_date, description, amount FROM withdrawals ORDER BY withdrawal_date DESC LIMIT 10;'
+    },
+    {
+      tableName: 'product_returns',
+      rowCount: resolvedReturns.length,
+      columns: [
+        { name: 'id', type: 'VARCHAR(64) (PK)' },
+        { name: 'return_date', type: 'VARCHAR(20)' },
+        { name: 'party_name', type: 'VARCHAR(255)' },
+        { name: 'product_name', type: 'VARCHAR(255)' },
+        { name: 'quantity', type: 'INTEGER' },
+        { name: 'status', type: 'VARCHAR(50)' }
+      ],
+      sampleSQL: 'SELECT party_name, product_name, quantity, status FROM product_returns ORDER BY return_date DESC;'
     }
   ];
 }

@@ -6,6 +6,7 @@ import {
   LabourEntry,
   ScrapEntry,
   Worker,
+  Transaction,
 } from '../types';
 
 /**
@@ -134,6 +135,10 @@ export function computeWorkerLedgerDetails(worker: Worker) {
   let totalItemPieces = 0;
   let totalDailyWages = 0;
   let totalDailyShifts = 0;
+  let presentDays = 0;
+  let halfDays = 0;
+  let absentDays = 0;
+  let leaveDays = 0;
 
   const entries = worker.entries || [];
   const rowsWithBalance: LedgerRowWithBalance<LabourEntry>[] = entries.map(entry => {
@@ -143,13 +148,27 @@ export function computeWorkerLedgerDetails(worker: Worker) {
     totalPaid += d;
     running += c - d; // positive means workshop owes worker; negative means worker took advance
 
-    if (entry.kind === 'attendance' || c > 0) {
+    const isNonWorking =
+      entry.status === 'absent' ||
+      entry.status === 'leave' ||
+      entry.workMode === 'non_working' ||
+      entry.workMode === 'absent' ||
+      entry.workMode === 'leave';
+
+    if (entry.kind === 'attendance') {
+      if (entry.status === 'present') presentDays += 1;
+      else if (entry.status === 'half') halfDays += 1;
+      else if (entry.status === 'absent') absentDays += 1;
+      else if (entry.status === 'leave') leaveDays += 1;
+    }
+
+    if ((entry.kind === 'attendance' || c > 0) && !isNonWorking) {
       if (entry.workMode === 'product' || entry.itemName || entry.productName) {
         totalItemWages += c;
         totalItemPieces += Number(entry.units ?? entry.qty ?? 0);
-      } else if (entry.workMode === 'work_type' || entry.workType) {
+      } else if (entry.workMode === 'work_type' || entry.workType || c > 0) {
         totalDailyWages += c;
-        totalDailyShifts += Number(entry.units ?? (entry.status === 'half' ? 0.5 : 1));
+        totalDailyShifts += Number(entry.shifts ?? entry.units ?? (entry.status === 'half' ? 0.5 : 1));
       }
     }
 
@@ -160,6 +179,13 @@ export function computeWorkerLedgerDetails(worker: Worker) {
   });
 
   const netPayable = totalEarned - totalPaid;
+  const avgCostPerPiece = totalItemPieces > 0 ? totalItemWages / totalItemPieces : 0;
+  const batchSet = new Set<string>();
+  entries.forEach(entry => {
+    if (entry.batchId && entry.batchId.trim()) {
+      batchSet.add(entry.batchId.trim().toUpperCase());
+    }
+  });
 
   return {
     rowsWithBalance,
@@ -170,10 +196,285 @@ export function computeWorkerLedgerDetails(worker: Worker) {
     totalCredits: totalEarned,
     totalItemWages,
     totalItemPieces,
+    avgCostPerPiece,
+    batchIds: Array.from(batchSet),
     totalDailyWages,
     totalDailyShifts,
+    presentDays,
+    halfDays,
+    absentDays,
+    leaveDays,
     netPayable,
     netBalance: netPayable
+  };
+}
+
+export interface BatchWorkerBreakdown {
+  workerName: string;
+  workType: string;
+  rateType: Worker['rateType'];
+  cost: number;
+  pieceCost: number;
+  dailyCost: number;
+  units: number;
+  shifts: number;
+  entryCount: number;
+  sharePct: number;
+  costPerUnit: number;
+}
+
+export interface BatchOperationBreakdown {
+  id: string;
+  date: string;
+  workerName: string;
+  operation: string;
+  mode: 'piece' | 'daily';
+  units: number;
+  shifts: number;
+  cost: number;
+}
+
+export interface BatchLabourMetric {
+  batchId: string;
+  totalLaborCost: number;
+  pieceLaborCost: number;
+  dailyLaborCost: number;
+  loggedUnits: number;
+  loggedShifts: number;
+  linkedOrderUnits: number;
+  linkedOrderRevenue: number;
+  effectiveUnits: number;
+  unitSource: 'override' | 'logged' | 'order' | 'none';
+  costPerUnit: number;
+  pieceCostPerUnit: number;
+  dailyCostPerUnit: number;
+  laborShareOfRevenuePct: number;
+  workerCount: number;
+  entryCount: number;
+  lastActivityDate: string;
+  workersBreakdown: BatchWorkerBreakdown[];
+  operationsBreakdown: BatchOperationBreakdown[];
+}
+
+export interface BatchLabourAnalyticsSummary {
+  batches: BatchLabourMetric[];
+  totalBatches: number;
+  totalBatchLaborCost: number;
+  totalBatchUnits: number;
+  overallCostPerUnit: number;
+  unbatchedLaborCost: number;
+  unbatchedEntryCount: number;
+}
+
+export function computeBatchLabourMetrics(
+  workers: Worker[],
+  transactions: Transaction[] = [],
+  batchUnitOverrides: Record<string, number> = {}
+): BatchLabourAnalyticsSummary {
+  type Accumulator = {
+    batchId: string;
+    totalLaborCost: number;
+    pieceLaborCost: number;
+    dailyLaborCost: number;
+    loggedUnits: number;
+    loggedShifts: number;
+    entryCount: number;
+    lastActivityDate: string;
+    workerMap: Map<string, BatchWorkerBreakdown>;
+    operations: BatchOperationBreakdown[];
+  };
+
+  const batchMap = new Map<string, Accumulator>();
+  const orderUnitsMap = new Map<string, number>();
+  const orderRevenueMap = new Map<string, number>();
+
+  for (const tx of transactions) {
+    if (!tx.batchId || !tx.batchId.trim()) continue;
+    const key = tx.batchId.trim().toUpperCase();
+    orderUnitsMap.set(key, (orderUnitsMap.get(key) || 0) + (Number(tx.itemCount) || 0));
+    orderRevenueMap.set(key, (orderRevenueMap.get(key) || 0) + (Number(tx.total) || 0));
+  }
+
+  let unbatchedLaborCost = 0;
+  let unbatchedEntryCount = 0;
+
+  for (const w of workers) {
+    for (const entry of w.entries || []) {
+      const credit = Number(entry.credit) || 0;
+      const isNonWorking =
+        entry.status === 'absent' ||
+        entry.status === 'leave' ||
+        entry.workMode === 'non_working' ||
+        entry.workMode === 'absent' ||
+        entry.workMode === 'leave';
+
+      if (isNonWorking) continue;
+      if (entry.kind !== 'attendance' && credit <= 0) continue;
+
+      const rawBatch = entry.batchId?.trim();
+      if (!rawBatch) {
+        if (credit > 0 || entry.kind === 'attendance') {
+          unbatchedLaborCost += credit;
+          unbatchedEntryCount += 1;
+        }
+        continue;
+      }
+
+      const batchKey = rawBatch.toUpperCase();
+      let acc = batchMap.get(batchKey);
+      if (!acc) {
+        acc = {
+          batchId: batchKey,
+          totalLaborCost: 0,
+          pieceLaborCost: 0,
+          dailyLaborCost: 0,
+          loggedUnits: 0,
+          loggedShifts: 0,
+          entryCount: 0,
+          lastActivityDate: entry.date || '',
+          workerMap: new Map(),
+          operations: []
+        };
+        batchMap.set(batchKey, acc);
+      }
+
+      const isPiece = Boolean(entry.workMode === 'product' || entry.itemName || entry.productName);
+      const entryUnits = isPiece
+        ? Number(entry.outputUnits ?? entry.units ?? entry.qty ?? 0) || 0
+        : Number(entry.outputUnits ?? 0) || 0;
+      const entryShifts = isPiece
+        ? 0
+        : Number(entry.shifts ?? entry.units ?? (entry.status === 'half' ? 0.5 : 1)) || 0;
+
+      acc.totalLaborCost += credit;
+      if (isPiece) acc.pieceLaborCost += credit;
+      else acc.dailyLaborCost += credit;
+      acc.loggedUnits += entryUnits;
+      acc.loggedShifts += entryShifts;
+      acc.entryCount += 1;
+      if (entry.date && (!acc.lastActivityDate || entry.date > acc.lastActivityDate)) {
+        acc.lastActivityDate = entry.date;
+      }
+
+      let wb = acc.workerMap.get(w.name);
+      if (!wb) {
+        wb = {
+          workerName: w.name,
+          workType: w.workType || 'Workshop Labour',
+          rateType: w.rateType,
+          cost: 0,
+          pieceCost: 0,
+          dailyCost: 0,
+          units: 0,
+          shifts: 0,
+          entryCount: 0,
+          sharePct: 0,
+          costPerUnit: 0
+        };
+        acc.workerMap.set(w.name, wb);
+      }
+      wb.cost += credit;
+      if (isPiece) wb.pieceCost += credit;
+      else wb.dailyCost += credit;
+      wb.units += entryUnits;
+      wb.shifts += entryShifts;
+      wb.entryCount += 1;
+
+      acc.operations.push({
+        id: entry.id,
+        date: entry.date,
+        workerName: w.name,
+        operation:
+          entry.itemName ||
+          entry.productName ||
+          entry.itemComponents ||
+          entry.workType ||
+          entry.note ||
+          (isPiece ? 'Piece Work' : 'Daily Shift'),
+        mode: isPiece ? 'piece' : 'daily',
+        units: entryUnits,
+        shifts: entryShifts,
+        cost: credit
+      });
+    }
+  }
+
+  const batches: BatchLabourMetric[] = [];
+  let totalBatchLaborCost = 0;
+  let totalBatchUnits = 0;
+
+  batchMap.forEach(acc => {
+    const linkedOrderUnits = orderUnitsMap.get(acc.batchId) || 0;
+    const linkedOrderRevenue = orderRevenueMap.get(acc.batchId) || 0;
+    const overrideUnits = Number(batchUnitOverrides[acc.batchId]) || 0;
+
+    let effectiveUnits = 0;
+    let unitSource: BatchLabourMetric['unitSource'] = 'none';
+    if (overrideUnits > 0) {
+      effectiveUnits = overrideUnits;
+      unitSource = 'override';
+    } else if (linkedOrderUnits > 0) {
+      effectiveUnits = linkedOrderUnits;
+      unitSource = 'order';
+    } else if (acc.loggedUnits > 0) {
+      effectiveUnits = acc.loggedUnits;
+      unitSource = 'logged';
+    }
+
+    const costPerUnit = effectiveUnits > 0 ? acc.totalLaborCost / effectiveUnits : 0;
+    const pieceCostPerUnit = effectiveUnits > 0 ? acc.pieceLaborCost / effectiveUnits : 0;
+    const dailyCostPerUnit = effectiveUnits > 0 ? acc.dailyLaborCost / effectiveUnits : 0;
+    const laborShareOfRevenuePct =
+      linkedOrderRevenue > 0 ? (acc.totalLaborCost / linkedOrderRevenue) * 100 : 0;
+
+    const workersBreakdown: BatchWorkerBreakdown[] = Array.from(acc.workerMap.values())
+      .map(wb => ({
+        ...wb,
+        sharePct: acc.totalLaborCost > 0 ? (wb.cost / acc.totalLaborCost) * 100 : 0,
+        costPerUnit: effectiveUnits > 0 ? wb.cost / effectiveUnits : 0
+      }))
+      .sort((a, b) => b.cost - a.cost);
+
+    const operationsBreakdown = [...acc.operations].sort((a, b) => b.date.localeCompare(a.date));
+
+    totalBatchLaborCost += acc.totalLaborCost;
+    totalBatchUnits += effectiveUnits;
+
+    batches.push({
+      batchId: acc.batchId,
+      totalLaborCost: acc.totalLaborCost,
+      pieceLaborCost: acc.pieceLaborCost,
+      dailyLaborCost: acc.dailyLaborCost,
+      loggedUnits: acc.loggedUnits,
+      loggedShifts: acc.loggedShifts,
+      linkedOrderUnits,
+      linkedOrderRevenue,
+      effectiveUnits,
+      unitSource,
+      costPerUnit,
+      pieceCostPerUnit,
+      dailyCostPerUnit,
+      laborShareOfRevenuePct,
+      workerCount: workersBreakdown.length,
+      entryCount: acc.entryCount,
+      lastActivityDate: acc.lastActivityDate,
+      workersBreakdown,
+      operationsBreakdown
+    });
+  });
+
+  batches.sort((a, b) => b.costPerUnit - a.costPerUnit || b.totalLaborCost - a.totalLaborCost);
+
+  const overallCostPerUnit = totalBatchUnits > 0 ? totalBatchLaborCost / totalBatchUnits : 0;
+
+  return {
+    batches,
+    totalBatches: batches.length,
+    totalBatchLaborCost,
+    totalBatchUnits,
+    overallCostPerUnit,
+    unbatchedLaborCost,
+    unbatchedEntryCount
   };
 }
 

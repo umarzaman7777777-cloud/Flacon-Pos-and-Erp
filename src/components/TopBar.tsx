@@ -17,7 +17,8 @@ import {
   Trash2,
   Grid,
   AlertTriangle,
-  Printer
+  Printer,
+  Settings
 } from 'lucide-react';
 import { AppLanguage, AppTheme, PrinterSettings } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
@@ -58,6 +59,8 @@ interface TopBarProps {
   onOpenGmailVault?: () => void;
   showBlueprintGrid?: boolean;
   onToggleBlueprintGrid?: () => void;
+  onOpenSettings?: () => void;
+  isSettingsActive?: boolean;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -88,7 +91,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   recycleBinCount = 0,
   onOpenRecycleBin,
   showBlueprintGrid = false,
-  onToggleBlueprintGrid
+  onToggleBlueprintGrid,
+  onOpenSettings,
+  isSettingsActive = false
 }) => {
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
 
@@ -166,11 +171,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header className="bg-[var(--panel)] border-b border-[var(--steel-line)] relative select-none max-w-full overflow-x-hidden break-words font-mono">
       {/* Row 1: Brand Identity Header */}
-      <div className="px-3.5 sm:px-6 py-2.5 flex items-center justify-between border-b border-[var(--steel-line)]/50 bg-[var(--panel)]">
+      <div className="px-3 sm:px-6 py-2 sm:py-2.5 flex items-center justify-between border-b border-[var(--steel-line)]/50 bg-[var(--panel)]">
         <button
           type="button"
           onClick={onRefreshOverview}
-          className="flex items-center gap-2.5 sm:gap-3 text-left group transition active:scale-[0.99] focus:outline-none min-w-0"
+          className="flex items-center gap-2 sm:gap-3 text-left group transition active:scale-[0.99] focus:outline-none min-w-0"
           title={t('update_overview')}
         >
           <div className="relative flex items-center justify-center shrink-0">
@@ -178,7 +183,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <img
               src="/falcon-theme-rod-logo.svg"
               alt="Falcon Rod Maker"
-              className="relative z-10 h-8 sm:h-9 w-auto object-contain select-none animate-logo-glow transition-transform duration-200 group-hover:scale-105 drop-shadow-[0_2px_10px_rgba(245,183,0,0.35)]"
+              className="relative z-10 h-7 sm:h-9 w-auto object-contain select-none animate-logo-glow transition-transform duration-200 group-hover:scale-105 drop-shadow-[0_2px_10px_rgba(245,183,0,0.35)]"
             />
           </div>
           <div className="flex flex-col min-w-0">
@@ -197,10 +202,10 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Row 2: Streamlined Quick Action Bar (Wraps cleanly on small phones so DB/LIVE/Printer never clip) */}
-      <div className="px-2.5 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 bg-[var(--panel-raised)]/35">
+      {/* Row 2: Single-Line Quick Action Bar (Compact on mobile so it stays on 1 clean line) */}
+      <div className="px-2 sm:px-6 py-1.5 flex flex-nowrap items-center justify-between gap-1 sm:gap-2 bg-[var(--panel-raised)]/35 overflow-x-auto no-scrollbar">
         {/* Left Side: Navigation & Core Operations */}
-        <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
+        <div className="flex flex-nowrap items-center gap-[3px] sm:gap-1.5 shrink-0">
           {/* Menu button */}
           {onToggleMenu && (
             <button
@@ -208,10 +213,11 @@ export const TopBar: React.FC<TopBarProps> = ({
               id="btn-toggle-main-menu"
               onClick={onToggleMenu}
               title="Toggle Menu"
-              className="flex items-center gap-1 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] hover:border-amber-400 transition active:scale-95 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              aria-label="Toggle Menu"
+              className="flex items-center justify-center gap-1 w-[26px] sm:w-auto h-7 sm:h-8 px-0 sm:px-2.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] hover:border-amber-400 transition active:scale-95 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Menu size={14} />
-              <span className="hidden xs:inline">Menu</span>
+              <Menu size={13} />
+              <span className="hidden sm:inline">Menu</span>
             </button>
           )}
 
@@ -221,10 +227,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             id="btn-header-lock-screen"
             onClick={onLock}
             title="Lock Terminal"
-            className="flex items-center gap-1 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-400 font-bold text-xs transition active:scale-95 cursor-pointer shadow-xs whitespace-nowrap shrink-0"
+            aria-label="Lock Terminal"
+            className="flex items-center justify-center gap-1 w-[26px] sm:w-auto h-7 sm:h-8 px-0 sm:px-2.5 rounded-lg border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-400 font-bold text-xs transition active:scale-95 cursor-pointer shadow-xs whitespace-nowrap shrink-0"
           >
             <Lock size={12} className="text-red-400 shrink-0" />
-            <span className="uppercase tracking-wider">Lock</span>
+            <span className="hidden sm:inline uppercase tracking-wider">Lock</span>
           </button>
 
           {/* Voice Assistant Mic */}
@@ -232,9 +239,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onOpenVoice}
             title="Voice Assistant (Urdu & English)"
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
+            aria-label="Voice Assistant"
+            className="w-[26px] h-7 sm:w-8 sm:h-8 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
           >
-            <Mic size={14} className="text-amber-400" />
+            <Mic size={13} className="text-amber-400" />
           </button>
 
           {/* Global Search */}
@@ -242,9 +250,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onOpenSearch}
             title={t('search_everything')}
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-amber-400 text-zinc-300 hover:text-white flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
+            aria-label="Global Search"
+            className="w-[26px] h-7 sm:w-8 sm:h-8 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-amber-400 text-zinc-300 hover:text-white flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
           >
-            <Search size={13} />
+            <Search size={12.5} />
           </button>
 
           {/* Theme Switcher */}
@@ -252,9 +261,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onToggleTheme}
             title="Switch theme"
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-amber-400 text-zinc-300 hover:text-white flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
+            aria-label="Switch theme"
+            className="w-[26px] h-7 sm:w-8 sm:h-8 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-amber-400 text-zinc-300 hover:text-white flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
           >
-            {theme === 'dark' ? <Moon size={13} /> : <Sun size={13} className="text-amber-400" />}
+            {theme === 'dark' ? <Moon size={12.5} /> : <Sun size={12.5} className="text-amber-400" />}
           </button>
 
           {/* Blueprint Grid ON / OFF */}
@@ -264,29 +274,31 @@ export const TopBar: React.FC<TopBarProps> = ({
               id="topbar-grid-toggle-btn"
               onClick={onToggleBlueprintGrid}
               title={showBlueprintGrid ? 'Grid: ON' : 'Grid: OFF'}
-              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg border flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer ${
+              aria-label="Toggle Blueprint Grid"
+              className={`w-[26px] h-7 sm:w-8 sm:h-8 rounded-lg border flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer ${
                 showBlueprintGrid
                   ? 'border-sky-400 bg-sky-950/70 text-sky-300 shadow-xs'
                   : 'border-[var(--steel-line)] bg-[var(--panel-raised)] text-zinc-400 hover:text-white'
               }`}
             >
-              <Grid size={13} />
+              <Grid size={12.5} />
             </button>
           )}
         </div>
 
         {/* Right Side: Status Badges, Notifications & Hardware Printer */}
-        <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 ml-auto justify-end">
+        <div className="flex flex-nowrap items-center gap-[3px] sm:gap-1.5 ml-auto justify-end shrink-0">
           {/* Notifications Button */}
           <button
             type="button"
             onClick={onOpenNotifications}
             title={t('nav_notifications')}
-            className="relative w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-amber-400 text-zinc-300 hover:text-white flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
+            aria-label={t('nav_notifications')}
+            className="relative w-[26px] h-7 sm:w-8 sm:h-8 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-amber-400 text-zinc-300 hover:text-white flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
           >
-            <Bell size={13} />
+            <Bell size={12.5} />
             {notificationCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white font-mono text-[9px] font-bold flex items-center justify-center">
+              <span className="absolute -top-1 -right-1 min-w-3.5 h-3.5 sm:min-w-4 sm:h-4 px-1 rounded-full bg-red-500 text-white font-mono text-[8.5px] sm:text-[9px] font-bold flex items-center justify-center">
                 {notificationCount > 99 ? '99+' : notificationCount}
               </span>
             )}
@@ -297,11 +309,12 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onOpenRecycleBin}
             title="Recycle Bin (Recovery)"
-            className="relative w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-rose-400 text-zinc-300 hover:text-white flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
+            aria-label="Recycle Bin"
+            className="relative w-[26px] h-7 sm:w-8 sm:h-8 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-rose-400 text-zinc-300 hover:text-white flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer"
           >
-            <Trash2 size={13} className={recycleBinCount > 0 ? 'text-rose-400' : 'text-zinc-400'} />
+            <Trash2 size={12.5} className={recycleBinCount > 0 ? 'text-rose-400' : 'text-zinc-400'} />
             {recycleBinCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-rose-600 text-white font-mono text-[9px] font-bold flex items-center justify-center shadow-xs">
+              <span className="absolute -top-1 -right-1 min-w-3.5 h-3.5 sm:min-w-4 sm:h-4 px-1 rounded-full bg-rose-600 text-white font-mono text-[8.5px] sm:text-[9px] font-bold flex items-center justify-center shadow-xs">
                 {recycleBinCount}
               </span>
             )}
@@ -313,7 +326,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             id="topbar-cloud-sync-btn"
             onClick={onOpenSyncModal}
             title="Terminal DB: Multi-device sync"
-            className={`flex items-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border text-[10px] font-bold uppercase transition cursor-pointer active:scale-95 shrink-0 ${
+            className={`flex items-center gap-1 sm:gap-1.5 h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-lg border text-[9.5px] sm:text-[10px] font-bold uppercase transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${
               syncState === 'synced'
                 ? 'border-indigo-500/40 bg-indigo-950/40 text-indigo-300 hover:border-indigo-400'
                 : syncState === 'syncing'
@@ -321,9 +334,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'border-[var(--steel-line)] bg-[var(--panel-raised)] text-zinc-400'
             }`}
           >
-            <Database size={11} className="text-indigo-400 shrink-0" />
+            <Database size={10.5} className="text-indigo-400 shrink-0" />
             <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              className={`hidden sm:inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
                 syncState === 'synced' ? 'bg-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.7)]' : 'bg-amber-400'
               }`}
             />
@@ -336,7 +349,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             id="topbar-workspace-sync-btn"
             onClick={onOpenWorkspaceModal}
             title={workspaceTooltip || 'Google Workspace Sync (Drive & Sheets)'}
-            className={`flex items-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border text-[10px] font-bold uppercase transition cursor-pointer active:scale-95 shrink-0 ${
+            className={`flex items-center gap-1 sm:gap-1.5 h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-lg border text-[9.5px] sm:text-[10px] font-bold uppercase transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${
               googleState === 'warning'
                 ? 'border-rose-500/80 bg-rose-950/60 text-rose-300'
                 : googleState === 'live'
@@ -345,22 +358,22 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             {googleState === 'warning' ? (
-              <AlertTriangle size={12} className="text-rose-400 shrink-0" />
+              <AlertTriangle size={11} className="text-rose-400 shrink-0" />
             ) : googleState === 'syncing' || isSyncing ? (
-              <RefreshCw size={11} className="text-amber-400 animate-spin shrink-0" />
+              <RefreshCw size={10.5} className="text-amber-400 animate-spin shrink-0" />
             ) : googleState === 'live' ? (
-              <Cloud size={11} className="text-emerald-400 shrink-0" />
+              <Cloud size={10.5} className="text-emerald-400 shrink-0" />
             ) : (
-              <CloudOff size={11} className="text-amber-400 shrink-0" />
+              <CloudOff size={10.5} className="text-amber-400 shrink-0" />
             )}
 
             <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              className={`hidden sm:inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
                 googleState === 'live' ? 'bg-emerald-400 shadow-[0_0_6px_rgba(16,185,129,0.8)]' : 'bg-amber-400'
               }`}
             />
 
-            <span className="font-black text-[9.5px]">
+            <span className="font-black text-[9px] sm:text-[9.5px]">
               {googleState === 'live' ? 'LIVE' : googleState === 'warning' ? 'RE-AUTH' : 'SYNC'}
             </span>
 
@@ -378,28 +391,46 @@ export const TopBar: React.FC<TopBarProps> = ({
             id="topbar-printer-status-btn"
             onClick={onOpenPrinterConfig}
             title={printerTooltip}
-            className={`flex items-center gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border text-[10px] font-bold uppercase transition cursor-pointer active:scale-95 shrink-0 ${
+            className={`flex items-center gap-1 sm:gap-1.5 h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-lg border text-[9.5px] sm:text-[10px] font-bold uppercase transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${
               isPrinterConfigActive
                 ? 'border-amber-400 bg-amber-500/15 text-amber-400'
                 : 'border-[var(--steel-line)] bg-[var(--panel-raised)] text-zinc-300 hover:border-amber-400'
             }`}
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              className={`hidden sm:inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
                 isPrinterReady ? 'bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.8)]' : 'bg-amber-400'
               }`}
             />
             {isBluetooth ? (
-              <Bluetooth size={11} className={isPrinterReady ? 'text-sky-400' : 'text-amber-400'} />
+              <Bluetooth size={10.5} className={isPrinterReady ? 'text-sky-400' : 'text-amber-400'} />
             ) : isWifi ? (
-              <Wifi size={11} className={isPrinterReady ? 'text-emerald-400' : 'text-amber-400'} />
+              <Wifi size={10.5} className={isPrinterReady ? 'text-emerald-400' : 'text-amber-400'} />
             ) : (
-              <Usb size={11} className="text-zinc-400" />
+              <Usb size={10.5} className="text-zinc-400" />
             )}
             <span className="font-bold">
               {printerBadgeLabel}
             </span>
           </button>
+
+          {/* Quick System Settings Button */}
+          {onOpenSettings && (
+            <button
+              type="button"
+              id="topbar-settings-btn"
+              onClick={onOpenSettings}
+              title={t('nav_settings') || 'System Settings'}
+              aria-label={t('nav_settings') || 'System Settings'}
+              className={`w-[26px] h-7 sm:w-8 sm:h-8 rounded-lg border flex items-center justify-center transition active:scale-95 shrink-0 cursor-pointer ${
+                isSettingsActive
+                  ? 'border-[var(--yellow)] bg-[var(--yellow)] text-black shadow-xs'
+                  : 'border-[var(--steel-line)] bg-[var(--panel-raised)] text-[var(--text-dim)] hover:border-[var(--yellow)] hover:text-[var(--yellow)]'
+              }`}
+            >
+              <Settings size={13} />
+            </button>
+          )}
         </div>
       </div>
     </header>

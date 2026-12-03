@@ -55,9 +55,14 @@ export const GmailCloudVaultModal: React.FC<GmailCloudVaultModalProps> = ({
   if (isOpen === false) return null;
 
   const txnCount = appState?.transactions?.length || 0;
-  const custCount = appState?.customerLedgers?.length || 0;
+  const custCount = Array.isArray(appState?.customerLedgers)
+    ? appState.customerLedgers.length
+    : Object.keys(appState?.customerLedgers || {}).length;
   const prodCount = appState?.products?.length || 0;
-  const workerCount = appState?.workers?.length || appState?.labourWorkers?.length || 0;
+  const workerCount =
+    (appState?.workers?.length || 0) > 0
+      ? appState!.workers.length
+      : appState?.labourWorkers?.length || 0;
   const binCount = appState?.recycleBin?.length || 0;
 
   const handleTriggerSync = () => {
