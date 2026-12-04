@@ -186,11 +186,11 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
   const paperSpec = PAPER_SIZE_SPECS[pageSetup.paperSize] || PAPER_SIZE_SPECS.a4;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-5 font-mono">
-      <div className="w-full max-w-3xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[94vh] animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-5 font-mono overflow-y-auto">
+      <div className="w-full max-w-3xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] my-auto animate-in fade-in zoom-in-95 duration-150">
         
         {/* Modal Top Bar */}
-        <div className="p-3 sm:p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between flex-wrap gap-2.5">
+        <div className="p-3 sm:p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between flex-wrap gap-2.5 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)]">
               <FileText size={18} />
@@ -381,7 +381,7 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
         </div>
 
         {/* Formatted Invoice Preview Scrollable Container */}
-        <div className="overflow-y-auto p-3 sm:p-6 space-y-4 sm:space-y-5 text-xs bg-[var(--bg)]">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-3 sm:p-6 space-y-4 sm:space-y-5 text-xs bg-[var(--bg)]">
           
           {/* Paper / Sheet Container */}
           <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl shadow-lg p-3 sm:p-8 space-y-5">
@@ -499,8 +499,8 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
             </div>
 
             {/* Line Items Table */}
-            <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto max-w-full ledger-scroll-container">
-              <table className="w-full text-left border-collapse text-xs min-w-[560px]">
+            <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell p-2 sm:p-0">
+              <table className="w-full text-left border-collapse text-xs sm:min-w-[560px] ledger-responsive-table">
                 <thead>
                   <tr className="bg-[var(--panel-raised)] border-b border-[var(--steel-line)] text-[10px] font-bold text-[var(--yellow)] uppercase tracking-wider">
                     <th className="py-2.5 px-3 w-8">#</th>
@@ -515,11 +515,13 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
                 <tbody className="divide-y divide-[var(--steel-line)]">
                   {items.map((item, idx) => (
                     <tr key={idx} className="hover:bg-[var(--panel-raised)]/50 transition">
-                      <td className="py-2.5 px-3 text-[var(--text-dim)]">{idx + 1}</td>
-                      <td className="py-2.5 px-3 font-semibold text-[var(--text)]">
+                      <td className="py-2.5 px-3 text-[var(--text-dim)] tabular-nums" data-label="Item #" data-card-role="header-row">
+                        <span>#{idx + 1}</span>
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-[var(--text)]" data-label="Product Description" data-card-role="primary">
                         <div>{item.name}</div>
                         {(item.batchId || item.trackingNumber) && (
-                          <div className="flex items-center gap-1.5 mt-0.5 text-[9px] font-mono font-normal">
+                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[9px] font-mono font-normal">
                             {item.batchId && (
                               <span className="px-1.5 py-0.5 rounded bg-[var(--yellow)]/10 text-[var(--yellow)] border border-[var(--yellow)]/20">
                                 Batch: {item.batchId}
@@ -533,11 +535,21 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-[var(--text-dim)]">{item.size || '-'}</td>
-                      <td className="py-2.5 px-3 text-[var(--text-dim)]">{item.color || '-'}</td>
-                      <td className="py-2.5 px-3 text-right font-bold text-[var(--text)]">{item.qty}</td>
-                      <td className="py-2.5 px-3 text-right text-[var(--text-dim)]">{fmt(item.rate)}</td>
-                      <td className="py-2.5 px-3 text-right font-bold text-[var(--yellow)]">{fmt(item.total)}</td>
+                      <td className="py-2.5 px-3 text-[var(--text-dim)]" data-label="Size" data-card-role="metric">
+                        <span>{item.size || '-'}</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-[var(--text-dim)]" data-label="Color" data-card-role="metric">
+                        <span>{item.color || '-'}</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-bold text-[var(--text)] tabular-nums whitespace-nowrap" data-label="Qty" data-card-role="metric">
+                        <span>{item.qty}</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-[var(--text-dim)] tabular-nums whitespace-nowrap" data-label="Rate" data-card-role="metric">
+                        <span>{fmt(item.rate)}</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-bold text-[var(--yellow)] tabular-nums whitespace-nowrap" data-label="Total" data-card-role="metric">
+                        <span>{fmt(item.total)}</span>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -647,7 +659,7 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="p-3 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex items-center justify-between flex-wrap gap-2">
+        <div className="p-3 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex items-center justify-between flex-wrap gap-2 shrink-0">
           <div className="text-[11px] text-[var(--text-dim)] flex items-center gap-2">
             <span>Setup: <strong className="text-[var(--text)] uppercase">{paperSpec.name} ({pageSetup.orientation})</strong></span>
             <button

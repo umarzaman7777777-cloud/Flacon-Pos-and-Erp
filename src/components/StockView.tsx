@@ -1042,8 +1042,8 @@ export const StockView: React.FC<StockViewProps> = ({
 
       {/* Quick Restock Modal for Finished Goods */}
       {quickRestockProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-          <div className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 sm:p-6 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-md max-w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 sm:p-6 shadow-2xl space-y-4">
             <div>
               <h3 className="font-serif font-bold text-base sm:text-lg text-[var(--text)] font-sans">
                 Restock {quickRestockProduct.name}
@@ -1093,8 +1093,8 @@ export const StockView: React.FC<StockViewProps> = ({
 
       {/* Set Product Custom Threshold Modal */}
       {editingThresholdProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-          <div className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-md max-w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-4">
             <div>
               <h3 className="font-serif font-bold text-base sm:text-lg text-[var(--text)] font-sans">
                 Set Alert Threshold
@@ -1140,8 +1140,8 @@ export const StockView: React.FC<StockViewProps> = ({
 
       {/* Stock Adjustment Modal */}
       {adjustModalItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-          <div className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-md max-w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-4">
             <div>
               <h3 className="font-serif font-bold text-base sm:text-lg text-[var(--text)] mb-1 font-sans">
                 Adjust {adjustModalItem.name}

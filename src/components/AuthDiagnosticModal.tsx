@@ -47,6 +47,7 @@ export const AuthDiagnosticModal: React.FC<AuthDiagnosticModalProps> = ({
   const [isProbingRedirect, setIsProbingRedirect] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
 
   // Auto-run diagnostic suite on open
@@ -137,12 +138,11 @@ export const AuthDiagnosticModal: React.FC<AuthDiagnosticModalProps> = ({
   };
 
   const handlePurgeTokens = async () => {
-    if (window.confirm('Clear all stored Google OAuth tokens and reset auth state to clean offline mode?')) {
-      await purgeAndResetAllGoogleTokens();
-      setResetNotice('✓ Auth tokens cleared. Terminal restored to pristine state.');
-      setTimeout(() => setResetNotice(null), 3000);
-      handleRunDiagnostics();
-    }
+    setConfirmPurge(false);
+    await purgeAndResetAllGoogleTokens();
+    setResetNotice('✓ Auth tokens cleared. Terminal restored to pristine state.');
+    setTimeout(() => setResetNotice(null), 3000);
+    handleRunDiagnostics();
   };
 
   const toggleStep = (id: string) => {
@@ -152,8 +152,8 @@ export const AuthDiagnosticModal: React.FC<AuthDiagnosticModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl bg-[var(--panel)] border border-[var(--steel-line)] shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200">
+      <div className="relative w-full max-w-3xl max-h-[92dvh] my-auto flex flex-col rounded-2xl bg-[var(--panel)] border border-[var(--steel-line)] shadow-2xl overflow-hidden">
         
         {/* Header */}
         <div className="px-5 py-4 border-b border-[var(--steel-line)] flex items-center justify-between gap-3 bg-[var(--panel-raised)] shrink-0">
@@ -252,14 +252,34 @@ export const AuthDiagnosticModal: React.FC<AuthDiagnosticModalProps> = ({
               <span>JSON</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handlePurgeTokens}
-              className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 flex items-center gap-1 transition cursor-pointer"
-              title="Reset all tokens to clean state"
-            >
-              <span>Reset Cache</span>
-            </button>
+            {confirmPurge ? (
+              <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40">
+                <span className="text-[11px] font-bold text-rose-300">Clear tokens?</span>
+                <button
+                  type="button"
+                  onClick={handlePurgeTokens}
+                  className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px] cursor-pointer whitespace-nowrap"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmPurge(false)}
+                  className="px-2 py-0.5 rounded bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] text-[10px] cursor-pointer whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmPurge(true)}
+                className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                title="Reset all tokens to clean state"
+              >
+                <span>Reset Cache</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -271,7 +291,7 @@ export const AuthDiagnosticModal: React.FC<AuthDiagnosticModalProps> = ({
         )}
 
         {/* Scrollable Content Body */}
-        <div className="p-5 overflow-y-auto space-y-4">
+        <div className="p-5 flex-1 min-h-0 overflow-y-auto overscroll-y-contain space-y-4">
           
           {/* Redirect Callback Diagnostic Live Banner */}
           {redirectProbeResult && (

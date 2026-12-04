@@ -257,10 +257,10 @@ export const PrintPreviewModal: React.FC = () => {
       aria-modal="true"
       aria-label="Print preview document"
       onClick={() => setDetail(null)}
-      className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-xs font-mono animate-in fade-in duration-150"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-xs font-mono overflow-y-auto animate-in fade-in duration-150"
     >
       <div
-        className={`w-full ${modalWidthClass} overflow-x-hidden break-words max-h-[95vh] flex flex-col rounded-2xl bg-[var(--panel)] border border-[var(--steel-line)] shadow-2xl overflow-hidden`}
+        className={`w-full ${modalWidthClass} overflow-x-hidden break-words max-h-[94dvh] my-auto flex flex-col rounded-2xl bg-[var(--panel)] border border-[var(--steel-line)] shadow-2xl overflow-hidden`}
         onClick={e => e.stopPropagation()}
       >
         {/* Header Bar */}
@@ -380,7 +380,7 @@ export const PrintPreviewModal: React.FC = () => {
         )}
 
         {/* Live Document Preview Viewer */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-900/60 flex justify-center items-start">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-4 sm:p-6 bg-slate-900/60 flex justify-center items-start">
           <div className={`w-full ${paperFrameClass} bg-white rounded-lg shadow-xl overflow-hidden border border-slate-300 transition-all duration-200`}>
             <iframe
               ref={iframeRef}
@@ -391,7 +391,7 @@ export const PrintPreviewModal: React.FC = () => {
         </div>
 
         {/* Footer info note */}
-        <div className="px-4 py-2 border-t border-[var(--steel-line)] bg-[var(--panel-raised)] text-[11px] text-[var(--text-dim)] flex items-center justify-between gap-2 flex-wrap">
+        <div className="px-4 py-2 border-t border-[var(--steel-line)] bg-[var(--panel-raised)] text-[11px] text-[var(--text-dim)] flex items-center justify-between gap-2 flex-wrap shrink-0">
           <span className="flex items-center gap-1.5">
             <FileText size={12} className="text-amber-400 shrink-0" />
             <span>

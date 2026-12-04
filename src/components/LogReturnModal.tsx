@@ -195,8 +195,8 @@ export const LogReturnModal: React.FC<LogReturnModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-      <div className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl max-h-[92vh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono overflow-y-auto">
+      <div className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
         <div className="flex items-center justify-between mb-3">
           <h3 className="font-serif font-bold text-base text-[var(--text)] font-sans">
             {t('log_return')}

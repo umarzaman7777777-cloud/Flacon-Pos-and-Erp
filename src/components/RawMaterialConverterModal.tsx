@@ -561,8 +561,8 @@ export const RawMaterialConverterModal: React.FC<RawMaterialConverterModalProps>
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-5 backdrop-blur-xs font-mono">
-      <div className="w-full max-w-lg bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-5 shadow-2xl animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-5 backdrop-blur-xs font-mono overflow-y-auto">
+      <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-5 shadow-2xl animate-in fade-in duration-150">
         {content}
       </div>
     </div>

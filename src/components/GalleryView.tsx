@@ -3407,9 +3407,9 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
               </div>
             </div>
           ) : exportViewMode === 'table' ? (
-            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs font-mono">
+            <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl overflow-hidden ledger-card-shell p-2 sm:p-0">
+              <div className="overflow-x-auto max-w-full">
+                <table className="w-full text-left border-collapse text-xs font-mono sm:min-w-[760px] ledger-responsive-table">
                   <thead className="bg-[var(--panel-raised)] border-b border-[var(--steel-line)] text-[11px] uppercase text-[var(--text-dim)]">
                     <tr>
                       <th className="py-3 px-3 w-10">
@@ -3445,7 +3445,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                             isSelected ? 'bg-[var(--yellow)]/5' : ''
                           }`}
                         >
-                          <td className="py-2.5 px-3">
+                          <td className="py-2.5 px-3" data-label="Select" data-card-role="checkbox">
                             <button
                               type="button"
                               onClick={() => toggleSelectExport(item.id)}
@@ -3454,29 +3454,35 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                               {isSelected ? <CheckSquare size={14} className="text-[var(--yellow)]" /> : <Square size={14} />}
                             </button>
                           </td>
-                          <td className="py-2.5 px-3 max-w-[260px]">
+                          <td className="py-2.5 px-3 sm:max-w-[260px]" data-label="Document & Filename" data-card-role="primary">
                             <button
                               type="button"
                               onClick={() => handleOpenPreview(item)}
-                              className="text-left hover:text-[var(--yellow)] transition cursor-pointer block w-full"
+                              className="text-left hover:text-[var(--yellow)] transition cursor-pointer block w-full min-w-0"
                             >
                               <div className="font-serif font-bold text-[var(--text)] truncate">{item.title}</div>
                               <div className="text-[11px] text-[var(--text-dim)] truncate">{item.fileName}</div>
                             </button>
                           </td>
-                          <td className="py-2.5 px-3 uppercase font-bold text-[var(--yellow)]">{item.format}</td>
-                          <td className="py-2.5 px-3 capitalize text-[var(--text)]">{item.category}</td>
-                          <td className="py-2.5 px-3 text-right text-[var(--text-dim)]">
-                            {item.fileSize || `${Math.round(parseFileSizeKb(item))} KB`}
-                            {item.recordCount !== undefined ? ` · ${item.recordCount} rows` : ''}
+                          <td className="py-2.5 px-3 uppercase font-bold text-[var(--yellow)]" data-label="Format" data-card-role="metric">
+                            <span>{item.format}</span>
                           </td>
-                          <td className="py-2.5 px-3 text-right font-bold text-[var(--green)]">
-                            {item.totalAmount !== undefined ? `Rs ${fmt(item.totalAmount)}` : '—'}
+                          <td className="py-2.5 px-3 capitalize text-[var(--text)]" data-label="Category" data-card-role="metric">
+                            <span>{item.category}</span>
                           </td>
-                          <td className="py-2.5 px-3 text-[var(--text-dim)] whitespace-nowrap">
-                            {new Date(item.createdAt).toLocaleDateString()}
+                          <td className="py-2.5 px-3 text-right text-[var(--text-dim)]" data-label="Size / Rows" data-card-role="metric">
+                            <span>
+                              {item.fileSize || `${Math.round(parseFileSizeKb(item))} KB`}
+                              {item.recordCount !== undefined ? ` · ${item.recordCount} rows` : ''}
+                            </span>
                           </td>
-                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <td className="py-2.5 px-3 text-right font-bold text-[var(--green)] tabular-nums whitespace-nowrap" data-label="Amount" data-card-role="metric">
+                            <span>{item.totalAmount !== undefined ? `Rs ${fmt(item.totalAmount)}` : '—'}</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-[var(--text-dim)] whitespace-nowrap tabular-nums" data-label="Created" data-card-role="metric">
+                            <span>{new Date(item.createdAt).toLocaleDateString()}</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap" data-label="Actions" data-card-role="actions">
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
@@ -3674,13 +3680,13 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       {selectedProduct && (
         <div
           onClick={() => setSelectedProduct(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-2xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            className="w-full max-w-2xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] my-auto"
           >
-            <div className="p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between">
+            <div className="p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)]">
                   <FileText size={16} />
@@ -3702,7 +3708,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto space-y-5">
+            <div className="p-5 flex-1 min-h-0 overflow-y-auto overscroll-y-contain space-y-5">
               {(() => {
                 const detailSpec = customBlueprints[selectedProduct.id] || selectedProduct.blueprintSpecs;
                 return (
@@ -3764,7 +3770,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
               </div>
             </div>
 
-            <div className="p-4 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex items-center justify-between gap-2 flex-wrap">
+            <div className="p-4 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex items-center justify-between gap-2 flex-wrap shrink-0">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -3821,13 +3827,13 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       {previewItem && (
         <div
           onClick={() => setPreviewItem(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 overflow-y-auto"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-4xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+            className="w-full max-w-4xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] my-auto"
           >
-            <div className="p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between gap-4">
+            <div className="p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between gap-4 shrink-0">
               <div className="min-w-0">
                 <h3 className="font-serif font-bold text-base text-[var(--text)] line-clamp-1">
                   [{previewItem.format.toUpperCase()}] {previewItem.title}
@@ -4075,11 +4081,11 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       {itemToDelete && (
         <div
           onClick={() => setItemToDelete(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans overflow-y-auto"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
+            className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
           >
             <div className="flex items-center gap-3 text-[var(--red)]">
               <AlertTriangle size={20} />
@@ -4116,11 +4122,11 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       {showBulkDeleteConfirm && (
         <div
           onClick={() => setShowBulkDeleteConfirm(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans overflow-y-auto"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
+            className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
           >
             <div className="flex items-center gap-3 text-[var(--red)]">
               <Trash2 size={20} />
@@ -4157,11 +4163,11 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       {showClearAllConfirm && (
         <div
           onClick={() => setShowClearAllConfirm(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans overflow-y-auto"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
+            className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
           >
             <div className="flex items-center gap-3 text-[var(--red)]">
               <Trash2 size={20} />

@@ -68,11 +68,11 @@ export const TerminalSyncModal: React.FC<TerminalSyncModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 font-mono">
-      <div className="w-full max-w-lg max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 font-mono overflow-y-auto">
+      <div className="w-full max-w-lg max-w-full max-h-[92dvh] overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col my-auto animate-in fade-in zoom-in-95 duration-150">
         
         {/* Header */}
-        <div className="p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between">
+        <div className="p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
             <div className="bg-white rounded-xl p-1 px-2 shadow-xs border border-slate-200/80 flex items-center justify-center shrink-0">
               <img
@@ -108,7 +108,7 @@ export const TerminalSyncModal: React.FC<TerminalSyncModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="p-5 space-y-5 text-xs">
+        <div className="p-5 space-y-5 text-xs flex-1 min-h-0 overflow-y-auto overscroll-y-contain">
           
           {/* Status Banner */}
           <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-between">

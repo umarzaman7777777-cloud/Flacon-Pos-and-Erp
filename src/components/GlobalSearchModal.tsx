@@ -11,11 +11,12 @@ import {
   Trash2,
   X,
   Sparkles,
+  GitBranch,
 } from 'lucide-react';
 import { AppState, AppView } from '../types';
 import { fmt } from '../utils/helpers';
 
-export type RecentSearchType = 'product' | 'customer' | 'transaction' | 'painter' | 'worker' | 'query';
+export type RecentSearchType = 'product' | 'customer' | 'transaction' | 'painter' | 'worker' | 'batch' | 'query';
 
 export interface RecentSearchEntry {
   id: string;
@@ -279,8 +280,60 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       )
     : [];
 
+  const batchMatches = useMemo(() => {
+    if (!q) return [];
+    const map = new Map<string, { batchId: string; parties: Set<string>; orderCount: number; ledgerCount: number }>();
+    const addBatch = (rawId: string | undefined, party?: string, isOrder?: boolean) => {
+      const clean = (rawId || '').trim().toUpperCase();
+      if (!clean) return;
+      let item = map.get(clean);
+      if (!item) {
+        item = { batchId: clean, parties: new Set<string>(), orderCount: 0, ledgerCount: 0 };
+        map.set(clean, item);
+      }
+      if (party) item.parties.add(party);
+      if (isOrder) item.orderCount += 1;
+      else item.ledgerCount += 1;
+    };
+
+    (appState.transactions || []).forEach(t => {
+      if (t.batchId) addBatch(t.batchId, t.factory || 'Walk-in', true);
+    });
+    workerList.forEach((w: any) => {
+      (w.entries || []).forEach((e: any) => addBatch(e.batchId, w.name, false));
+    });
+    (appState.painters || []).forEach(p => {
+      (p.entries || []).forEach(e => addBatch(e.batchId, p.name, false));
+    });
+    (appState.rawSuppliers || []).forEach(s => {
+      (s.entries || []).forEach(e => addBatch(e.batchId, s.name, false));
+    });
+    (appState.customerLedgers || []).forEach(cl => {
+      (cl.entries || []).forEach(e => addBatch(e.batchId, cl.name, false));
+    });
+
+    return Array.from(map.values())
+      .filter(b => b.batchId.toLowerCase().includes(q) || Array.from(b.parties).some(p => p.toLowerCase().includes(q)))
+      .slice(0, 8);
+  }, [q, appState.transactions, appState.painters, appState.rawSuppliers, appState.customerLedgers, workerList]);
+
+  const handleSelectBatch = (batchId: string, subtitle: string) => {
+    recordRecentSearch({
+      id: `batch-${batchId}`,
+      type: 'batch',
+      title: batchId,
+      subtitle,
+      badgeLabel: 'Batch',
+      view: 'batch_tracking',
+      detailId: batchId
+    });
+    onNavigate('batch_tracking', batchId);
+    onClose();
+  };
+
   const totalResults =
     orderMatches.length +
+    batchMatches.length +
     productMatches.length +
     factoryMatches.length +
     painterMatches.length +
@@ -338,6 +391,12 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             <Users size={15} />
           </div>
         );
+      case 'batch':
+        return (
+          <div className="w-8 h-8 rounded-lg bg-[var(--yellow)]/10 border border-[var(--yellow)]/30 flex items-center justify-center shrink-0 text-[var(--yellow)]">
+            <GitBranch size={15} />
+          </div>
+        );
       case 'query':
       default:
         return (
@@ -360,6 +419,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         return 'bg-orange-500/15 text-orange-300 border-orange-500/30';
       case 'worker':
         return 'bg-blue-500/15 text-blue-300 border-blue-500/30';
+      case 'batch':
+        return 'bg-amber-500/15 text-[var(--yellow)] border-amber-500/30';
       case 'query':
       default:
         return 'bg-zinc-500/15 text-zinc-300 border-zinc-500/30';
@@ -371,11 +432,11 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       onClick={e => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/80 backdrop-blur-sm p-4 pt-12 sm:pt-20 font-mono transition-opacity"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/80 backdrop-blur-sm p-4 pt-12 sm:pt-20 font-mono overflow-y-auto transition-opacity"
     >
-      <div className="w-full max-w-2xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
+      <div className="w-full max-w-2xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[84dvh]">
         {/* Search input header */}
-        <div className="p-4 border-b border-[var(--steel-line)] flex items-center gap-3 bg-[var(--panel-raised)]">
+        <div className="p-4 border-b border-[var(--steel-line)] flex items-center gap-3 bg-[var(--panel-raised)] shrink-0">
           <Search size={20} className="text-[var(--yellow)] shrink-0" />
           <input
             ref={inputRef}
@@ -409,7 +470,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         </div>
 
         {/* Results Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-4 space-y-4 text-xs">
           {!q ? (
             /* Recent Searches & Shortcuts View when input is empty */
             <div className="space-y-4">
@@ -629,6 +690,34 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                         </span>
                       </div>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Production Batches */}
+              {batchMatches.length > 0 && (
+                <div>
+                  <div className="text-[10px] uppercase font-bold text-[var(--yellow)] mb-2 flex items-center gap-1.5">
+                    <GitBranch size={12} />
+                    <span>Production Batches ({batchMatches.length})</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {batchMatches.map(b => {
+                      const sub = `${b.orderCount} orders · ${b.ledgerCount} ledger rows${b.parties.size > 0 ? ` · ${Array.from(b.parties).slice(0, 2).join(', ')}` : ''}`;
+                      return (
+                        <div
+                          key={b.batchId}
+                          onClick={() => handleSelectBatch(b.batchId, sub)}
+                          className="p-2.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] cursor-pointer flex items-center justify-between transition"
+                        >
+                          <div>
+                            <div className="font-bold font-mono text-[var(--yellow)]">{b.batchId}</div>
+                            <div className="text-[10px] text-[var(--text-dim)]">{sub}</div>
+                          </div>
+                          <ArrowRight size={14} className="text-[var(--yellow)] shrink-0" />
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

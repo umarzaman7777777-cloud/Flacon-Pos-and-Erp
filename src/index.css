@@ -291,10 +291,15 @@ html[data-theme="light"] .blueprint-bg::before {
   animation: shakeX 0.38s;
 }
 
-/* Custom scrollbars */
+/* Custom scrollbars (visible in dark & light themes across pages, ledgers, and modals) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--steel) var(--panel);
+}
+
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
@@ -302,12 +307,13 @@ html[data-theme="light"] .blueprint-bg::before {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--steel-line);
-  border-radius: 4px;
+  background: var(--steel);
+  border-radius: 999px;
+  border: 1.5px solid var(--panel);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--steel);
+  background: var(--yellow);
 }
 
 /* Hide scrollbar for clean horizontal mobile touch scroll strips */
@@ -319,12 +325,243 @@ html[data-theme="light"] .blueprint-bg::before {
   scrollbar-width: none;
 }
 
-/* Touch-friendly responsive ledger table scroll container */
+/* Touch-friendly responsive ledger table scroll container (X and Y) */
 .ledger-scroll-container {
-  overflow-x: auto;
+  overflow: auto;
   max-width: 100%;
   -webkit-overflow-scrolling: touch;
-  overscroll-behavior-x: contain;
+  overscroll-behavior: contain;
+}
+
+.ledger-scroll-container::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+.ledger-scroll-container::-webkit-scrollbar-thumb {
+  background: var(--steel);
+  border-radius: 999px;
+}
+
+.ledger-scroll-container::-webkit-scrollbar-thumb:hover {
+  background: var(--yellow);
+}
+
+/* Responsive Card Layout for Labour & Scrap Ledger Tables on Mobile (<640px) */
+@media (max-width: 639px) {
+  .ledger-card-shell {
+    overflow-x: visible !important;
+    border-color: transparent !important;
+    background-color: transparent !important;
+  }
+
+  .ledger-responsive-table {
+    display: block;
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: separate;
+  }
+
+  .ledger-responsive-table > thead {
+    display: none;
+  }
+
+  .ledger-responsive-table > tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    width: 100%;
+  }
+
+  .ledger-responsive-table > tbody.divide-y > :not(:first-child) {
+    border-top-width: 0;
+  }
+
+  .ledger-responsive-table > tbody > tr:not(.ledger-expanded-row):not(.ledger-empty-row) {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    background-color: var(--panel);
+    border: 1px solid var(--steel-line);
+    border-radius: 0.75rem;
+    overflow: hidden;
+    box-shadow: var(--card-shadow);
+  }
+
+  .ledger-responsive-table > tbody > tr.ledger-empty-row {
+    display: block;
+    width: 100%;
+  }
+
+  .ledger-responsive-table > tbody > tr.ledger-empty-row > td {
+    display: block;
+    width: 100%;
+  }
+
+  .ledger-responsive-table > tbody > tr.ledger-empty-row > td::before {
+    content: none;
+  }
+
+  .ledger-responsive-table > tbody > tr.ledger-expanded-row {
+    display: block;
+    width: 100%;
+    border: 1px solid var(--yellow);
+    border-radius: 0.75rem;
+    overflow: hidden;
+    margin-top: -0.25rem;
+  }
+
+  .ledger-responsive-table > tbody > tr.ledger-expanded-row > td {
+    display: block;
+    width: 100%;
+    padding: 0.75rem;
+    border: 0;
+  }
+
+  .ledger-responsive-table > tbody > tr.ledger-expanded-row > td::before {
+    content: none;
+  }
+
+  .ledger-responsive-table > tbody > tr:not(.ledger-expanded-row):not(.ledger-empty-row) > td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+    min-width: 0 !important;
+    padding: 0.5rem 0.75rem;
+    text-align: right;
+    border-bottom: 1px solid color-mix(in srgb, var(--steel-line) 55%, transparent);
+    white-space: normal;
+  }
+
+  .ledger-responsive-table > tbody > tr:not(.ledger-expanded-row):not(.ledger-empty-row) > td:last-child {
+    border-bottom: 0;
+  }
+
+  .ledger-responsive-table > tbody > tr:not(.ledger-expanded-row):not(.ledger-empty-row) > td::before {
+    content: attr(data-label);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    text-align: left;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  /* Rich primary title cell (e.g. Batch ID or Scrapped Returned Item) */
+  .ledger-responsive-table > tbody > tr > td[data-card-role="primary"] {
+    display: block;
+    text-align: left;
+    background-color: color-mix(in srgb, var(--panel-raised) 75%, transparent);
+    border-bottom: 1px solid var(--steel-line);
+    padding: 0.625rem 0.75rem;
+  }
+
+  .ledger-responsive-table > tbody > tr > td[data-card-role="primary"]::before {
+    content: none;
+  }
+
+  /* Simple key-value header cell (e.g. Date) */
+  .ledger-responsive-table > tbody > tr > td[data-card-role="header-row"] {
+    align-items: center;
+    background-color: color-mix(in srgb, var(--panel-raised) 75%, transparent);
+    border-bottom: 1px solid var(--steel-line);
+    padding: 0.55rem 0.75rem;
+  }
+
+  /* Long description / breakdown cell stacked vertically */
+  .ledger-responsive-table > tbody > tr > td[data-card-role="detail"] {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.25rem;
+    text-align: left;
+    padding: 0.6rem 0.75rem;
+  }
+
+  .ledger-responsive-table > tbody > tr > td[data-card-role="detail"]::before {
+    margin-bottom: 0.1rem;
+  }
+
+  /* Numeric & cost metric cells keep numbers unbroken and aligned cleanly */
+  .ledger-responsive-table > tbody > tr > td[data-card-role="metric"] {
+    align-items: center;
+    flex-wrap: wrap;
+    word-break: normal;
+    overflow-wrap: normal;
+  }
+
+  .ledger-responsive-table > tbody > tr > td[data-card-role="metric"] > * {
+    min-width: 0;
+    word-break: normal;
+    overflow-wrap: normal;
+  }
+
+  /* Compact checkbox selection row on mobile cards */
+  .ledger-responsive-table > tbody > tr > td[data-card-role="checkbox"] {
+    align-items: center;
+    background-color: color-mix(in srgb, var(--panel-raised) 55%, transparent);
+    border-bottom: 1px solid var(--steel-line);
+    padding: 0.45rem 0.75rem;
+  }
+
+  /* Card footer actions strip */
+  .ledger-responsive-table > tbody > tr > td[data-card-role="actions"] {
+    align-items: center;
+    flex-wrap: wrap;
+    background-color: color-mix(in srgb, var(--panel-raised) 45%, transparent);
+    padding: 0.5rem 0.75rem;
+  }
+
+  /* Responsive mobile summary card for table footers */
+  .ledger-responsive-table > tfoot {
+    display: block;
+    width: 100%;
+    margin-top: 0.625rem;
+    background-color: var(--panel-raised);
+    border: 1px solid var(--steel-line);
+    border-radius: 0.75rem;
+    overflow: hidden;
+  }
+
+  .ledger-responsive-table > tfoot > tr {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+  }
+
+  .ledger-responsive-table > tfoot > tr > td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+    min-width: 0 !important;
+    padding: 0.5rem 0.75rem;
+    text-align: right;
+    border-bottom: 1px solid color-mix(in srgb, var(--steel-line) 55%, transparent);
+    white-space: normal;
+  }
+
+  .ledger-responsive-table > tfoot > tr > td:last-child {
+    border-bottom: 0;
+  }
+
+  .ledger-responsive-table > tfoot > tr > td[data-label]::before {
+    content: attr(data-label);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    text-align: left;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
 }
 
 /* Mobile viewport and Android containment rules */
@@ -335,10 +572,15 @@ html, body, #root {
   touch-action: manipulation;
 }
 
-/* Explicitly enforce word-break on long text elements across entire application */
-p, span, h1, h2, h3, h4, h5, h6, label, td, th, a, button, li, input, textarea {
+/* Safe word-boundary wrapping: wrap only unbreakable strings in prose, never shrink buttons/digits letter-by-letter */
+p, h1, h2, h3, h4, h5, h6, li, td[data-card-role="detail"] {
   overflow-wrap: break-word;
-  word-break: break-word;
+  word-break: normal;
+}
+
+button, th, .tabular-nums, [data-card-role="metric"] {
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 /* Prevent image/media blowout */
@@ -359,6 +601,7 @@ img, svg, video, canvas {
   /* Prevent inputs and selects from overflowing container bounds */
   input, select, textarea {
     max-width: 100%;
+    min-width: 0;
   }
 }
 

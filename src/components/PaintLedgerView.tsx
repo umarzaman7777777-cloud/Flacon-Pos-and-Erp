@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   Brush,
   Plus,
@@ -12,7 +12,8 @@ import {
   Layers,
   ShieldAlert,
   ArrowDownLeft,
-  ArrowUpRight
+  ArrowUpRight,
+  ArrowDown
 } from 'lucide-react';
 import { Painter, PaintEntry, AppLanguage, LedgerColumnConfig, ExportDocumentConfig } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
@@ -53,6 +54,8 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
   const [addPainterModal, setAddPainterModal] = useState(false);
   const [confirmDeletePainter, setConfirmDeletePainter] = useState<string | null>(null);
   const [newPainterName, setNewPainterName] = useState('');
+  const painterFormRef = useRef<HTMLFormElement>(null);
+  const wipFormRef = useRef<HTMLFormElement>(null);
 
   // Entry Form State
   const [desc, setDesc] = useState('');
@@ -367,8 +370,8 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
 
       {/* Add Painter Modal */}
       {addPainterModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-          <div className="w-full max-w-sm max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-sm max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <h3 className="font-serif font-bold text-base text-[var(--text)] mb-3">{t('add_painter')}</h3>
             <label className="block text-[11px] text-[var(--text-dim)] uppercase mb-1">Painter Name</label>
             <input
@@ -407,8 +410,8 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
 
       {/* Painter Ledger Detail Modal */}
       {currentPainter && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 font-mono">
-          <div className="w-full max-w-3xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3 sm:p-6 shadow-2xl max-h-[92vh] flex flex-col overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-3xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3 sm:p-6 shadow-2xl max-h-[92dvh] flex flex-col overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-center justify-between border-b border-[var(--steel-line)] pb-3 flex-wrap gap-2">
               <div>
                 <h3 className="font-serif font-black text-lg sm:text-xl text-[var(--text)]">{currentPainter.name}</h3>
@@ -486,6 +489,17 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = activePainterTab === 'financials' ? painterFormRef.current : wipFormRef.current;
+                  target?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }}
+                className="ml-auto px-2.5 py-1.5 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/40 text-[var(--yellow)] hover:bg-[var(--yellow)] hover:text-black text-[11px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ArrowDown size={12} />
+                <span>Log Entry</span>
+              </button>
             </div>
 
             {activePainterTab === 'financials' ? (
@@ -524,14 +538,9 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
               );
             })()}
 
-            {/* Mobile swipe hint */}
-            <div className="sm:hidden flex items-center justify-between text-[10px] text-[var(--text-dim)] py-1 px-1">
-              <span>← Swipe sideways to view full ledger →</span>
-            </div>
-
-            {/* Entries list */}
-            <div className="flex-1 overflow-auto max-w-full min-h-[140px] max-h-[45vh] shrink-0 border border-[var(--steel-line)] rounded-lg ledger-scroll-container">
-              <table className="w-full text-left text-xs border-collapse min-w-[920px]">
+            {/* Entries list (Mobile Cards + Desktop Table) */}
+            <div className="min-h-[150px] max-h-[42vh] sm:max-h-[40vh] overflow-auto max-w-full shrink-0 border border-[var(--steel-line)] rounded-lg ledger-scroll-container ledger-card-shell">
+              <table className="w-full text-left text-xs border-collapse sm:min-w-[920px] ledger-responsive-table">
                 <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)] sticky top-0 z-10">
                   <tr>
                     <th className="p-2.5 whitespace-nowrap min-w-[90px]">Date</th>
@@ -545,7 +554,7 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-[var(--steel-line)]">
                   {currentPainter.entries.length === 0 ? (
-                    <tr>
+                    <tr className="ledger-empty-row">
                       <td colSpan={7} className="text-center py-8 text-[var(--text-dim)]">
                         No entries logged yet.
                       </td>
@@ -553,34 +562,40 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                   ) : (
                     computePainterLedgerDetails(currentPainter.entries).entriesWithBalance.map(e => (
                       <tr key={e.id} className="hover:bg-[var(--panel-raised)]/50">
-                        <td className="p-2.5 whitespace-nowrap">{e.date}</td>
-                        <td className="p-2.5">
+                        <td className="p-2.5 whitespace-nowrap tabular-nums" data-label="Date" data-card-role="header-row">
+                          <span>{e.date}</span>
+                        </td>
+                        <td className="p-2.5" data-label="Description" data-card-role="detail">
                           <div className="font-semibold text-[var(--text)]">{e.desc}</div>
                           <div className="text-[10px] text-[var(--text-dim)]">
                             {[e.color, e.itemSize && `${e.itemSize} (${e.itemCount} pcs @ ${e.ratePerItem})`].filter(Boolean).join(' · ')}
                           </div>
                         </td>
-                        <td className="p-2.5 text-right font-semibold text-[var(--green)] whitespace-nowrap font-mono min-w-[110px]">
-                          {e.debit ? fmt(e.debit) : '—'}
+                        <td className="p-2.5 text-right font-semibold text-[var(--green)] whitespace-nowrap font-mono sm:min-w-[110px] tabular-nums" data-label="Debit (Paid)" data-card-role="metric">
+                          <span>{e.debit ? fmt(e.debit) : '—'}</span>
                         </td>
-                        <td className="p-2.5 text-right font-semibold text-[var(--red)] whitespace-nowrap font-mono min-w-[115px]">
-                          {e.credit ? fmt(e.credit) : '—'}
+                        <td className="p-2.5 text-right font-semibold text-[var(--red)] whitespace-nowrap font-mono sm:min-w-[115px] tabular-nums" data-label="Credit (Work)" data-card-role="metric">
+                          <span>{e.credit ? fmt(e.credit) : '—'}</span>
                         </td>
                         <td
-                          className={`p-2.5 text-right font-bold whitespace-nowrap font-mono min-w-[130px] ${
+                          className={`p-2.5 text-right font-bold whitespace-nowrap font-mono sm:min-w-[130px] tabular-nums ${
                             e.runningBalance > 0
                               ? 'text-[var(--red)]'
                               : e.runningBalance < 0
                               ? 'text-[var(--green)]'
                               : 'text-gray-400'
                           }`}
+                          data-label="Running Balance"
+                          data-card-role="metric"
                         >
-                          <span className="tabular-nums">{fmt(Math.abs(e.runningBalance))}</span>
-                          <span className="text-[9px] font-normal ml-1 px-1 py-0.5 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] inline-block">
-                            {e.runningBalance > 0 ? 'Payable' : e.runningBalance < 0 ? 'Adv' : ''}
+                          <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
+                            <span className="tabular-nums">{fmt(Math.abs(e.runningBalance))}</span>
+                            <span className="text-[9px] font-normal px-1 py-0.5 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] inline-block">
+                              {e.runningBalance > 0 ? 'Payable' : e.runningBalance < 0 ? 'Adv' : ''}
+                            </span>
                           </span>
                         </td>
-                        <td className="p-2.5 text-[var(--text-dim)]">
+                        <td className="p-2.5 text-[var(--text-dim)]" data-label="Method & Channel" data-card-role="detail">
                           <div className="font-semibold text-[var(--text)]">{e.method || '—'}</div>
                           {(e.paidBy || e.paidTo) && (
                             <div className="text-[10px] text-[var(--text-dim)] flex items-center gap-1 mt-0.5 flex-wrap">
@@ -599,8 +614,8 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="p-2.5 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center gap-1">
+                        <td className="p-2.5 text-center whitespace-nowrap" data-label="Actions" data-card-role="actions">
+                          <div className="flex items-center justify-end sm:justify-center gap-1">
                             <button
                               type="button"
                               onClick={() => setEditingEntry(e)}
@@ -627,7 +642,7 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
             </div>
 
             {/* Quick Add Entry Form */}
-            <form onSubmit={handleAddEntry} className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2 text-xs">
+            <form ref={painterFormRef} onSubmit={handleAddEntry} className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2 text-xs shrink-0">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="font-bold text-xs uppercase text-[var(--yellow)]">+ Add Paint Entry</div>
                 <div className="flex items-center gap-3">
@@ -841,9 +856,9 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
               </div>
             </div>
 
-            {/* WIP Log Table */}
-            <div className="flex-1 overflow-auto max-w-full min-h-[140px] max-h-[35vh] shrink-0 border border-[var(--steel-line)] rounded-lg ledger-scroll-container">
-              <table className="w-full text-left text-xs border-collapse min-w-[850px]">
+            {/* WIP Log Table (Mobile Cards + Desktop Table) */}
+            <div className="min-h-[140px] max-h-[42vh] sm:max-h-[35vh] overflow-auto max-w-full shrink-0 border border-[var(--steel-line)] rounded-lg ledger-scroll-container ledger-card-shell">
+              <table className="w-full text-left text-xs border-collapse sm:min-w-[850px] ledger-responsive-table">
                 <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)] sticky top-0 z-10">
                   <tr>
                     <th className="p-2.5 whitespace-nowrap">Date</th>
@@ -857,7 +872,7 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-[var(--steel-line)] font-mono">
                   {wipMetrics.wipEntries.length === 0 ? (
-                    <tr>
+                    <tr className="ledger-empty-row">
                       <td colSpan={7} className="text-center py-6 text-[var(--text-dim)] font-sans">
                         No WIP dispatch or return entries logged yet. Use the dispatch form below to send rods for coating.
                       </td>
@@ -867,24 +882,26 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                       const isOut = e.entryType === 'dispatch_outward' || e.desc.includes('[JOB-OUT]');
                       return (
                         <tr key={e.id} className="hover:bg-[var(--panel-raised)]/50">
-                          <td className="p-2.5 whitespace-nowrap text-zinc-400">{e.date}</td>
-                          <td className="p-2.5 whitespace-nowrap">
+                          <td className="p-2.5 whitespace-nowrap text-zinc-400 tabular-nums" data-label="Date" data-card-role="header-row">
+                            <span>{e.date}</span>
+                          </td>
+                          <td className="p-2.5 whitespace-nowrap" data-label="Pipeline Event" data-card-role="metric">
                             <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                               isOut ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                             }`}>
                               {isOut ? '🚚 Outward Dispatch' : '📥 Inward Return'}
                             </span>
                           </td>
-                          <td className="p-2.5 whitespace-nowrap text-amber-300">
-                            {e.batchId || 'LOT-GENERAL'}
+                          <td className="p-2.5 whitespace-nowrap text-amber-300" data-label="Batch / Lot" data-card-role="metric">
+                            <span>{e.batchId || 'LOT-GENERAL'}</span>
                           </td>
-                          <td className="p-2.5 whitespace-nowrap text-zinc-200">
-                            {e.itemSize || '-'} · {e.color || '-'}
+                          <td className="p-2.5 whitespace-nowrap text-zinc-200" data-label="Specs" data-card-role="detail">
+                            <span>{e.itemSize || '-'} · {e.color || '-'}</span>
                           </td>
-                          <td className="p-2.5 text-right font-bold text-zinc-100">
-                            {e.itemCount || e.dispatchedQty || e.receivedQty || 0} pcs
+                          <td className="p-2.5 text-right font-bold text-zinc-100 tabular-nums" data-label="Quantity" data-card-role="metric">
+                            <span>{e.itemCount || e.dispatchedQty || e.receivedQty || 0} pcs</span>
                           </td>
-                          <td className="p-2.5 text-center">
+                          <td className="p-2.5 text-center" data-label="QC Status" data-card-role="metric">
                             {e.rejectedQty && e.rejectedQty > 0 ? (
                               <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold" title={e.rejectionReason}>
                                 ⚠️ {e.rejectedQty} Defective
@@ -895,8 +912,8 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                               </span>
                             )}
                           </td>
-                          <td className="p-2.5 text-right font-bold text-amber-400">
-                            {e.credit > 0 ? fmt(e.credit) : '—'}
+                          <td className="p-2.5 text-right font-bold text-amber-400 tabular-nums" data-label="Credit Note" data-card-role="metric">
+                            <span>{e.credit > 0 ? fmt(e.credit) : '—'}</span>
                           </td>
                         </tr>
                       );
@@ -907,7 +924,7 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
             </div>
 
             {/* WIP Outward / Inward Logging Form */}
-            <form onSubmit={handleAddWipEntry} className="border-t border-[var(--steel-line)] pt-3 space-y-2.5 bg-[var(--panel-raised)]/40 p-3 rounded-xl border">
+            <form ref={wipFormRef} onSubmit={handleAddWipEntry} className="border-t border-[var(--steel-line)] pt-3 space-y-2.5 bg-[var(--panel-raised)]/40 p-3 rounded-xl border shrink-0">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="flex flex-wrap items-center gap-1.5 bg-black/40 p-1 rounded-lg border border-[var(--steel-line)]">
                   <button
@@ -1156,8 +1173,8 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
 
       {/* Confirm Delete Painter Modal */}
       {confirmDeletePainter && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto">
+          <div className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <h4 className="font-serif font-bold text-base text-[var(--text)]">Delete Painter Ledger?</h4>
             <p className="text-xs text-[var(--text-dim)]">
               {(t('confirm_delete_painter') || 'Delete painter {name}?').replace('{name}', confirmDeletePainter)}

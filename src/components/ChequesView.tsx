@@ -2407,8 +2407,8 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+          <div className="overflow-x-auto ledger-scroll-container ledger-card-shell">
+            <table className="w-full text-left text-xs border-collapse sm:min-w-[880px] ledger-responsive-table">
               <thead>
                 <tr className="bg-[var(--panel-raised)]/70 text-zinc-400 border-b border-[var(--steel-line)] uppercase text-[10px] tracking-wider font-mono">
                   <th className="py-2.5 px-3">Cheque # & Bank</th>
@@ -2446,7 +2446,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                       } ${isRowSelected ? 'ring-1 ring-inset ring-amber-400/80 bg-amber-500/[0.12]' : ''}`}
                     >
                       {/* Cheque # & Bank */}
-                      <td className="py-3 px-3 align-top">
+                      <td className="py-3 px-3 align-top" data-label="Cheque # & Bank" data-card-role="primary">
                         <div className="flex flex-col">
                           <div className="flex items-center gap-2 flex-wrap">
                             <MaturityHeatmapIndicator
@@ -2490,7 +2490,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                       </td>
 
                       {/* Party Flow & Cross-Link */}
-                      <td className="py-3 px-3 align-top">
+                      <td className="py-3 px-3 align-top" data-label="Flow & Cross-Link" data-card-role="detail">
                         <div className="space-y-1.5">
                           {isEndorsed ? (
                             <div className="flex items-center gap-1.5 text-xs flex-wrap">
@@ -2507,7 +2507,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                               </span>
                             </div>
                           ) : cheque.chequeType === 'company_issued' ? (
-                            <div className="flex items-center gap-1.5 text-xs">
+                            <div className="flex items-center gap-1.5 text-xs flex-wrap">
                               <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono text-[10px]">
                                 Falcon Rod Maker (Own Cheque)
                               </span>
@@ -2517,7 +2517,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                               </span>
                             </div>
                           ) : (
-                            <div className="flex items-center gap-1.5 text-xs">
+                            <div className="flex items-center gap-1.5 text-xs flex-wrap">
                               <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-medium">
                                 {cheque.payerParty}
                               </span>
@@ -2547,11 +2547,11 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                       </td>
 
                       {/* Due Date & Color-Coded Duration Countdown */}
-                      <td className="py-3 px-3 align-top font-mono tabular-nums">
+                      <td className="py-3 px-3 align-top font-mono tabular-nums" data-label="Maturity Date" data-card-role="metric">
                         {(() => {
                           const countdown = getChequeCountdownMeta(cheque);
                           return (
-                            <div className="flex flex-col items-start gap-1">
+                            <div className="flex flex-col items-end sm:items-start gap-1">
                               <span className="text-xs text-[var(--text)] font-semibold">
                                 {cheque.chequeDate}
                               </span>
@@ -2583,17 +2583,17 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                       </td>
 
                       {/* Amount */}
-                      <td className="py-3 px-3 align-top text-right font-mono tabular-nums">
+                      <td className="py-3 px-3 align-top text-right font-mono tabular-nums" data-label="Amount (PKR)" data-card-role="metric">
                         <span className="text-sm font-bold text-[var(--text)]">
                           {fmt(cheque.amount)}
                         </span>
                       </td>
 
                       {/* Status Badge */}
-                      <td className="py-3 px-3 align-top text-center">
-                        <div className="inline-flex flex-col items-center gap-1">
+                      <td className="py-3 px-3 align-top text-center" data-label="Status" data-card-role="metric">
+                        <div className="inline-flex flex-col items-end sm:items-center gap-1">
                           <span
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-bold text-[11px] border ${statusStyle.badgeBg}`}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-bold text-[11px] border whitespace-nowrap ${statusStyle.badgeBg}`}
                           >
                             {isCleared && <CheckCircle2 size={13} />}
                             {isPresented && <Clock size={13} />}
@@ -2604,7 +2604,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                           </span>
                           {isUpcoming && (
                             <span
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-sky-400/60 bg-sky-500/20 text-sky-200 font-mono font-bold text-[10px] tracking-wide uppercase"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-sky-400/60 bg-sky-500/20 text-sky-200 font-mono font-bold text-[10px] tracking-wide uppercase whitespace-nowrap"
                               title={`Nearing maturity date (${cheque.daysRemaining === 0 ? 'Due Today' : `${cheque.daysRemaining}d remaining`})`}
                             >
                               <Clock size={10} className="text-sky-300 shrink-0" />
@@ -2615,13 +2615,13 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                       </td>
 
                       {/* Actions */}
-                      <td className="py-3 px-3 align-top text-right" onClick={e => e.stopPropagation()}>
+                      <td className="py-3 px-3 align-top text-right" data-label="Actions" data-card-role="actions" onClick={e => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-1.5 flex-wrap">
                           {!isPresented && !isCleared && !isBounced && (
                             <button
                               type="button"
                               onClick={() => handleUpdateStatus(cheque, 'presented')}
-                              className="px-2 py-1 rounded bg-amber-500/25 text-amber-200 border border-amber-500/40 hover:bg-amber-500 hover:text-black font-bold text-[11px] transition cursor-pointer"
+                              className="px-2 py-1 rounded bg-amber-500/25 text-amber-200 border border-amber-500/40 hover:bg-amber-500 hover:text-black font-bold text-[11px] transition cursor-pointer whitespace-nowrap"
                               title="Mark as Presented in Bank"
                             >
                               Present
@@ -2632,7 +2632,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleUpdateStatus(cheque, 'cleared')}
-                              className="px-2 py-1 rounded bg-emerald-500/25 text-emerald-200 border border-emerald-500/40 hover:bg-emerald-500 hover:text-black font-bold text-[11px] transition cursor-pointer"
+                              className="px-2 py-1 rounded bg-emerald-500/25 text-emerald-200 border border-emerald-500/40 hover:bg-emerald-500 hover:text-black font-bold text-[11px] transition cursor-pointer whitespace-nowrap"
                               title="Mark as Cleared in Bank"
                             >
                               Clear
@@ -2643,7 +2643,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleUpdateStatus(cheque, 'bounced')}
-                              className="px-2 py-1 rounded bg-red-500/25 text-red-200 border border-red-500/40 hover:bg-red-600 hover:text-white font-bold text-[11px] transition cursor-pointer"
+                              className="px-2 py-1 rounded bg-red-500/25 text-red-200 border border-red-500/40 hover:bg-red-600 hover:text-white font-bold text-[11px] transition cursor-pointer whitespace-nowrap"
                               title="Mark as Bounced (Auto-Reverse Balances)"
                             >
                               Bounce
@@ -2654,7 +2654,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleUpdateStatus(cheque, 'pending')}
-                              className="px-2 py-1 rounded bg-zinc-800 text-zinc-300 hover:bg-zinc-700 text-[11px] transition cursor-pointer"
+                              className="px-2 py-1 rounded bg-zinc-800 text-zinc-300 hover:bg-zinc-700 text-[11px] transition cursor-pointer whitespace-nowrap"
                               title="Reset to Pending"
                             >
                               Reset
@@ -2667,7 +2667,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                               hapticTap();
                               setViewDetailsCheque(cheque);
                             }}
-                            className={`px-2 py-1 rounded inline-flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer ${
+                            className={`px-2 py-1 rounded inline-flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
                               isRowSelected
                                 ? 'bg-amber-500 text-black'
                                 : 'bg-zinc-800 text-zinc-300 hover:text-white hover:bg-zinc-700'
@@ -2690,8 +2690,8 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
 
       {/* MODAL 1: ENDORSE CHEQUE TO RAW MATERIAL SUPPLIER */}
       {isEndorseModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs">
-          <div className="bg-[var(--panel)] border border-amber-500/30 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[var(--panel)] border border-amber-500/30 rounded-2xl w-full max-w-lg max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto shadow-2xl animate-in fade-in zoom-in-95">
             <div className="p-4 border-b border-[var(--steel-line)] bg-[var(--panel-raised)]/60 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <CreditCard size={18} className="text-amber-400" />
@@ -2873,8 +2873,8 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
 
       {/* MODAL 2: CONFIRM BOUNCE WITH AUTOMATED CROSS-REVERSAL */}
       {isBounceConfirmModalOpen && selectedChequeForAction && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
-          <div className="bg-[var(--panel)] border border-rose-500/50 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[var(--panel)] border border-rose-500/50 rounded-2xl w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto shadow-2xl animate-in fade-in zoom-in-95">
             <div className="p-4 border-b border-rose-500/30 bg-rose-950/40 flex items-center gap-2.5 text-rose-300">
               <AlertTriangle size={20} className="text-rose-400 shrink-0" />
               <h3 className="font-serif font-bold text-base text-white">
@@ -2981,10 +2981,10 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
 
       {/* MODAL 4: CUSTOMER CLEARED VS BOUNCED SUMMARY REPORT (PDF & CSV) */}
       {isSummaryReportModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
-          <div className="bg-[var(--panel)] border border-emerald-500/40 rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[var(--panel)] border border-emerald-500/40 rounded-2xl w-full max-w-4xl max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto flex flex-col shadow-2xl animate-in fade-in zoom-in-95">
             {/* Modal Header */}
-            <div className="p-4 border-b border-[var(--steel-line)] bg-[var(--panel-raised)]/80 flex items-center justify-between">
+            <div className="p-4 border-b border-[var(--steel-line)] bg-[var(--panel-raised)]/80 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
                   <BarChart3 size={18} />
@@ -3008,7 +3008,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
             </div>
 
             {/* Filter & Date Range Controls */}
-            <div className="p-4 border-b border-[var(--steel-line)] bg-[var(--panel-raised)]/30 space-y-3 text-xs">
+            <div className="p-4 border-b border-[var(--steel-line)] bg-[var(--panel-raised)]/30 space-y-3 text-xs shrink-0">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 {/* Date Range Inputs */}
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -3117,7 +3117,7 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
             </div>
 
             {/* Preview Table */}
-            <div className="flex-1 overflow-y-auto p-4">
+            <div className="flex-1 min-h-[160px] overflow-y-auto overscroll-y-contain p-4">
               {customerSummaryReport.rows.length === 0 ? (
                 <div className="py-10 text-center text-zinc-400 font-mono text-xs space-y-1">
                   <Calendar size={28} className="mx-auto text-zinc-600 mb-2" />
@@ -3127,8 +3127,8 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto max-w-full ledger-scroll-container">
-                  <table className="w-full text-left text-xs border-collapse font-mono min-w-[540px]">
+                <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell p-2 sm:p-0">
+                  <table className="w-full text-left text-xs border-collapse font-mono sm:min-w-[540px] ledger-responsive-table">
                     <thead>
                       <tr className="bg-[var(--panel-raised)] text-zinc-400 border-b border-[var(--steel-line)] uppercase text-[10px]">
                         <th className="py-2.5 px-3">Customer / Factory</th>
@@ -3145,24 +3145,28 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                         const clearRate = settled > 0 ? Math.round((r.clearedAmount / settled) * 100) : null;
                         return (
                           <tr key={r.customerName} className="hover:bg-[var(--panel-raised)]/40">
-                            <td className="py-2.5 px-3 font-sans font-semibold text-[var(--text)]">
+                            <td className="py-2.5 px-3 font-sans font-semibold text-[var(--text)]" data-label="Customer / Factory" data-card-role="primary">
                               {r.customerName}
                             </td>
-                            <td className="py-2.5 px-3 text-center text-zinc-300">
-                              {r.totalCount}
+                            <td className="py-2.5 px-3 text-center text-zinc-300 tabular-nums" data-label="Cheques" data-card-role="metric">
+                              <span>{r.totalCount}</span>
                             </td>
-                            <td className="py-2.5 px-3 text-right text-emerald-400 font-bold">
-                              {fmt(r.clearedAmount)}{' '}
-                              <span className="text-[10px] text-zinc-500 font-normal">({r.clearedCount})</span>
+                            <td className="py-2.5 px-3 text-right text-emerald-400 font-bold tabular-nums whitespace-nowrap" data-label="Cleared" data-card-role="metric">
+                              <span>
+                                {fmt(r.clearedAmount)}{' '}
+                                <span className="text-[10px] text-zinc-500 font-normal">({r.clearedCount})</span>
+                              </span>
                             </td>
-                            <td className={`py-2.5 px-3 text-right font-bold ${r.bouncedAmount > 0 ? 'text-rose-400' : 'text-zinc-500'}`}>
-                              {fmt(r.bouncedAmount)}{' '}
-                              <span className="text-[10px] text-zinc-500 font-normal">({r.bouncedCount})</span>
+                            <td className={`py-2.5 px-3 text-right font-bold tabular-nums whitespace-nowrap ${r.bouncedAmount > 0 ? 'text-rose-400' : 'text-zinc-500'}`} data-label="Bounced" data-card-role="metric">
+                              <span>
+                                {fmt(r.bouncedAmount)}{' '}
+                                <span className="text-[10px] text-zinc-500 font-normal">({r.bouncedCount})</span>
+                              </span>
                             </td>
-                            <td className="py-2.5 px-3 text-right text-amber-300">
-                              {fmt(r.pendingAmount)}
+                            <td className="py-2.5 px-3 text-right text-amber-300 tabular-nums whitespace-nowrap" data-label="Pending" data-card-role="metric">
+                              <span>{fmt(r.pendingAmount)}</span>
                             </td>
-                            <td className="py-2.5 px-3 text-right font-bold">
+                            <td className="py-2.5 px-3 text-right font-bold tabular-nums" data-label="Clearance %" data-card-role="metric">
                               {clearRate !== null ? (
                                 <span className={clearRate >= 80 ? 'text-emerald-400' : 'text-rose-400'}>
                                   {clearRate}%
@@ -3176,24 +3180,30 @@ export const ChequesView: React.FC<ChequesViewProps> = ({
                       })}
                     </tbody>
                     <tfoot>
-                      <tr className="bg-[var(--panel-raised)] font-bold border-t border-[var(--steel-line)]">
-                        <td className="py-2.5 px-3 text-[var(--yellow)]">GRAND TOTAL</td>
-                        <td className="py-2.5 px-3 text-center text-white">{customerSummaryReport.totals.totalCount}</td>
-                        <td className="py-2.5 px-3 text-right text-emerald-400">
-                          {fmt(customerSummaryReport.totals.clearedAmount)}
+                      <tr className="bg-[var(--panel-raised)] font-bold border-t border-[var(--steel-line)] tabular-nums">
+                        <td className="py-2.5 px-3 text-[var(--yellow)]" data-label="Summary">
+                          <span>GRAND TOTAL</span>
                         </td>
-                        <td className="py-2.5 px-3 text-right text-rose-400">
-                          {fmt(customerSummaryReport.totals.bouncedAmount)}
+                        <td className="py-2.5 px-3 text-center text-white" data-label="Total Cheques">
+                          <span>{customerSummaryReport.totals.totalCount}</span>
                         </td>
-                        <td className="py-2.5 px-3 text-right text-amber-300">
-                          {fmt(customerSummaryReport.totals.pendingAmount)}
+                        <td className="py-2.5 px-3 text-right text-emerald-400 whitespace-nowrap" data-label="Total Cleared">
+                          <span>{fmt(customerSummaryReport.totals.clearedAmount)}</span>
                         </td>
-                        <td className="py-2.5 px-3 text-right text-white">
-                          {(() => {
-                            const s =
-                              customerSummaryReport.totals.clearedAmount + customerSummaryReport.totals.bouncedAmount;
-                            return s > 0 ? `${Math.round((customerSummaryReport.totals.clearedAmount / s) * 100)}%` : '—';
-                          })()}
+                        <td className="py-2.5 px-3 text-right text-rose-400 whitespace-nowrap" data-label="Total Bounced">
+                          <span>{fmt(customerSummaryReport.totals.bouncedAmount)}</span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-amber-300 whitespace-nowrap" data-label="Total Pending">
+                          <span>{fmt(customerSummaryReport.totals.pendingAmount)}</span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-white" data-label="Avg Clearance">
+                          <span>
+                            {(() => {
+                              const s =
+                                customerSummaryReport.totals.clearedAmount + customerSummaryReport.totals.bouncedAmount;
+                              return s > 0 ? `${Math.round((customerSummaryReport.totals.clearedAmount / s) * 100)}%` : '—';
+                            })()}
+                          </span>
                         </td>
                       </tr>
                     </tfoot>

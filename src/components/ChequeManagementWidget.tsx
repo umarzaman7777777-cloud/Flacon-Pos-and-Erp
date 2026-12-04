@@ -1521,8 +1521,8 @@ export const ChequeManagementWidget: React.FC<ChequeManagementWidgetProps> = ({
 
       {/* MODAL 1: CONFIRM BOUNCE WITH AUTOMATIC CROSS-LEDGER REVERSAL */}
       {bounceTargetCheque && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs font-sans">
-          <div className="bg-[var(--panel)] border border-rose-500/50 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs font-sans overflow-y-auto">
+          <div className="bg-[var(--panel)] border border-rose-500/50 rounded-2xl w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto shadow-2xl animate-in fade-in zoom-in-95">
             <div className="p-4 border-b border-rose-500/30 bg-rose-950/40 flex items-center gap-2.5 text-rose-300">
               <AlertTriangle size={20} className="text-rose-400 shrink-0" />
               <h3 className="font-serif font-bold text-base text-white">
@@ -1613,8 +1613,8 @@ export const ChequeManagementWidget: React.FC<ChequeManagementWidgetProps> = ({
 
       {/* MODAL 2: CONTACT / WHATSAPP INPUT MODAL FOR PARTIES WITHOUT SAVED PHONE */}
       {activeReconcileCheque && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs font-sans">
-          <div className="bg-[var(--panel)] border border-amber-500/40 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs font-sans overflow-y-auto">
+          <div className="bg-[var(--panel)] border border-amber-500/40 rounded-2xl w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto shadow-2xl animate-in fade-in zoom-in-95">
             <div className="p-4 border-b border-[var(--steel-line)] bg-[var(--panel-raised)]/80 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <MessageCircle size={18} className="text-emerald-400" />

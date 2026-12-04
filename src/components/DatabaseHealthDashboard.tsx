@@ -598,8 +598,8 @@ export const DatabaseHealthDashboard: React.FC<DatabaseHealthDashboardProps> = (
           </span>
         </div>
 
-        <div className="overflow-x-auto max-w-full ledger-scroll-container">
-          <table className="w-full text-left text-xs border-collapse min-w-[560px]">
+        <div className="overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell p-2 sm:p-0">
+          <table className="w-full text-left text-xs border-collapse sm:min-w-[560px] ledger-responsive-table">
             <thead>
               <tr className="bg-[var(--panel-raised)]/60 border-b border-[var(--steel-line)] text-[var(--text-dim)] font-mono">
                 <th className="py-2.5 px-4 font-semibold">Dataset</th>
@@ -621,16 +621,16 @@ export const DatabaseHealthDashboard: React.FC<DatabaseHealthDashboardProps> = (
                       isSelected ? 'bg-amber-400/10' : 'hover:bg-white/[0.03]'
                     }`}
                   >
-                    <td className="py-2.5 px-4 font-medium text-[var(--text)]">
+                    <td className="py-2.5 px-4 font-medium text-[var(--text)]" data-label="Dataset" data-card-role="primary">
                       {ds.dataset}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--text)]">
-                      {ds.recordCount.toLocaleString()}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--text)]" data-label="Records" data-card-role="metric">
+                      <span>{ds.recordCount.toLocaleString()}</span>
                     </td>
-                    <td className="py-2.5 px-4 font-mono tabular-nums text-sky-400">
-                      {ds.checksum}
+                    <td className="py-2.5 px-4 font-mono tabular-nums text-sky-400" data-label="Checksum Digest" data-card-role="metric">
+                      <span>{ds.checksum}</span>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums" data-label="Anomalies" data-card-role="metric">
                       {issueTotal === 0 ? (
                         <span className="text-[var(--text-dim)]">0</span>
                       ) : (
@@ -639,7 +639,7 @@ export const DatabaseHealthDashboard: React.FC<DatabaseHealthDashboardProps> = (
                         </span>
                       )}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono">
+                    <td className="py-2.5 px-4 text-right font-mono" data-label="Status" data-card-role="metric">
                       {ds.criticalCount > 0 ? (
                         <span className="text-rose-400 font-semibold">Flagged</span>
                       ) : ds.warningCount > 0 ? (
@@ -750,8 +750,8 @@ export const DatabaseHealthDashboard: React.FC<DatabaseHealthDashboardProps> = (
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto max-w-full ledger-scroll-container">
-            <table className="w-full text-left text-xs border-collapse min-w-[680px]">
+          <div className="overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell p-2 sm:p-0">
+            <table className="w-full text-left text-xs border-collapse sm:min-w-[680px] ledger-responsive-table">
               <thead>
                 <tr className="bg-[var(--panel-raised)]/60 border-b border-[var(--steel-line)] text-[var(--text-dim)] font-mono">
                   <th className="py-2.5 px-4 font-semibold">Severity</th>
@@ -765,35 +765,35 @@ export const DatabaseHealthDashboard: React.FC<DatabaseHealthDashboardProps> = (
               <tbody className="divide-y divide-[var(--steel-line)]">
                 {filteredAnomalies.map(anomaly => (
                   <tr key={anomaly.key} className="hover:bg-white/[0.02] transition">
-                    <td className="py-2.5 px-4 font-mono whitespace-nowrap">
+                    <td className="py-2.5 px-4 font-mono whitespace-nowrap" data-label="Severity" data-card-role="header-row">
                       {anomaly.severity === 'critical' ? (
                         <span className="text-rose-400 font-bold uppercase">Critical</span>
                       ) : (
                         <span className="text-amber-400 font-bold uppercase">Warning</span>
                       )}
                     </td>
-                    <td className="py-2.5 px-4 text-[var(--text-dim)] whitespace-nowrap">
-                      {anomaly.dataset}
+                    <td className="py-2.5 px-4 text-[var(--text-dim)] whitespace-nowrap" data-label="Dataset" data-card-role="metric">
+                      <span>{anomaly.dataset}</span>
                     </td>
-                    <td className="py-2.5 px-4 font-mono whitespace-nowrap">
+                    <td className="py-2.5 px-4 font-mono whitespace-nowrap" data-label="Record ID" data-card-role="metric">
                       <span className={anomaly.isMissingId ? 'text-rose-400 font-bold' : 'text-[var(--text)]'}>
                         {anomaly.recordId}
                       </span>
                     </td>
-                    <td className="py-2.5 px-4">
-                      <div className="text-[var(--text)] font-medium truncate max-w-[200px]" title={anomaly.partyOrSummary}>
+                    <td className="py-2.5 px-4" data-label="Party / Date" data-card-role="detail">
+                      <div className="text-[var(--text)] font-medium truncate max-w-full sm:max-w-[200px]" title={anomaly.partyOrSummary}>
                         {anomaly.partyOrSummary}
                       </div>
                       <div className="text-[11px] font-mono tabular-nums text-[var(--text-dim)]">
                         {anomaly.recordDate}
                       </div>
                     </td>
-                    <td className="py-2.5 px-4">
+                    <td className="py-2.5 px-4" data-label="Anomaly Detail" data-card-role="detail">
                       <div className="font-semibold text-[var(--text)]">{anomaly.issue}</div>
                       <div className="text-[11px] text-[var(--text-dim)]">{anomaly.detail}</div>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-sky-400 whitespace-nowrap">
-                      {anomaly.rowChecksum}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-sky-400 whitespace-nowrap" data-label="Row Checksum" data-card-role="metric">
+                      <span>{anomaly.rowChecksum}</span>
                     </td>
                   </tr>
                 ))}

@@ -1275,9 +1275,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         </div>
       ) : (
         /* High-Density Specification & Rate Table */
-        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse font-mono text-xs">
+        <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl overflow-hidden ledger-card-shell p-2 sm:p-0">
+          <div className="overflow-x-auto max-w-full">
+            <table className="w-full text-left border-collapse font-mono text-xs sm:min-w-[740px] ledger-responsive-table">
               <thead>
                 <tr className="bg-[var(--panel-raised)] border-b border-[var(--steel-line)] text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
                   <th className="py-2.5 px-3">Model / Category</th>
@@ -1301,7 +1301,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       onClick={() => onAddToCart(p)}
                       className="hover:bg-[var(--panel-raised)]/50 cursor-pointer transition-colors"
                     >
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-3" data-label="Model / Category" data-card-role="primary">
                         <div className="font-sans font-semibold text-xs text-[var(--text)]">{p.name}</div>
                         <div className="text-[10px] text-[var(--text-dim)]">
                           {p.cat || 'Rod (Ceiling)'}
@@ -1313,7 +1313,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         </div>
                       </td>
 
-                      <td className="py-2.5 px-3 text-[11px] text-[var(--text-dim)] tabular-nums">
+                      <td className="py-2.5 px-3 text-[11px] text-[var(--text-dim)] tabular-nums" data-label="Specs & Finish" data-card-role="detail">
                         <div>
                           {p.size || '—'} · {p.weight || '—'}
                           {p.gauge ? ` · ${p.gauge}` : ''}
@@ -1323,28 +1323,30 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         </div>
                       </td>
 
-                      <td className="py-2.5 px-3 text-right font-bold tabular-nums text-[var(--yellow)] whitespace-nowrap">
-                        {fmt(p.price)}
+                      <td className="py-2.5 px-3 text-right font-bold tabular-nums text-[var(--yellow)] whitespace-nowrap" data-label="Sale Rate" data-card-role="metric">
+                        <span>{fmt(p.price)}</span>
                       </td>
 
-                      <td className="py-2.5 px-3 text-right tabular-nums text-[var(--text-dim)] whitespace-nowrap">
-                        {fmt(stats?.totalUnitCost ?? 0)}
+                      <td className="py-2.5 px-3 text-right tabular-nums text-[var(--text-dim)] whitespace-nowrap" data-label="Est. Cost" data-card-role="metric">
+                        <span>{fmt(stats?.totalUnitCost ?? 0)}</span>
                       </td>
 
-                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
-                        <span
-                          className={`font-semibold ${
-                            (stats?.unitProfit ?? 0) >= 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'
-                          }`}
-                        >
-                          {fmt(stats?.unitProfit ?? 0)}
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap" data-label="Unit Profit" data-card-role="metric">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className={`font-semibold ${
+                              (stats?.unitProfit ?? 0) >= 0 ? 'text-[var(--green)]' : 'text-[var(--red)]'
+                            }`}
+                          >
+                            {fmt(stats?.unitProfit ?? 0)}
+                          </span>
+                          <span className="text-[10px] text-[var(--text-dim)]">
+                            ({marginPct.toFixed(0)}%)
+                          </span>
                         </span>
-                        <span className="text-[10px] text-[var(--text-dim)] ml-1">
-                          ({marginPct.toFixed(0)}%)
-                        </span>
                       </td>
 
-                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap" data-label="Raw Cap" data-card-role="metric">
                         {stats?.buildableUnits !== null && stats?.buildableUnits !== undefined ? (
                           <span
                             className={
@@ -1358,7 +1360,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         )}
                       </td>
 
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap" data-label="Actions" data-card-role="actions">
                         <div className="inline-flex items-center gap-1" onClick={e => e.stopPropagation()}>
                           <button
                             type="button"
@@ -1414,7 +1416,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       {/* Add / Edit Product Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
-          <div className="w-full max-w-xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl my-auto overflow-hidden flex flex-col max-h-[92vh]">
+          <div className="w-full max-w-xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl my-auto overflow-hidden flex flex-col max-h-[92dvh]">
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-[var(--steel-line)] flex items-center justify-between bg-[var(--panel-raised)]/50 shrink-0">
               <div className="flex items-center gap-2.5">
@@ -1441,7 +1443,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             </div>
 
             {/* Modal Scrollable Body */}
-            <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4 font-mono text-xs overflow-y-auto flex-1">
+            <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4 font-mono text-xs overflow-y-auto overscroll-y-contain flex-1 min-h-0">
               {/* Product Name & Auto-Suggest */}
               <div>
                 <div className="flex items-center justify-between mb-1">
@@ -1857,11 +1859,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       {bomInspectProduct && inspectStats && (
         <div
           onClick={() => setBomInspectProduct(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 font-mono"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 font-mono overflow-y-auto"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-lg bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden"
+            className="w-full max-w-lg max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl"
           >
             <div className="p-4 border-b border-[var(--steel-line)] flex items-start justify-between bg-[var(--panel-raised)]/50">
               <div>
@@ -1984,11 +1986,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       {quantityModalProduct && (
         <div
           onClick={() => setQuantityModalProduct(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 font-mono"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 font-mono overflow-y-auto"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4"
+            className="w-full max-w-md max-w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4"
           >
             {/* Header */}
             <div className="flex items-start justify-between border-b border-[var(--steel-line)] pb-3">
@@ -2136,11 +2138,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       {confirmDeleteProduct && (
         <div
           onClick={() => setConfirmDeleteProduct(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 font-mono"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 font-mono overflow-y-auto"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
+            className="w-full max-w-sm max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
           >
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-[var(--red)]/15 border border-[var(--red)]/30 flex items-center justify-center text-[var(--red)] shrink-0">

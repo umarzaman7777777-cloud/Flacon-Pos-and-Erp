@@ -865,8 +865,8 @@ export const ProjectCostingSection: React.FC<ProjectCostingSectionProps> = ({
                         <Boxes size={13} />
                         <span>Allocated Raw Materials (Factory vs Customer Khari)</span>
                       </h5>
-                      <div className="overflow-x-auto border border-[var(--steel-line)] rounded-lg">
-                        <table className="w-full text-left text-xs border-collapse">
+                      <div className="overflow-x-auto border border-[var(--steel-line)] rounded-lg ledger-card-shell p-2 sm:p-0">
+                        <table className="w-full text-left text-xs border-collapse sm:min-w-[600px] ledger-responsive-table">
                           <thead className="bg-zinc-900 text-zinc-400 text-[10px] uppercase border-b border-[var(--steel-line)]">
                             <tr>
                               <th className="p-2">Material Specification</th>
@@ -880,15 +880,15 @@ export const ProjectCostingSection: React.FC<ProjectCostingSectionProps> = ({
                           <tbody className="divide-y divide-[var(--steel-line)]">
                             {project.materialEstimates.map(m => (
                               <tr key={m.id} className="hover:bg-zinc-900/40 font-mono">
-                                <td className="p-2 font-sans font-semibold text-white">
-                                  {m.materialName}
+                                <td className="p-2 font-sans font-semibold text-white" data-label="Material" data-card-role="primary">
+                                  <div>{m.materialName}</div>
                                   {m.notes && (
                                     <div className="text-[10px] text-zinc-400 font-normal">{m.notes}</div>
                                   )}
                                 </td>
-                                <td className="p-2">
+                                <td className="p-2" data-label="Source Type" data-card-role="metric">
                                   <span
-                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase whitespace-nowrap ${
                                       m.sourceType === 'customer_provided'
                                         ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
                                         : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
@@ -899,17 +899,17 @@ export const ProjectCostingSection: React.FC<ProjectCostingSectionProps> = ({
                                       : 'Factory Supplied'}
                                   </span>
                                 </td>
-                                <td className="p-2">
-                                  {m.consumptionPerUnit} {m.unit}
+                                <td className="p-2 tabular-nums" data-label="Per Unit" data-card-role="metric">
+                                  <span>{m.consumptionPerUnit} {m.unit}</span>
                                 </td>
-                                <td className="p-2 text-right">
-                                  {m.sourceType === 'customer_provided' ? 'Rs 0' : `Rs ${m.unitRate}`}
+                                <td className="p-2 text-right tabular-nums whitespace-nowrap" data-label="Unit Rate" data-card-role="metric">
+                                  <span>{m.sourceType === 'customer_provided' ? 'Rs 0' : `Rs ${m.unitRate}`}</span>
                                 </td>
-                                <td className="p-2 text-right font-bold text-zinc-300">
-                                  {m.totalQuantityOrWeight.toLocaleString()} {m.unit}
+                                <td className="p-2 text-right font-bold text-zinc-300 tabular-nums whitespace-nowrap" data-label="Total Qty" data-card-role="metric">
+                                  <span>{m.totalQuantityOrWeight.toLocaleString()} {m.unit}</span>
                                 </td>
-                                <td className="p-2 text-right font-bold text-emerald-400">
-                                  {m.sourceType === 'customer_provided' ? 'Rs 0' : fmt(m.totalCost)}
+                                <td className="p-2 text-right font-bold text-emerald-400 tabular-nums whitespace-nowrap" data-label="Total Cost" data-card-role="metric">
+                                  <span>{m.sourceType === 'customer_provided' ? 'Rs 0' : fmt(m.totalCost)}</span>
                                 </td>
                               </tr>
                             ))}
@@ -924,8 +924,8 @@ export const ProjectCostingSection: React.FC<ProjectCostingSectionProps> = ({
                         <Wrench size={13} />
                         <span>Individual Labour Operations & Station Costs</span>
                       </h5>
-                      <div className="overflow-x-auto border border-[var(--steel-line)] rounded-lg">
-                        <table className="w-full text-left text-xs border-collapse">
+                      <div className="overflow-x-auto border border-[var(--steel-line)] rounded-lg ledger-card-shell p-2 sm:p-0">
+                        <table className="w-full text-left text-xs border-collapse sm:min-w-[560px] ledger-responsive-table">
                           <thead className="bg-zinc-900 text-zinc-400 text-[10px] uppercase border-b border-[var(--steel-line)]">
                             <tr>
                               <th className="p-2">Operation Name</th>
@@ -938,20 +938,24 @@ export const ProjectCostingSection: React.FC<ProjectCostingSectionProps> = ({
                           <tbody className="divide-y divide-[var(--steel-line)]">
                             {project.labourOperations.map(l => (
                               <tr key={l.id} className="hover:bg-zinc-900/40 font-mono">
-                                <td className="p-2 font-sans font-semibold text-white">{l.name}</td>
-                                <td className="p-2 text-zinc-300 flex items-center gap-1">
-                                  <UserCheck size={11} className="text-zinc-500" />
-                                  <span>{l.workerName || 'Assigned Staff'}</span>
+                                <td className="p-2 font-sans font-semibold text-white" data-label="Operation" data-card-role="primary">
+                                  {l.name}
                                 </td>
-                                <td className="p-2 text-right font-bold text-amber-300">
-                                  Rs {l.ratePerUnit.toFixed(2)}
+                                <td className="p-2 text-zinc-300" data-label="Worker / Station" data-card-role="metric">
+                                  <span className="inline-flex items-center gap-1">
+                                    <UserCheck size={11} className="text-zinc-500 shrink-0" />
+                                    <span>{l.workerName || 'Assigned Staff'}</span>
+                                  </span>
                                 </td>
-                                <td className="p-2 text-right font-bold text-white">
-                                  {fmt(l.totalCost)}
+                                <td className="p-2 text-right font-bold text-amber-300 tabular-nums whitespace-nowrap" data-label="Piece Rate" data-card-role="metric">
+                                  <span>Rs {l.ratePerUnit.toFixed(2)}</span>
                                 </td>
-                                <td className="p-2 text-center">
+                                <td className="p-2 text-right font-bold text-white tabular-nums whitespace-nowrap" data-label="Batch Cost" data-card-role="metric">
+                                  <span>{fmt(l.totalCost)}</span>
+                                </td>
+                                <td className="p-2 text-center" data-label="Status" data-card-role="metric">
                                   <span
-                                    className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold whitespace-nowrap ${
                                       l.isCompleted
                                         ? 'bg-emerald-500/20 text-emerald-300'
                                         : 'bg-zinc-800 text-zinc-400'

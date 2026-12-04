@@ -119,13 +119,13 @@ export const WorkspaceSyncModal: React.FC<WorkspaceSyncModalProps> = ({
     : 'https://drive.google.com';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
       <div
-        className="relative w-full max-w-3xl max-w-full overflow-x-hidden break-words max-h-[90vh] flex flex-col rounded-2xl border border-[var(--steel-line)] bg-[var(--panel)] shadow-2xl overflow-hidden"
+        className="relative w-full max-w-3xl max-w-full overflow-x-hidden break-words max-h-[92dvh] my-auto flex flex-col rounded-2xl border border-[var(--steel-line)] bg-[var(--panel)] shadow-2xl overflow-hidden"
         onClick={e => e.stopPropagation()}
       >
         {/* HEADER */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--steel-line)] bg-[var(--panel-raised)]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--steel-line)] bg-[var(--panel-raised)] shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
               <Cloud size={20} />
@@ -171,7 +171,7 @@ export const WorkspaceSyncModal: React.FC<WorkspaceSyncModalProps> = ({
         )}
 
         {/* MODAL CONTENT */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-5 space-y-4">
           {/* AUTO-AUTHENTICATION & STARTUP SYNC STATUS BANNER */}
           <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-950/20 flex flex-wrap items-center justify-between gap-3 shadow-xs">
             <div className="flex items-center gap-3 min-w-0">
@@ -661,7 +661,7 @@ export const WorkspaceSyncModal: React.FC<WorkspaceSyncModalProps> = ({
         </div>
 
         {/* FOOTER */}
-        <div className="flex items-center justify-between px-5 py-3 border-t border-[var(--steel-line)] bg-[var(--panel-raised)]">
+        <div className="flex items-center justify-between px-5 py-3 border-t border-[var(--steel-line)] bg-[var(--panel-raised)] shrink-0">
           <div className="flex items-center gap-2 text-[11px] text-[var(--text-dim)] font-mono">
             <Zap size={13} className="text-amber-400" />
             <span>Authorized Owner: umarzaman7777777@gmail.com</span>

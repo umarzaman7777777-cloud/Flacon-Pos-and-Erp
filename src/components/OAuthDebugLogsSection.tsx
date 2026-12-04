@@ -36,6 +36,7 @@ export const OAuthDebugLogsSection: React.FC<OAuthDebugLogsSectionProps> = ({
   const [copiedAll, setCopiedAll] = useState(false);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
   const [isDiagnosticModalOpen, setIsDiagnosticModalOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
 
   useEffect(() => {
     const handleUpdate = () => {
@@ -46,10 +47,9 @@ export const OAuthDebugLogsSection: React.FC<OAuthDebugLogsSectionProps> = ({
   }, []);
 
   const handleClear = () => {
-    if (window.confirm('Clear all stored OAuth debug logs? This will wipe the failure history for this device.')) {
-      clearOAuthDebugLogs();
-      setLogs([]);
-    }
+    clearOAuthDebugLogs();
+    setLogs([]);
+    setConfirmClear(false);
   };
 
   const handleCopyAll = () => {
@@ -162,16 +162,36 @@ export const OAuthDebugLogsSection: React.FC<OAuthDebugLogsSectionProps> = ({
             <span>Export JSON</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleClear}
-            disabled={logs.length === 0}
-            className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
-            title="Clear all logs"
-          >
-            <Trash2 size={13} />
-            <span>Clear Logs</span>
-          </button>
+          {confirmClear ? (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40">
+              <span className="text-[11px] font-bold text-rose-300">Wipe logs?</span>
+              <button
+                type="button"
+                onClick={handleClear}
+                className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClear(false)}
+                className="px-2 py-0.5 rounded bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] text-[11px] cursor-pointer whitespace-nowrap"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmClear(true)}
+              disabled={logs.length === 0}
+              className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
+              title="Clear all logs"
+            >
+              <Trash2 size={13} />
+              <span>Clear Logs</span>
+            </button>
+          )}
         </div>
       </div>
 

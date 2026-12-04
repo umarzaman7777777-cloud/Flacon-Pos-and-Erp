@@ -276,11 +276,11 @@ export const BatchPrintQueueModal: React.FC<BatchPrintQueueModalProps> = ({
         cancelRef.current = true;
         onClose();
       }}
-      className="fixed inset-0 z-[105] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-xs font-mono"
+      className="fixed inset-0 z-[105] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-xs font-mono overflow-y-auto"
     >
       <div
         onClick={e => e.stopPropagation()}
-        className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl bg-[var(--panel)] border border-[var(--steel-line)] shadow-2xl overflow-hidden text-[var(--text)]"
+        className="w-full max-w-4xl max-h-[92dvh] my-auto flex flex-col rounded-2xl bg-[var(--panel)] border border-[var(--steel-line)] shadow-2xl overflow-hidden text-[var(--text)]"
       >
         {/* Header */}
         <div className="px-4 py-3.5 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between gap-3 shrink-0">
@@ -481,7 +481,7 @@ export const BatchPrintQueueModal: React.FC<BatchPrintQueueModalProps> = ({
         )}
 
         {/* Main Workspace Body */}
-        <div className="flex-1 overflow-y-auto bg-[var(--bg)]">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain bg-[var(--bg)]">
           {activeTab === 'queue' && (
             <div className="p-4 space-y-2">
               {queueTransactions.map((txn, idx) => {

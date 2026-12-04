@@ -1734,8 +1734,8 @@ export const ReturnsSummaryWidget: React.FC<ReturnsSummaryWidgetProps> = ({
                   No returned items in this filter.
                 </div>
               ) : (
-                <div className="overflow-x-auto max-h-[225px] overflow-y-auto border border-[var(--steel-line)] rounded-lg">
-                  <table className="w-full text-left text-[11px] border-collapse">
+                <div className="overflow-x-auto max-h-[260px] sm:max-h-[225px] overflow-y-auto border border-[var(--steel-line)] rounded-lg ledger-card-shell p-1.5 sm:p-0">
+                  <table className="w-full text-left text-[11px] border-collapse sm:min-w-[460px] ledger-responsive-table">
                     <thead className="bg-[var(--panel-raised)] text-[10px] uppercase text-[var(--text-dim)] font-mono sticky top-0 border-b border-[var(--steel-line)]">
                       <tr>
                         <th className="py-2 px-2.5">Item</th>
@@ -1758,8 +1758,8 @@ export const ReturnsSummaryWidget: React.FC<ReturnsSummaryWidgetProps> = ({
                                 : 'hover:bg-[var(--panel-raised)]/60'
                             }`}
                           >
-                            <td className="py-2 px-2.5 font-sans">
-                              <div className="font-semibold text-[var(--text)] truncate max-w-[145px]">
+                            <td className="py-2 px-2.5 font-sans" data-label="Item" data-card-role="primary">
+                              <div className="font-semibold text-[var(--text)] truncate max-w-full sm:max-w-[145px]">
                                 {item.productName}
                               </div>
                               <div className="text-[10px] text-[var(--text-dim)] font-mono tabular-nums">
@@ -1771,13 +1771,13 @@ export const ReturnsSummaryWidget: React.FC<ReturnsSummaryWidgetProps> = ({
                                   : 'Reworked'}
                               </div>
                             </td>
-                            <td className="py-2 px-2 text-right text-amber-700 dark:text-amber-400 tabular-nums whitespace-nowrap">
-                              {fmt(item.estimatedProcessingCost)}
+                            <td className="py-2 px-2 text-right text-amber-700 dark:text-amber-400 tabular-nums whitespace-nowrap" data-label="Proc. Cost" data-card-role="metric">
+                              <span>{fmt(item.estimatedProcessingCost)}</span>
                             </td>
-                            <td className="py-2 px-2 text-right text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-                              {fmt(item.recoveredScrapValue)}
+                            <td className="py-2 px-2 text-right text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap" data-label="Scrap Ledger" data-card-role="metric">
+                              <span>{fmt(item.recoveredScrapValue)}</span>
                             </td>
-                            <td className="py-2 px-2 text-right tabular-nums whitespace-nowrap">
+                            <td className="py-2 px-2 text-right tabular-nums whitespace-nowrap" data-label="Ratio" data-card-role="metric">
                               <div className="inline-flex items-center gap-1.5">
                                 <span className="w-8 h-1.5 rounded bg-[var(--panel-raised)] overflow-hidden inline-block">
                                   <span
@@ -1804,8 +1804,10 @@ export const ReturnsSummaryWidget: React.FC<ReturnsSummaryWidgetProps> = ({
                                   ? 'text-red-700 dark:text-red-400'
                                   : 'text-[var(--text-dim)]'
                               }`}
+                              data-label="Net Loss/Gain"
+                              data-card-role="metric"
                             >
-                              {formatSignedCurrency(item.netDifference)}
+                              <span>{formatSignedCurrency(item.netDifference)}</span>
                             </td>
                           </tr>
                         );

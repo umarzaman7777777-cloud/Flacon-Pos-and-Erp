@@ -34,7 +34,8 @@ export type AppView =
   | 'visualstudio'
   | 'settings'
   | 'printer'
-  | 'cheques';
+  | 'cheques'
+  | 'batch_tracking';
 
 export type PrinterConnectionType = 'wifi' | 'bluetooth' | 'wired';
 export type PrinterPaperSize =

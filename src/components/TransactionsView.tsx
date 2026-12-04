@@ -1345,8 +1345,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
               Total Qty: <strong className="text-[var(--text)]">{txn.itemCount || 1} pcs</strong>
             </span>
           </div>
-          <div className="overflow-x-auto max-w-full ledger-scroll-container">
-            <table className="w-full text-left text-xs min-w-[560px]">
+          <div className="overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell">
+            <table className="w-full text-left text-xs sm:min-w-[560px] ledger-responsive-table">
               <thead className="bg-[var(--panel-raised)]/60 text-[10px] uppercase text-[var(--text-dim)] border-b border-[var(--steel-line)]">
                 <tr>
                   <th className="px-3 py-1.5 w-8">#</th>
@@ -1366,14 +1366,16 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
                   return (
                     <tr key={idx} className="hover:bg-[var(--panel-raised)]/40 transition">
-                      <td className="px-3 py-2 text-[var(--text-dim)] text-[10px]">{idx + 1}</td>
-                      <td className="px-3 py-2 font-bold text-[var(--text)] font-sans">
+                      <td className="px-3 py-2 text-[var(--text-dim)] text-[10px]" data-label="Item #" data-card-role="metric">
+                        <span>#{idx + 1}</span>
+                      </td>
+                      <td className="px-3 py-2 font-bold text-[var(--text)] font-sans" data-label="Product" data-card-role="primary">
                         <div>{it.name}</div>
                         <div className="text-[10px] text-[var(--text-dim)] font-mono font-normal">
                           {[it.size || txn.sizes, it.color || txn.colors].filter(Boolean).join(' · ') || 'Standard spec'}
                         </div>
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2" data-label="Item Batch ID" data-card-role="metric">
                         <div className="flex items-center gap-1.5">
                           <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 text-[10px] font-mono">
                             {it.lineBatchId}
@@ -1392,7 +1394,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                           </button>
                         </div>
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2" data-label="Tracking #" data-card-role="metric">
                         <div className="flex items-center gap-1.5">
                           <span className="px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/25 text-[10px] font-mono">
                             {it.lineTrackingNumber}
@@ -1411,10 +1413,10 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                           </button>
                         </div>
                       </td>
-                      <td className="px-3 py-2 text-right font-bold text-[var(--text)]">
-                        {it.qty} pcs
+                      <td className="px-3 py-2 text-right font-bold text-[var(--text)] tabular-nums" data-label="Qty" data-card-role="metric">
+                        <span>{it.qty} pcs</span>
                       </td>
-                      <td className="px-3 py-2 text-center whitespace-nowrap">
+                      <td className="px-3 py-2 text-center whitespace-nowrap" data-label="QC Status" data-card-role="metric">
                         <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                           PASS · VERIFIED
                         </span>
@@ -1848,13 +1850,13 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             </div>
 
             {/* Sort Selector */}
-            <div className="relative flex items-center">
+            <div className="relative flex items-center w-full sm:w-auto">
               <ArrowUpDown size={13} className="absolute left-2.5 text-[var(--text-dim)] pointer-events-none" />
               <select
                 value={sortBy}
                 onChange={e => setSortBy(e.target.value as typeof sortBy)}
                 aria-label="Sort orders"
-                className="pl-7 pr-6 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none cursor-pointer"
+                className="w-full sm:w-auto pl-7 pr-6 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none cursor-pointer"
               >
                 <option value="newest">Newest First</option>
                 <option value="highest_total">Highest Value</option>
@@ -2159,15 +2161,11 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           </div>
         </div>
       ) : viewMode === 'table' ? (
-        /* ==================== CLEAN STRUCTURED TABLE VIEW ==================== */
+        /* ==================== CLEAN STRUCTURED TABLE VIEW (MOBILE CARDS + DESKTOP TABLE) ==================== */
         <div className="space-y-1">
-          {/* Mobile swipe hint */}
-          <div className="sm:hidden flex items-center justify-between text-[10px] text-[var(--text-dim)] py-0.5 px-1">
-            <span>← Swipe sideways to view full order ledger →</span>
-          </div>
-          <div className="rounded-xl border border-[var(--steel-line)] overflow-hidden bg-[var(--panel)] shadow-sm">
-            <div className="overflow-x-auto max-w-full ledger-scroll-container">
-              <table className="w-full text-left text-xs divide-y divide-[var(--steel-line)] font-mono min-w-[1280px]">
+          <div className="rounded-xl border border-[var(--steel-line)] overflow-hidden bg-[var(--panel)] shadow-sm ledger-card-shell">
+            <div className="overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell">
+              <table className="w-full text-left text-xs divide-y divide-[var(--steel-line)] font-mono sm:min-w-[1280px] ledger-responsive-table">
               <thead className="bg-[var(--panel-raised)] text-[10px] uppercase font-bold text-[var(--text-dim)] tracking-wider">
                 <tr>
                   <th className="px-2.5 py-3 w-9 text-center shrink-0">
@@ -2223,7 +2221,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                           : ''
                       }`}>
                         {/* Batch Print selection checkbox */}
-                        <td className="px-2.5 py-3 text-center" onClick={e => e.stopPropagation()}>
+                        <td className="px-2.5 py-3 text-center" data-label="Batch Print" data-card-role="checkbox" onClick={e => e.stopPropagation()}>
                           <input
                             type="checkbox"
                             checked={isSelected}
@@ -2234,19 +2232,20 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         </td>
 
                         {/* Expand toggle */}
-                        <td className="px-2 py-3 text-center">
+                        <td className="px-2 py-3 text-center" data-label="Breakdown" data-card-role="metric">
                           <button
                             type="button"
                             onClick={() => toggleRowExpand(txn.id)}
-                            className="p-1 rounded text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
+                            className="px-2 py-1 sm:p-1 rounded text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer inline-flex items-center gap-1"
                             title="Toggle quick item breakdown"
                           >
+                            <span className="sm:hidden text-[10px] font-bold uppercase">{isExpanded ? 'Hide Items' : 'Items'}</span>
                             {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                           </button>
                         </td>
 
                         {/* Order ID */}
-                        <td className="px-3 py-3 whitespace-nowrap">
+                        <td className="px-3 py-3 whitespace-nowrap" data-label="Order ID" data-card-role="header-row">
                           <button
                             type="button"
                             onClick={() => setInspectOrderTxn(txn)}
@@ -2261,15 +2260,17 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         </td>
 
                         {/* Date & Time */}
-                        <td className="px-3 py-3 whitespace-nowrap text-[var(--text-dim)] text-[11px] tabular-nums">
-                          <div>{txn.date}</div>
-                          <div className="text-[10px] opacity-75">{txn.time}</div>
+                        <td className="px-3 py-3 whitespace-nowrap text-[var(--text-dim)] text-[11px] tabular-nums" data-label="Date & Time" data-card-role="metric">
+                          <span className="inline-flex items-baseline gap-2">
+                            <span>{txn.date}</span>
+                            <span className="text-[10px] opacity-75">{txn.time}</span>
+                          </span>
                         </td>
 
                         {/* Customer / Workshop */}
-                        <td className="px-3 py-3 min-w-[190px]">
+                        <td className="px-3 py-3 sm:min-w-[190px]" data-label="Customer / Workshop" data-card-role="detail">
                           <div className="flex flex-col justify-center gap-0.5 min-w-0">
-                            <div className="font-bold text-xs text-[var(--text)] font-sans truncate max-w-[190px]" title={txn.factory || 'Walk-in Customer'}>
+                            <div className="font-bold text-xs text-[var(--text)] font-sans truncate sm:max-w-[190px]" title={txn.factory || 'Walk-in Customer'}>
                               {txn.factory || 'Walk-in Customer'}
                             </div>
                             {(() => {
@@ -2278,7 +2279,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                                 txn.colors?.split(/[,;]/).map(s => s.trim()).filter(s => s && s !== '-' && s !== '—').join(', ')
                               ].filter(Boolean);
                               return specChips.length > 0 ? (
-                                <div className="text-[10px] text-[var(--text-dim)] truncate max-w-[200px]">
+                                <div className="text-[10px] text-[var(--text-dim)] truncate sm:max-w-[200px]">
                                   {specChips.join(' · ')}
                                 </div>
                               ) : null;
@@ -2287,12 +2288,12 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         </td>
 
                         {/* Items Booked */}
-                        <td className="px-3 py-3 min-w-[280px]">
-                          <div className="txn-item-summary-container max-w-[340px]">
-                            <div className="txn-item-summary-text text-xs" title={txn.itemsSummary}>
+                        <td className="px-3 py-3 sm:min-w-[280px]" data-label="Items Booked" data-card-role="detail">
+                          <div className="txn-item-summary-container sm:max-w-[340px]">
+                            <div className="text-xs font-semibold text-[var(--text)] leading-snug sm:txn-item-summary-text" title={txn.itemsSummary}>
                               {txn.itemsSummary}
                             </div>
-                            <div className="txn-item-summary-meta">
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-dim)]">
                               <span className="shrink-0 font-medium tabular-nums">
                                 {parsedItems.length} {parsedItems.length === 1 ? 'item' : 'items'} ({txn.itemCount || 1} pcs)
                               </span>
@@ -2331,16 +2332,20 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         </td>
 
                         {/* Total Amount */}
-                        <td className="px-3 py-3 text-right whitespace-nowrap">
-                          <div className="font-bold text-[var(--yellow)] tabular-nums">{fmt(txn.total)}</div>
-                          {info.due > 0 && (
-                            <div className="text-[10px] text-red-600 dark:text-red-400 font-bold tabular-nums">Due: {fmt(info.due)}</div>
-                          )}
+                        <td className="px-3 py-3 text-right whitespace-nowrap" data-label="Total Amount" data-card-role="metric">
+                          <div className="text-right">
+                            <div className="font-bold text-[var(--yellow)] tabular-nums">{fmt(txn.total)}</div>
+                            {info.due > 0 && (
+                              <div className="text-[10px] text-red-600 dark:text-red-400 font-bold tabular-nums">Due: {fmt(info.due)}</div>
+                            )}
+                          </div>
                         </td>
 
                         {/* Batch Profitability Summary Column */}
                         <td
                           className="px-3 py-3 text-right whitespace-nowrap font-mono"
+                          data-label="Batch Profitability"
+                          data-card-role="metric"
                           title={
                             batchProf
                               ? `Batch ${batchProf.batchId} (${batchProf.orderCount} ${batchProf.orderCount === 1 ? 'order' : 'orders'}): Value ${fmt(batchProf.totalValue)} − Raw ${fmt(batchProf.rawMaterialCost)} − Overhead ${fmt(batchProf.productionOverhead)} = ${batchProf.netProfit >= 0 ? '+' : '-'}${fmt(Math.abs(batchProf.netProfit))}`
@@ -2400,8 +2405,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         </td>
 
                         {/* Payment Status */}
-                        <td className="px-3 py-3 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center">
+                        <td className="px-3 py-3 text-center whitespace-nowrap" data-label="Payment" data-card-role="metric">
+                          <div className="flex items-center justify-end sm:justify-center">
                             <span className={`txn-status-badge ${
                               info.status === 'Paid'
                                 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
@@ -2415,8 +2420,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         </td>
 
                         {/* Gate Pass Status */}
-                        <td className="px-3 py-3 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center">
+                        <td className="px-3 py-3 text-center whitespace-nowrap" data-label="Gate Pass" data-card-role="metric">
+                          <div className="flex items-center justify-end sm:justify-center">
                             {isDelivered ? (
                               <div className="txn-status-badge txn-status-badge-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">
                                 <ShieldCheck size={11} strokeWidth={2.5} className="shrink-0" />
@@ -2434,8 +2439,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         </td>
 
                         {/* Actions & Dossier */}
-                        <td className="px-3 py-3 text-right whitespace-nowrap">
-                          <div className="flex items-center justify-end gap-1.5">
+                        <td className="px-3 py-3 text-right whitespace-nowrap" data-label="Actions" data-card-role="actions">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
                             {/* Primary workflow button */}
                             {!isDelivered ? (
                               <button
@@ -2572,7 +2577,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
                       {/* Dedicated Expand Batch Details Row */}
                       {isBatchExpanded && (
-                        <tr className="bg-[var(--panel-raised)]/60">
+                        <tr className="bg-[var(--panel-raised)]/60 ledger-expanded-row">
                           <td colSpan={11} className="px-4 py-3 border-b border-[var(--steel-line)]">
                             {renderBatchDetailsSection(txn, isDelivered)}
                           </td>
@@ -2581,7 +2586,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
                       {/* Expandable Row Content: Quick breakdown */}
                       {isExpanded && (
-                        <tr className="bg-[var(--panel-raised)]/40">
+                        <tr className="bg-[var(--panel-raised)]/40 ledger-expanded-row">
                           <td colSpan={11} className="px-6 py-4 border-b border-[var(--steel-line)]">
                             <div className="space-y-3">
                               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--steel-line)]/50 pb-2">
@@ -2589,7 +2594,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                                   <Package size={13} className="text-[var(--yellow)]" />
                                   <span>Order #{txn.id} — Full Items Breakdown</span>
                                 </span>
-                                <div className="flex items-center gap-3">
+                                <div className="flex flex-wrap items-center gap-3">
                                   <button
                                     type="button"
                                     onClick={() => toggleBatchDetails(txn.id)}
@@ -2612,8 +2617,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                               </div>
 
                               {/* Nested items table */}
-                              <div className="rounded-lg border border-[var(--steel-line)] bg-[var(--panel)] overflow-x-auto max-w-full ledger-scroll-container">
-                                <table className="w-full text-left text-xs min-w-[480px]">
+                              <div className="rounded-lg border border-[var(--steel-line)] bg-[var(--panel)] overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell">
+                                <table className="w-full text-left text-xs sm:min-w-[480px] ledger-responsive-table">
                                   <thead className="bg-[var(--panel-raised)] text-[10px] uppercase text-[var(--text-dim)] border-b border-[var(--steel-line)]">
                                     <tr>
                                       <th className="px-3 py-1.5">Item</th>
@@ -2626,10 +2631,10 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                                   <tbody className="divide-y divide-[var(--steel-line)]/40">
                                     {parsedItems.map((it, idx) => (
                                       <tr key={idx}>
-                                        <td className="px-3 py-1.5 font-bold text-[var(--text)] font-sans">
+                                        <td className="px-3 py-1.5 font-bold text-[var(--text)] font-sans" data-label="Item" data-card-role="primary">
                                           <div>{it.name}</div>
                                           {(it.batchId || it.trackingNumber) && (
-                                            <div className="flex items-center gap-1.5 mt-0.5 text-[9px] font-mono font-normal">
+                                            <div className="flex items-center gap-1.5 mt-0.5 text-[9px] font-mono font-normal flex-wrap">
                                               {it.batchId && (
                                                 <span className="px-1 py-0.5 rounded bg-[var(--yellow)]/10 text-[var(--yellow)] border border-[var(--yellow)]/20">
                                                   Batch: {it.batchId}
@@ -2643,12 +2648,18 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                                             </div>
                                           )}
                                         </td>
-                                        <td className="px-3 py-1.5 text-[var(--text-dim)]">
-                                          {[it.size || txn.sizes, it.color || txn.colors].filter(Boolean).join(' · ') || '—'}
+                                        <td className="px-3 py-1.5 text-[var(--text-dim)]" data-label="Specs" data-card-role="metric">
+                                          <span>{[it.size || txn.sizes, it.color || txn.colors].filter(Boolean).join(' · ') || '—'}</span>
                                         </td>
-                                        <td className="px-3 py-1.5 text-right text-[var(--text)] tabular-nums">{it.qty} pcs</td>
-                                        <td className="px-3 py-1.5 text-right text-[var(--text-dim)] tabular-nums">{fmt(it.rate)}</td>
-                                        <td className="px-3 py-1.5 text-right font-bold text-[var(--yellow)] tabular-nums">{fmt(it.total)}</td>
+                                        <td className="px-3 py-1.5 text-right text-[var(--text)] tabular-nums" data-label="Quantity" data-card-role="metric">
+                                          <span>{it.qty} pcs</span>
+                                        </td>
+                                        <td className="px-3 py-1.5 text-right text-[var(--text-dim)] tabular-nums" data-label="Rate" data-card-role="metric">
+                                          <span>{fmt(it.rate)}</span>
+                                        </td>
+                                        <td className="px-3 py-1.5 text-right font-bold text-[var(--yellow)] tabular-nums" data-label="Subtotal" data-card-role="metric">
+                                          <span>{fmt(it.total)}</span>
+                                        </td>
                                       </tr>
                                     ))}
                                   </tbody>
@@ -3564,8 +3575,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
               </div>
 
               {/* Detailed Cumulative Breakdown Table */}
-              <div className="overflow-x-auto border border-[var(--steel-line)] rounded-xl">
-                <table className="w-full text-xs text-left">
+              <div className="overflow-x-auto border border-[var(--steel-line)] rounded-xl ledger-card-shell p-2 sm:p-0">
+                <table className="w-full text-xs text-left sm:min-w-[640px] ledger-responsive-table">
                   <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)] font-mono">
                     <tr>
                       <th className="px-3 py-2.5">Raw Material Description</th>
@@ -3579,26 +3590,28 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                   <tbody className="divide-y divide-[var(--steel-line)]/50">
                     {rawStockComparison.map((m, idx) => (
                       <tr key={idx} className="hover:bg-[var(--panel-raised)]/40 transition">
-                        <td className="px-3 py-2.5 font-bold text-[var(--text)]">
+                        <td className="px-3 py-2.5 font-bold text-[var(--text)]" data-label="Material" data-card-role="primary">
                           <div className="flex items-center gap-2">
-                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
                             <span>{m.materialName}</span>
                           </div>
                         </td>
-                        <td className="px-3 py-2.5 text-[var(--text-dim)]">{m.stockCategory}</td>
-                        <td className="px-3 py-2.5 text-right font-bold text-[var(--yellow)]">
-                          {m.unit === 'kg' ? `${m.consumed.toFixed(1)} kg` : `${m.consumed} pcs`}
+                        <td className="px-3 py-2.5 text-[var(--text-dim)]" data-label="Category" data-card-role="metric">
+                          <span>{m.stockCategory}</span>
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-[var(--text)]">
-                          {m.unit === 'kg' ? `${m.liveStock.toFixed(0)} kg` : `${m.liveStock} pcs`}
+                        <td className="px-3 py-2.5 text-right font-bold text-[var(--yellow)] tabular-nums whitespace-nowrap" data-label="Batch Consumed" data-card-role="metric">
+                          <span>{m.unit === 'kg' ? `${m.consumed.toFixed(1)} kg` : `${m.consumed} pcs`}</span>
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-[var(--text-dim)]">
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[10px]">
+                        <td className="px-3 py-2.5 text-right font-mono text-[var(--text)] tabular-nums whitespace-nowrap" data-label="Live Stock" data-card-role="metric">
+                          <span>{m.unit === 'kg' ? `${m.liveStock.toFixed(0)} kg` : `${m.liveStock} pcs`}</span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-[var(--text-dim)] tabular-nums" data-label="Lot Draw Impact" data-card-role="metric">
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[10px] whitespace-nowrap">
                             {m.utilizationRate.toFixed(1)}% of pool
                           </span>
                         </td>
-                        <td className="px-3 py-2.5 text-center">
-                          <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                        <td className="px-3 py-2.5 text-center" data-label="Warehouse Status" data-card-role="metric">
+                          <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 whitespace-nowrap">
                             ✓ Verified Deducted
                           </span>
                         </td>
@@ -4162,8 +4175,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
         const halfDue = Math.max(1, Math.round(payInfo.due / 2));
         const quarterDue = Math.max(1, Math.round(payInfo.due / 4));
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-            <div className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-3">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono overflow-y-auto">
+            <div className="w-full max-w-md max-w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h3 className="font-serif font-bold text-base text-[var(--text)] font-sans">
@@ -4288,8 +4301,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
       {/* Non-Blocking Delete Order Confirmation Modal */}
       {deleteConfirmTxn && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 font-mono">
-          <div className="w-full max-w-sm bg-[var(--panel)] border border-red-500/40 rounded-xl p-5 shadow-2xl space-y-3.5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-sm max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-[var(--panel)] border border-red-500/40 rounded-xl p-5 shadow-2xl space-y-3.5">
             <div className="flex items-start gap-3">
               <div className="p-2 rounded-lg bg-red-500/15 border border-red-500/30 text-red-600 dark:text-red-400 shrink-0">
                 <Trash2 size={18} />

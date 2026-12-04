@@ -536,8 +536,8 @@ export const ExportDownloadToast: React.FC = () => {
 
       {/* In-App Multi-Format Document Inspector Lightbox Modal */}
       {isInAppPreviewOpen && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/90 backdrop-blur-md p-2 sm:p-5 animate-in fade-in duration-150">
-          <div className="w-full max-w-4xl bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col max-h-[94vh]">
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/90 backdrop-blur-md p-2 sm:p-5 overflow-y-auto animate-in fade-in duration-150">
+          <div className="w-full max-w-4xl bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl flex flex-col max-h-[94dvh] my-auto overflow-hidden">
             {/* Header */}
             <div className="p-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -579,7 +579,7 @@ export const ExportDownloadToast: React.FC = () => {
             </div>
 
             {/* Inspector Body: Format Specific View */}
-            <div className="p-3 sm:p-4 overflow-y-auto max-h-[74vh] flex flex-col bg-[#070b12] text-slate-200">
+            <div className="p-3 sm:p-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain max-h-[74dvh] flex flex-col bg-[#070b12] text-slate-200">
               {/* PDF VIEWER */}
               {isPdf && (
                 <div className="w-full flex flex-col items-center gap-3">
@@ -892,8 +892,8 @@ export const ExportDownloadToast: React.FC = () => {
 
       {/* Fallback Native Apps Share Modal (WhatsApp, Gmail, Drive, Downloads, Print) */}
       {isShareModalOpen && activeExport && (
-        <div className="fixed inset-0 z-[130] flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-3 animate-in fade-in duration-150">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-3xl p-5 shadow-2xl flex flex-col gap-4 animate-in slide-in-from-bottom-5">
+        <div className="fixed inset-0 z-[130] flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-3 overflow-y-auto animate-in fade-in duration-150">
+          <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-slate-900 border border-slate-700 rounded-3xl p-5 shadow-2xl flex flex-col gap-4 animate-in slide-in-from-bottom-5">
             <div className="flex items-start justify-between">
               <div>
                 <h3 className="text-base font-bold text-white flex items-center gap-2">

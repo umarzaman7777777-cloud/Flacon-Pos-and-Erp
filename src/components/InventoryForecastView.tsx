@@ -969,8 +969,8 @@ export const InventoryForecastView: React.FC<InventoryForecastViewProps> = ({
             </div>
 
             {activeMaterial.consumingProducts.length > 0 ? (
-              <div className="bg-[var(--panel-raised)] border border-[var(--border)] rounded-xl overflow-x-auto max-w-full ledger-scroll-container">
-                <table className="w-full text-xs text-left min-w-[540px]">
+              <div className="bg-[var(--panel-raised)] border border-[var(--border)] rounded-xl overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell">
+                <table className="w-full text-xs text-left sm:min-w-[540px] ledger-responsive-table">
                   <thead className="bg-[var(--panel)] border-b border-[var(--border)] text-[var(--text-dim)] font-mono text-[10px] uppercase">
                     <tr>
                       <th className="py-2.5 px-3">Finished Product</th>
@@ -983,27 +983,27 @@ export const InventoryForecastView: React.FC<InventoryForecastViewProps> = ({
                   <tbody className="divide-y divide-[var(--border)]">
                     {activeMaterial.consumingProducts.map(p => (
                       <tr key={p.productId} className="hover:bg-[var(--panel)]/60 transition">
-                        <td className="py-2.5 px-3 font-semibold text-[var(--text)]">
-                          {p.productName}
+                        <td className="py-2.5 px-3 font-semibold text-[var(--text)]" data-label="Finished Product" data-card-role="primary">
+                          <span>{p.productName}</span>
                         </td>
-                        <td className="py-2.5 px-3 text-[var(--text-dim)] font-mono">
-                          {p.qtyPerUnit} {p.unit}/rod
+                        <td className="py-2.5 px-3 text-[var(--text-dim)] font-mono" data-label="Unit Recipe" data-card-role="metric">
+                          <span>{p.qtyPerUnit} {p.unit}/rod</span>
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--text)]">
-                          {p.historicalUnitsSold.toLocaleString()} pcs
+                        <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--text)] tabular-nums" data-label="Units Sold" data-card-role="metric">
+                          <span>{p.historicalUnitsSold.toLocaleString()} pcs</span>
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-400">
-                          {p.totalConsumed.toLocaleString()} {p.unit}
+                        <td className="py-2.5 px-3 text-right font-mono font-bold text-amber-400 tabular-nums" data-label="Total Burned" data-card-role="metric">
+                          <span>{p.totalConsumed.toLocaleString()} {p.unit}</span>
                         </td>
-                        <td className="py-2.5 px-3 min-w-[120px]">
-                          <div className="flex items-center gap-2">
+                        <td className="py-2.5 px-3 sm:min-w-[120px]" data-label="Share %" data-card-role="metric">
+                          <div className="flex items-center gap-2 flex-1 max-w-[180px] sm:max-w-none ml-auto sm:ml-0">
                             <div className="flex-1 bg-[var(--border)] h-2 rounded-full overflow-hidden">
                               <div
                                 className="bg-amber-400 h-full rounded-full"
                                 style={{ width: `${p.percentageShare}%` }}
                               />
                             </div>
-                            <span className="font-mono text-[10px] font-bold text-[var(--text)] w-8 text-right">
+                            <span className="font-mono text-[10px] font-bold text-[var(--text)] w-8 text-right shrink-0">
                               {p.percentageShare}%
                             </span>
                           </div>
@@ -1080,8 +1080,8 @@ export const InventoryForecastView: React.FC<InventoryForecastViewProps> = ({
         </div>
 
         {forecastResult.recentBurnLog.length > 0 ? (
-          <div className="overflow-x-auto max-w-full ledger-scroll-container">
-            <table className="w-full text-xs text-left min-w-[620px]">
+          <div className="overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell">
+            <table className="w-full text-xs text-left sm:min-w-[620px] ledger-responsive-table">
               <thead className="bg-[var(--panel-raised)] border-b border-[var(--border)] text-[var(--text-dim)] font-mono text-[10px] uppercase">
                 <tr>
                   <th className="py-2.5 px-3">Order #</th>
@@ -1095,27 +1095,27 @@ export const InventoryForecastView: React.FC<InventoryForecastViewProps> = ({
               <tbody className="divide-y divide-[var(--border)]">
                 {forecastResult.recentBurnLog.map(log => (
                   <tr key={log.txnId} className="hover:bg-[var(--panel-raised)]/40 transition">
-                    <td className="py-2 px-3 font-mono font-bold text-amber-400">
-                      #{log.txnId}
+                    <td className="py-2 px-3 font-mono font-bold text-amber-400" data-label="Order #" data-card-role="header-row">
+                      <span>#{log.txnId}</span>
                     </td>
-                    <td className="py-2 px-3 text-[var(--text-dim)] whitespace-nowrap">
-                      {log.date}
+                    <td className="py-2 px-3 text-[var(--text-dim)] whitespace-nowrap tabular-nums" data-label="Date" data-card-role="metric">
+                      <span>{log.date}</span>
                     </td>
-                    <td className="py-2 px-3 font-semibold text-[var(--text)]">
-                      {log.factoryName}
+                    <td className="py-2 px-3 font-semibold text-[var(--text)]" data-label="Customer Workshop" data-card-role="metric">
+                      <span>{log.factoryName}</span>
                     </td>
-                    <td className="py-2 px-3 text-[var(--text-dim)] max-w-xs truncate">
-                      {log.itemsSummary}
+                    <td className="py-2 px-3 text-[var(--text-dim)] sm:max-w-xs sm:truncate" data-label="Items Summary" data-card-role="detail">
+                      <span>{log.itemsSummary}</span>
                     </td>
-                    <td className="py-2 px-3 text-right font-mono font-bold text-[var(--text)]">
-                      {log.finishedUnits} pcs
+                    <td className="py-2 px-3 text-right font-mono font-bold text-[var(--text)] tabular-nums" data-label="Rods" data-card-role="metric">
+                      <span>{log.finishedUnits} pcs</span>
                     </td>
-                    <td className="py-2 px-3">
+                    <td className="py-2 px-3" data-label="Material Deducted" data-card-role="detail">
                       <div className="flex flex-wrap gap-1.5">
                         {log.materialDeductions.map((d, idx) => (
                           <span
                             key={idx}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/10 text-amber-300 border border-amber-500/20"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/10 text-amber-300 border border-amber-500/20 whitespace-nowrap"
                           >
                             <span>{d.materialName.split(' ')[0]}</span>
                             <span className="font-bold text-amber-400">-{d.amount} {d.unit}</span>
@@ -1137,8 +1137,8 @@ export const InventoryForecastView: React.FC<InventoryForecastViewProps> = ({
 
       {/* Modal: Draft Purchase Order / Reorder */}
       {draftingMaterial && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="bg-[var(--panel)] border border-amber-400/40 rounded-2xl w-full max-w-lg max-w-full overflow-x-hidden break-words p-5 sm:p-6 shadow-2xl relative animate-in fade-in zoom-in-95">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm overflow-y-auto">
+          <div className="bg-[var(--panel)] border border-amber-400/40 rounded-2xl w-full max-w-lg max-w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto overflow-x-hidden break-words p-5 sm:p-6 shadow-2xl relative animate-in fade-in zoom-in-95">
             <button
               type="button"
               onClick={() => setDraftingMaterial(null)}
@@ -1264,8 +1264,8 @@ export const InventoryForecastView: React.FC<InventoryForecastViewProps> = ({
 
       {/* Modal: Formulas & Methodology Guide */}
       {showFormulaModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="bg-[var(--panel)] border border-[var(--border)] rounded-2xl w-full max-w-xl max-w-full overflow-x-hidden break-words p-5 sm:p-6 shadow-2xl relative max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm overflow-y-auto">
+          <div className="bg-[var(--panel)] border border-[var(--border)] rounded-2xl w-full max-w-xl max-w-full overflow-x-hidden break-words p-5 sm:p-6 shadow-2xl relative max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <button
               type="button"
               onClick={() => setShowFormulaModal(false)}

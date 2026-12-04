@@ -342,8 +342,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               </span>
             </div>
 
-            <div className="overflow-x-auto max-w-full ledger-scroll-container">
-              <table className="w-full text-left text-xs min-w-[560px]">
+            <div className="overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell p-2 sm:p-0">
+              <table className="w-full text-left text-xs sm:min-w-[560px] ledger-responsive-table">
                 <thead>
                   <tr className="border-b border-[var(--steel-line)] text-[10px] uppercase font-bold text-[var(--text-dim)] bg-[var(--panel-raised)]">
                     <th className="px-3.5 py-2 w-8">#</th>
@@ -358,31 +358,51 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <tbody className="divide-y divide-[var(--steel-line)]/50">
                   {items.map((it, idx) => (
                     <tr key={idx} className="hover:bg-[var(--panel)] transition">
-                      <td className="px-3.5 py-2.5 text-[var(--text-dim)] tabular-nums">{idx + 1}</td>
-                      <td className="px-3.5 py-2.5 font-bold text-[var(--text)] font-sans">
+                      <td className="px-3.5 py-2.5 text-[var(--text-dim)] tabular-nums" data-label="Item #" data-card-role="header-row">
+                        <span>#{idx + 1}</span>
+                      </td>
+                      <td className="px-3.5 py-2.5 font-bold text-[var(--text)] font-sans" data-label="Item Description" data-card-role="primary">
                         <div>{it.name}</div>
                         {(it.batchId || it.trackingNumber) && (
-                          <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono font-normal text-[var(--text-dim)]">
+                          <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[10px] font-mono font-normal text-[var(--text-dim)]">
                             {it.batchId && <span>Batch: {it.batchId}</span>}
                             {it.batchId && it.trackingNumber && <span aria-hidden="true">·</span>}
                             {it.trackingNumber && <span>Trk: {it.trackingNumber}</span>}
                           </div>
                         )}
                       </td>
-                      <td className="px-3.5 py-2.5 text-[var(--text-dim)]">{it.size || transaction.sizes || '—'}</td>
-                      <td className="px-3.5 py-2.5 text-[var(--text-dim)]">{it.color || transaction.colors || '—'}</td>
-                      <td className="px-3.5 py-2.5 text-right font-bold text-[var(--text)] tabular-nums">{it.qty} pcs</td>
-                      <td className="px-3.5 py-2.5 text-right text-[var(--text-dim)] tabular-nums">{fmt(it.rate)}</td>
-                      <td className="px-3.5 py-2.5 text-right font-bold text-[var(--yellow)] tabular-nums">{fmt(it.total)}</td>
+                      <td className="px-3.5 py-2.5 text-[var(--text-dim)]" data-label="Size / Spec" data-card-role="metric">
+                        <span>{it.size || transaction.sizes || '—'}</span>
+                      </td>
+                      <td className="px-3.5 py-2.5 text-[var(--text-dim)]" data-label="Color" data-card-role="metric">
+                        <span>{it.color || transaction.colors || '—'}</span>
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right font-bold text-[var(--text)] tabular-nums whitespace-nowrap" data-label="Qty" data-card-role="metric">
+                        <span>{it.qty} pcs</span>
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right text-[var(--text-dim)] tabular-nums whitespace-nowrap" data-label="Rate" data-card-role="metric">
+                        <span>{fmt(it.rate)}</span>
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right font-bold text-[var(--yellow)] tabular-nums whitespace-nowrap" data-label="Subtotal" data-card-role="metric">
+                        <span>{fmt(it.total)}</span>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
                 <tfoot>
                   <tr className="border-t-2 border-[var(--steel-line)] bg-[var(--panel)] font-bold text-xs tabular-nums">
-                    <td colSpan={4} className="px-3.5 py-2.5 text-right uppercase text-[var(--text-dim)]">Total:</td>
-                    <td className="px-3.5 py-2.5 text-right text-[var(--text)]">{totalItemQty} pcs</td>
-                    <td className="px-3.5 py-2.5 text-right text-[var(--text-dim)]">—</td>
-                    <td className="px-3.5 py-2.5 text-right text-sm text-[var(--yellow)]">{fmt(transaction.total)}</td>
+                    <td colSpan={4} className="px-3.5 py-2.5 text-right uppercase text-[var(--text-dim)]" data-label="Summary">
+                      <span>{items.length} {items.length === 1 ? 'item' : 'items'}</span>
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right text-[var(--text)] whitespace-nowrap" data-label="Total Qty">
+                      <span>{totalItemQty} pcs</span>
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right text-[var(--text-dim)]" data-label="Avg / Unit">
+                      <span>—</span>
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right text-sm text-[var(--yellow)] whitespace-nowrap" data-label="Order Total">
+                      <span>{fmt(transaction.total)}</span>
+                    </td>
                   </tr>
                 </tfoot>
               </table>

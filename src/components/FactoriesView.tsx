@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Factory as FactoryIcon,
   Phone,
@@ -13,6 +13,7 @@ import {
   LayoutGrid,
   List,
   ArrowUpDown,
+  ArrowDown,
   Banknote,
   Calendar,
   AlertTriangle,
@@ -122,6 +123,7 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
   // Column Customizer & Studio State
   const [isStudioOpen, setIsStudioOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<CustomerLedgerEntry | null>(null);
+  const entryComposerRef = useRef<HTMLFormElement>(null);
   const [colConfig, setColConfig] = useState<LedgerColumnConfig>(() =>
     getStoredLedgerColumnConfig('customer', DEFAULT_LEDGER_COLUMNS)
   );
@@ -733,10 +735,10 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
           })}
         </div>
       ) : (
-        /* Compact High-Density Accounting Table View */
-        <div className="rounded-xl border border-[var(--steel-line)] bg-[var(--panel)] overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse min-w-[780px]">
+        /* Compact High-Density Accounting Table View (responsive cards on mobile) */
+        <div className="rounded-xl border border-[var(--steel-line)] bg-[var(--panel)] overflow-hidden ledger-card-shell">
+          <div className="overflow-x-auto ledger-scroll-container ledger-card-shell">
+            <table className="w-full text-left text-xs border-collapse sm:min-w-[780px] ledger-responsive-table">
               <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] border-b border-[var(--steel-line)] text-[11px]">
                 <tr>
                   <th className="py-2.5 px-3 font-semibold">Factory / Customer</th>
@@ -758,36 +760,42 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                       onClick={() => handleOpenFactoryLedger(f.name, isOwed ? 'payment' : 'debit')}
                       className="hover:bg-[var(--panel-raised)]/60 transition cursor-pointer"
                     >
-                      <td className="py-2.5 px-3 font-semibold text-[var(--text)]">
-                        <div>{f.name}</div>
-                        <div className="text-[11px] font-normal text-[var(--text-dim)]">
-                          {entriesCount} ledger entr{entriesCount === 1 ? 'y' : 'ies'}
+                      <td className="py-2.5 px-3 font-semibold text-[var(--text)]" data-label="Factory" data-card-role="primary">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>{f.name}</span>
+                          <span className="text-[11px] font-normal text-[var(--text-dim)] shrink-0">
+                            {entriesCount} {entriesCount === 1 ? 'entry' : 'entries'}
+                          </span>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-[var(--text-dim)]">
+                      <td className="py-2.5 px-3 text-[var(--text-dim)]" data-label="Location" data-card-role="detail">
                         <div>{f.location}</div>
                         <div className="text-[11px] font-mono tabular-nums">{f.contact}</div>
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--red)]">
-                        {fmt(totalDebit)}
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--red)]" data-label="Billed (Dr)" data-card-role="metric">
+                        <span>{fmt(totalDebit)}</span>
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--green)]">
-                        {fmt(totalCredit)}
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--green)]" data-label="Paid (Cr)" data-card-role="metric">
+                        <span>{fmt(totalCredit)}</span>
                       </td>
                       <td
                         className={`py-2.5 px-3 text-right font-mono tabular-nums font-bold ${
                           isOwed ? 'text-[var(--red)]' : isAdvance ? 'text-[var(--green)]' : 'text-[var(--text-dim)]'
                         }`}
+                        data-label="Net Balance"
+                        data-card-role="metric"
                       >
-                        {fmt(Math.abs(balance))}{' '}
-                        <span className="text-[10px] font-normal">
-                          {isOwed ? 'Dr' : isAdvance ? 'Cr' : 'Nil'}
+                        <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
+                          <span>{fmt(Math.abs(balance))}</span>
+                          <span className="text-[10px] font-normal">
+                            {isOwed ? 'Dr' : isAdvance ? 'Cr' : 'Nil'}
+                          </span>
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--text-dim)] whitespace-nowrap">
-                        {lastDate || '—'}
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--text-dim)] whitespace-nowrap" data-label="Last Entry" data-card-role="metric">
+                        <span>{lastDate || '—'}</span>
                       </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap" data-label="Actions" data-card-role="actions" onClick={e => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
@@ -887,8 +895,8 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
 
       {/* Add / Edit Factory Modal */}
       {factoryModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto">
+          <div className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-serif font-bold text-lg text-[var(--text)]">
                 {editingFactory ? 'Edit Factory Account' : t('add_factory')}
@@ -956,8 +964,8 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
 
       {/* In-App Delete Factory Confirmation Modal */}
       {confirmDeleteFactoryName && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-center gap-3 text-rose-400">
               <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 shrink-0">
                 <AlertTriangle size={20} />
@@ -996,8 +1004,8 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
 
       {/* Customer Ledger Detail Workspace Modal */}
       {selectedLedgerFactory && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4">
-          <div className="w-full max-w-5xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-6 shadow-2xl max-h-[94vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4 overflow-y-auto">
+          <div className="w-full max-w-5xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-3.5 sm:p-6 shadow-2xl max-h-[94dvh] flex flex-col overflow-y-auto overscroll-y-contain my-auto">
             {/* Modal Header with Quick Factory Switcher and Export Actions */}
             <div className="flex items-center justify-between border-b border-[var(--steel-line)] pb-3.5 flex-wrap gap-3 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
@@ -1117,9 +1125,9 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
             </div>
 
             {/* Entry Search & Filter Strip */}
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 w-full sm:min-w-[200px]">
-                <div className="relative flex-1 min-w-0 w-full sm:min-w-[160px] sm:max-w-xs">
+            <div className="mb-2.5 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 shrink-0">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:flex-1 sm:min-w-[260px]">
+                <div className="relative w-full sm:flex-1 sm:min-w-[180px] sm:max-w-xs">
                   <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
                   <input
                     type="text"
@@ -1130,7 +1138,7 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                   />
                 </div>
 
-                <div className="inline-flex p-0.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+                <div className="inline-flex w-full sm:w-auto p-0.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] shrink-0">
                   {(
                     [
                       { id: 'all', label: 'All' },
@@ -1142,7 +1150,7 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                       key={fTab.id}
                       type="button"
                       onClick={() => setEntryFilter(fTab.id)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer transition ${
+                      className={`flex-1 sm:flex-initial px-3 py-1 rounded-md text-[11px] font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
                         entryFilter === fTab.id
                           ? 'bg-[var(--yellow)] text-black font-bold'
                           : 'text-[var(--text-dim)] hover:text-[var(--text)]'
@@ -1154,21 +1162,21 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs w-full sm:w-auto">
                 <input
                   type="date"
                   value={dateFrom}
                   onChange={e => setDateFrom(e.target.value)}
                   aria-label="From date"
-                  className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2 py-1 text-[11px] font-mono text-[var(--text)]"
+                  className="flex-1 sm:flex-initial min-w-[125px] bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2 py-1 text-[11px] font-mono text-[var(--text)]"
                 />
-                <span className="text-[var(--text-dim)]">–</span>
+                <span className="text-[var(--text-dim)] shrink-0">–</span>
                 <input
                   type="date"
                   value={dateTo}
                   onChange={e => setDateTo(e.target.value)}
                   aria-label="To date"
-                  className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2 py-1 text-[11px] font-mono text-[var(--text)]"
+                  className="flex-1 sm:flex-initial min-w-[125px] bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2 py-1 text-[11px] font-mono text-[var(--text)]"
                 />
                 {(entrySearch || entryFilter !== 'all' || dateFrom || dateTo) && (
                   <button
@@ -1179,17 +1187,25 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                       setDateFrom('');
                       setDateTo('');
                     }}
-                    className="px-2 py-1 rounded-lg text-[11px] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                    className="px-2 py-1 rounded-lg text-[11px] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer whitespace-nowrap shrink-0"
                   >
                     Clear
                   </button>
                 )}
+                  <button
+                    type="button"
+                    onClick={() => entryComposerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/40 text-[var(--yellow)] hover:bg-[var(--yellow)] hover:text-black text-[11px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <ArrowDown size={12} />
+                    <span>Log Entry</span>
+                  </button>
               </div>
             </div>
 
-            {/* Scrollable Accounting Table */}
-            <div className="flex-1 overflow-auto min-h-[150px] border border-[var(--steel-line)] rounded-xl ledger-scroll-container">
-              <table className="w-full text-left text-xs border-collapse min-w-[920px]">
+            {/* Scrollable Accounting Table (Card Layout on Mobile) */}
+            <div className="min-h-[160px] max-h-[44vh] sm:max-h-[40vh] shrink-0 overflow-auto border border-[var(--steel-line)] rounded-xl ledger-scroll-container ledger-card-shell">
+              <table className="w-full text-left text-xs border-collapse sm:min-w-[920px] ledger-responsive-table">
                 <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] border-b border-[var(--steel-line)] sticky top-0 z-10 text-[11px]">
                   <tr>
                     {colConfig.showDate && <th className="p-2.5 whitespace-nowrap font-semibold">Date</th>}
@@ -1205,7 +1221,7 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-[var(--steel-line)]">
                   {filteredLedgerEntries.length === 0 ? (
-                    <tr>
+                    <tr className="ledger-empty-row">
                       <td colSpan={9} className="text-center py-8 text-[var(--text-dim)]">
                         {activeAccount && activeAccount.entries.length > 0
                           ? 'No entries match your active filters.'
@@ -1216,17 +1232,17 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                     filteredLedgerEntries.map(e => (
                       <tr key={e.id} className="hover:bg-[var(--panel-raised)]/50 transition">
                         {colConfig.showDate && (
-                          <td className="p-2.5 whitespace-nowrap font-mono tabular-nums text-[var(--text-dim)]">
-                            {e.date}
+                          <td className="p-2.5 whitespace-nowrap font-mono tabular-nums text-[var(--text-dim)]" data-label="Date" data-card-role="header-row">
+                            <span>{e.date}</span>
                           </td>
                         )}
                         {colConfig.showTime && (
-                          <td className="p-2.5 whitespace-nowrap text-[11px] text-[var(--text-dim)] font-mono tabular-nums">
-                            {e.time || '--:--'}
+                          <td className="p-2.5 whitespace-nowrap text-[11px] text-[var(--text-dim)] font-mono tabular-nums" data-label="Time" data-card-role="metric">
+                            <span>{e.time || '--:--'}</span>
                           </td>
                         )}
                         {colConfig.showDesc && (
-                          <td className="p-2.5">
+                          <td className="p-2.5" data-label="Description" data-card-role="detail">
                             <div className="text-[var(--text)] font-semibold">{e.desc}</div>
                             {e.taxAmt && (
                               <div className="text-[11px] text-[var(--yellow)] font-mono tabular-nums">
@@ -1236,13 +1252,13 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                           </td>
                         )}
                         {colConfig.showDebit && (
-                          <td className="p-2.5 text-right font-semibold text-[var(--red)] whitespace-nowrap font-mono tabular-nums">
-                            {e.debit ? fmt(e.debit) : '—'}
+                          <td className="p-2.5 text-right font-semibold text-[var(--red)] whitespace-nowrap font-mono tabular-nums" data-label="Debit (Due)" data-card-role="metric">
+                            <span>{e.debit ? fmt(e.debit) : '—'}</span>
                           </td>
                         )}
                         {colConfig.showCredit && (
-                          <td className="p-2.5 text-right font-semibold text-[var(--green)] whitespace-nowrap font-mono tabular-nums">
-                            {e.credit ? fmt(e.credit) : '—'}
+                          <td className="p-2.5 text-right font-semibold text-[var(--green)] whitespace-nowrap font-mono tabular-nums" data-label="Credit (Paid)" data-card-role="metric">
+                            <span>{e.credit ? fmt(e.credit) : '—'}</span>
                           </td>
                         )}
                         {colConfig.showBalance && (
@@ -1254,15 +1270,19 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                                 ? 'text-[var(--green)]'
                                 : 'text-[var(--text-dim)]'
                             }`}
+                            data-label="Running Balance"
+                            data-card-role="metric"
                           >
-                            {fmt(Math.abs(e.runningBalance))}{' '}
-                            <span className="text-[10px] font-normal text-[var(--text-dim)]">
-                              {e.runningBalance > 0 ? 'Dr' : e.runningBalance < 0 ? 'Cr' : 'Nil'}
+                            <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
+                              <span>{fmt(Math.abs(e.runningBalance))}</span>
+                              <span className="text-[10px] font-normal text-[var(--text-dim)]">
+                                {e.runningBalance > 0 ? 'Dr' : e.runningBalance < 0 ? 'Cr' : 'Nil'}
+                              </span>
                             </span>
                           </td>
                         )}
                         {colConfig.showMethod && (
-                          <td className="p-2.5 text-xs">
+                          <td className="p-2.5 text-xs" data-label="Method & Channel" data-card-role="detail">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-semibold text-[var(--text)]">
                                 {e.method || (e.credit > 0 ? 'Cash' : '—')}
@@ -1288,11 +1308,11 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                           </td>
                         )}
                         {colConfig.showTax && (
-                          <td className="p-2.5 text-right font-mono tabular-nums text-[var(--text-dim)]">
-                            {e.taxAmt ? fmt(e.taxAmt) : '—'}
+                          <td className="p-2.5 text-right font-mono tabular-nums text-[var(--text-dim)]" data-label="Tax" data-card-role="metric">
+                            <span>{e.taxAmt ? fmt(e.taxAmt) : '—'}</span>
                           </td>
                         )}
-                        <td className="p-2.5 text-center whitespace-nowrap">
+                        <td className="p-2.5 text-center whitespace-nowrap" data-label="Actions" data-card-role="actions">
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
@@ -1337,6 +1357,7 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
 
             {/* Quick Add Entry Composer */}
             <form
+              ref={entryComposerRef}
               onSubmit={handleAddEntrySubmit}
               className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2.5 text-xs shrink-0"
             >
@@ -1584,8 +1605,8 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
 
       {/* Add Custom Ledger Dialog */}
       {customLedgerModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto">
+          <div className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-serif font-bold text-base text-[var(--text)]">Add Specific Job-Work Ledger</h3>
               <button

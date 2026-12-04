@@ -3378,8 +3378,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Reset Defaults Confirmation Modal */}
       {confirmResetOpen && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 max-w-md w-full shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 max-w-md w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto shadow-2xl space-y-4">
             <div className="flex items-center gap-3 text-amber-400">
               <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 shrink-0">
                 <AlertTriangle size={22} />

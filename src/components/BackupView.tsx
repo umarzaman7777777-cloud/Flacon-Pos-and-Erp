@@ -2868,8 +2868,8 @@ export const BackupView: React.FC<BackupViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto max-w-full rounded-xl border border-[var(--steel-line)] ledger-scroll-container">
-                <table className="w-full text-left text-xs border-collapse min-w-[560px]">
+              <div className="overflow-x-auto max-w-full rounded-xl border border-[var(--steel-line)] ledger-scroll-container ledger-card-shell p-2 sm:p-0">
+                <table className="w-full text-left text-xs border-collapse sm:min-w-[560px] ledger-responsive-table">
                   <thead>
                     <tr className="bg-[var(--panel-raised)] border-b border-[var(--steel-line)] text-[var(--text-dim)]">
                       <th className="p-3">Backup File Name</th>
@@ -2888,20 +2888,22 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
                       return (
                         <tr key={file.id} className="hover:bg-white/5 transition">
-                          <td className="p-3 font-mono text-[var(--text)] font-semibold flex items-center gap-2">
-                            {isJSON ? (
-                              <HardDrive size={15} className="text-amber-400 shrink-0" />
-                            ) : isSQL ? (
-                              <Code2 size={15} className="text-sky-400 shrink-0" />
-                            ) : (
-                              <FileText size={15} className="text-[var(--text-dim)] shrink-0" />
-                            )}
-                            <span className="truncate max-w-xs sm:max-w-md" title={file.name}>
-                              {file.name}
-                            </span>
+                          <td className="p-3 font-mono text-[var(--text)] font-semibold" data-label="Backup File Name" data-card-role="primary">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {isJSON ? (
+                                <HardDrive size={15} className="text-amber-400 shrink-0" />
+                              ) : isSQL ? (
+                                <Code2 size={15} className="text-sky-400 shrink-0" />
+                              ) : (
+                                <FileText size={15} className="text-[var(--text-dim)] shrink-0" />
+                              )}
+                              <span className="truncate max-w-full sm:max-w-md" title={file.name}>
+                                {file.name}
+                              </span>
+                            </div>
                           </td>
-                          <td className="p-3">
-                            <span className={`text-[10px] px-2 py-0.5 rounded font-bold uppercase border ${
+                          <td className="p-3" data-label="Format" data-card-role="metric">
+                            <span className={`text-[10px] px-2 py-0.5 rounded font-bold uppercase border whitespace-nowrap ${
                               isJSON
                                 ? 'bg-amber-400/10 text-amber-300 border-amber-400/30'
                                 : isSQL
@@ -2911,20 +2913,20 @@ export const BackupView: React.FC<BackupViewProps> = ({
                               {isJSON ? 'JSON State' : isSQL ? 'SQL Script' : 'File'}
                             </span>
                           </td>
-                          <td className="p-3 text-[var(--text-dim)] font-mono">
-                            {formatDriveFileSize(file.size)}
+                          <td className="p-3 text-[var(--text-dim)] font-mono tabular-nums" data-label="Size" data-card-role="metric">
+                            <span>{formatDriveFileSize(file.size)}</span>
                           </td>
-                          <td className="p-3 text-[var(--text-dim)] font-mono">
-                            {formatDriveDate(file.createdTime)}
+                          <td className="p-3 text-[var(--text-dim)] font-mono tabular-nums" data-label="Created Date" data-card-role="metric">
+                            <span>{formatDriveDate(file.createdTime)}</span>
                           </td>
-                          <td className="p-3 text-right">
-                            <div className="flex items-center justify-end gap-1.5">
+                          <td className="p-3 text-right" data-label="Actions" data-card-role="actions">
+                            <div className="flex items-center justify-end gap-1.5 flex-wrap">
                               {isJSON && (
                                 <button
                                   type="button"
                                   onClick={() => handleRestoreFromDrive(file)}
                                   disabled={isRestoring}
-                                  className="px-2.5 py-1.5 rounded bg-amber-400 text-black font-bold uppercase text-[11px] hover:bg-amber-300 transition flex items-center gap-1 shadow disabled:opacity-50"
+                                  className="px-2.5 py-1.5 rounded bg-amber-400 text-black font-bold uppercase text-[11px] hover:bg-amber-300 transition flex items-center gap-1 shadow disabled:opacity-50 whitespace-nowrap"
                                   title="Restore entire database from this Google Drive backup"
                                 >
                                   {isRestoring ? <RefreshCw size={11} className="animate-spin" /> : <RotateCcw size={11} />}
@@ -3027,9 +3029,9 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
           {/* PREVIEW BACKUP MODAL */}
           {previewDriveFile && (
-            <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-              <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl max-w-3xl w-full max-w-full overflow-x-hidden break-words max-h-[85vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150">
-                <div className="p-4 border-b border-[var(--steel-line)] flex items-center justify-between bg-[var(--panel-raised)]">
+            <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
+              <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl max-w-3xl w-full max-w-full overflow-x-hidden break-words max-h-[90dvh] my-auto flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150">
+                <div className="p-4 border-b border-[var(--steel-line)] flex items-center justify-between bg-[var(--panel-raised)] shrink-0">
                   <div className="flex items-center gap-2">
                     <FileText size={16} className="text-sky-400" />
                     <div>
@@ -3051,14 +3053,14 @@ export const BackupView: React.FC<BackupViewProps> = ({
                   </button>
                 </div>
 
-                <div className="p-4 overflow-y-auto flex-1 font-mono text-[11px] bg-black/60 text-slate-300">
+                <div className="p-4 overflow-y-auto overscroll-y-contain flex-1 min-h-0 font-mono text-[11px] bg-black/60 text-slate-300">
                   <pre className="whitespace-pre overflow-x-auto">
                     {previewDriveFile.content.slice(0, 10000)}
                     {previewDriveFile.content.length > 10000 && '\n\n... [Content truncated for preview length] ...'}
                   </pre>
                 </div>
 
-                <div className="p-3 border-t border-[var(--steel-line)] bg-[var(--panel-raised)] flex flex-wrap items-center justify-between gap-2">
+                <div className="p-3 border-t border-[var(--steel-line)] bg-[var(--panel-raised)] flex flex-wrap items-center justify-between gap-2 shrink-0">
                   <span className="text-[10px] text-[var(--text-dim)] font-mono">
                     Total Characters: {previewDriveFile.content.length.toLocaleString()}
                   </span>
@@ -3399,8 +3401,8 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
       {/* CONFIRMATION MODAL FOR GOOGLE DRIVE RESTORE OR DELETE (iFrame-safe) */}
       {pendingDriveAction && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto p-5 space-y-4 shadow-2xl">
             <div className="flex items-start gap-3">
               <div className={`p-2.5 rounded-xl shrink-0 ${
                 pendingDriveAction.type === 'delete_drive'
@@ -3453,8 +3455,8 @@ export const BackupView: React.FC<BackupViewProps> = ({
 
       {/* CONFIRMATION MODAL FOR LOCAL JSON SNAPSHOT RESTORE */}
       {pendingLocalRestore && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl max-w-md w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto p-5 space-y-4 shadow-2xl">
             <div className="flex items-start gap-3">
               <div className="p-2.5 rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
                 <RotateCcw size={18} />

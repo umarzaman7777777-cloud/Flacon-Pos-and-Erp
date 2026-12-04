@@ -25,7 +25,8 @@ import {
   ShieldCheck,
   Trash2,
   Cloud,
-  CreditCard
+  CreditCard,
+  GitBranch
 } from 'lucide-react';
 import { AppLanguage, AppView } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
@@ -156,7 +157,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {/* Vertical Nav List */}
-        <div className="p-4 flex-1 overflow-y-auto space-y-4 pb-24" style={{ WebkitOverflowScrolling: 'touch' }}>
+        <div className="p-4 flex-1 min-h-0 overflow-y-auto overscroll-y-contain space-y-4 pb-24" style={{ WebkitOverflowScrolling: 'touch' }}>
         {/* Core Quick Views */}
         <div className="space-y-1">
           <button
@@ -170,6 +171,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <LayoutDashboard size={16} className="shrink-0" />
             {renderBilingual('Overview Dashboard', 'کاروباری جائزہ')}
+          </button>
+
+          <button
+            type="button"
+            id="sidebar-nav-batch-tracking"
+            onClick={() => handleNavClick('batch_tracking')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold transition ${
+              currentView === 'batch_tracking'
+                ? 'bg-[var(--yellow)] text-black shadow'
+                : 'text-[var(--text-dim)] hover:bg-[var(--panel-raised)] hover:text-[var(--text)]'
+            }`}
+          >
+            <GitBranch size={16} className="shrink-0" />
+            {renderBilingual('Batch Tracking', 'بیچ ٹریکنگ ڈیش بورڈ')}
           </button>
 
           <button

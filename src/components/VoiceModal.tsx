@@ -410,8 +410,8 @@ export const VoiceModal: React.FC<VoiceModalProps> = ({
   });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-3 sm:p-4 font-mono animate-in fade-in duration-150">
-      <div className="w-full max-w-lg max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col items-center text-center max-h-[92vh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-3 sm:p-4 font-mono overflow-y-auto animate-in fade-in duration-150">
+      <div className="w-full max-w-lg max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl flex flex-col items-center text-center max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
         {/* Header */}
         <div className="flex items-center justify-between w-full border-b border-[var(--steel-line)] pb-3 mb-3 font-sans">
           <div className="flex items-center gap-2">

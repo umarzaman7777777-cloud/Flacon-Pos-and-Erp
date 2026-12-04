@@ -342,17 +342,17 @@ export const WithdrawalView: React.FC<WithdrawalViewProps> = ({
             </div>
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
               value={note}
               onChange={e => setNote(e.target.value)}
               placeholder="Note / Purpose (e.g. Personal emergency, family expense)"
-              className="flex-1 bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded px-3 py-2 text-xs text-[var(--text)] focus:outline-none"
+              className="w-full sm:flex-1 bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded px-3 py-2 text-xs text-[var(--text)] focus:outline-none"
             />
             <button
               type="submit"
-              className="px-5 py-2 rounded-lg bg-[var(--yellow)] text-black font-bold uppercase text-xs shadow hover:bg-amber-400 transition shrink-0 cursor-pointer"
+              className="w-full sm:w-auto px-5 py-2 rounded-lg bg-[var(--yellow)] text-black font-bold uppercase text-xs shadow hover:bg-amber-400 transition shrink-0 cursor-pointer whitespace-nowrap"
             >
               Record Withdrawal
             </button>
@@ -360,14 +360,9 @@ export const WithdrawalView: React.FC<WithdrawalViewProps> = ({
         </form>
       </div>
 
-      {/* Mobile swipe hint */}
-      <div className="sm:hidden flex items-center justify-between text-[10px] text-[var(--text-dim)] pb-1 px-1">
-        <span>← Swipe sideways to view full ledger →</span>
-      </div>
-
-      {/* Withdrawals Log Table */}
-      <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto max-w-full bg-[var(--panel)] ledger-scroll-container">
-        <table className="w-full text-left text-xs border-collapse min-w-[850px]">
+      {/* Withdrawals Log Table (Mobile Cards + Desktop Table) */}
+      <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto max-w-full bg-[var(--panel)] ledger-scroll-container ledger-card-shell">
+        <table className="w-full text-left text-xs border-collapse sm:min-w-[850px] ledger-responsive-table">
           <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)] sticky top-0 z-10">
             <tr>
               <th className="p-3 whitespace-nowrap min-w-[90px]">Date</th>
@@ -380,7 +375,7 @@ export const WithdrawalView: React.FC<WithdrawalViewProps> = ({
           </thead>
           <tbody className="divide-y divide-[var(--steel-line)]">
             {withdrawals.length === 0 ? (
-              <tr>
+              <tr className="ledger-empty-row">
                 <td colSpan={6} className="text-center py-8 text-[var(--text-dim)]">
                   No withdrawals recorded yet.
                 </td>
@@ -388,17 +383,21 @@ export const WithdrawalView: React.FC<WithdrawalViewProps> = ({
             ) : (
               withdrawals.map(w => (
                 <tr key={w.id} className={w.isReversed ? 'opacity-50 line-through' : 'hover:bg-[var(--panel-raised)]/50'}>
-                  <td className="p-3 whitespace-nowrap">{w.date}</td>
-                  <td className="p-3 font-semibold text-[var(--yellow)]">
-                    <div>{w.withdrawnBy}</div>
-                    {(w.paidBy || w.paidTo) && (
-                      <div className="text-[10px] text-[var(--text-dim)] flex items-center gap-1 mt-0.5">
-                        {w.paidBy && <span>By: {w.paidBy}</span>}
-                        {w.paidTo && <span>→ To: {w.paidTo}</span>}
-                      </div>
-                    )}
+                  <td className="p-3 whitespace-nowrap tabular-nums" data-label="Date" data-card-role="header-row">
+                    <span>{w.date}</span>
                   </td>
-                  <td className="p-3 text-[var(--text-dim)]">
+                  <td className="p-3 font-semibold text-[var(--yellow)]" data-label="Partner / Receiver" data-card-role="metric">
+                    <div className="text-right sm:text-left">
+                      <div>{w.withdrawnBy}</div>
+                      {(w.paidBy || w.paidTo) && (
+                        <div className="text-[10px] text-[var(--text-dim)] flex items-center justify-end sm:justify-start gap-1 mt-0.5 flex-wrap">
+                          {w.paidBy && <span>By: {w.paidBy}</span>}
+                          {w.paidTo && <span>→ To: {w.paidTo}</span>}
+                        </div>
+                      )}
+                    </div>
+                  </td>
+                  <td className="p-3 text-[var(--text-dim)]" data-label="Source & Channel" data-card-role="detail">
                     <div className="font-semibold text-[var(--text)]">{w.withdrawnIn || w.method || 'Cash'}</div>
                     {w.accountNumber && (
                       <div className="text-[10px] text-[var(--yellow)] font-mono mt-0.5">
@@ -411,10 +410,14 @@ export const WithdrawalView: React.FC<WithdrawalViewProps> = ({
                       </div>
                     )}
                   </td>
-                  <td className="p-3 text-right font-bold text-sm text-[var(--text)] whitespace-nowrap font-mono min-w-[120px]">{fmt(w.amount)}</td>
-                  <td className="p-3 text-[var(--text-dim)]">{w.note || w.desc || '—'}</td>
-                  <td className="p-3 text-center whitespace-nowrap">
-                    <div className="flex items-center justify-center gap-1">
+                  <td className="p-3 text-right font-bold text-sm text-[var(--text)] whitespace-nowrap font-mono sm:min-w-[120px] tabular-nums" data-label="Amount" data-card-role="metric">
+                    <span>{fmt(w.amount)}</span>
+                  </td>
+                  <td className="p-3 text-[var(--text-dim)]" data-label="Note" data-card-role="detail">
+                    <span>{w.note || w.desc || '—'}</span>
+                  </td>
+                  <td className="p-3 text-center whitespace-nowrap" data-label="Action / Status" data-card-role="actions">
+                    <div className="flex items-center justify-end sm:justify-center gap-1">
                       <button
                         type="button"
                         onClick={() => setEditingEntry(w)}

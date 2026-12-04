@@ -32,7 +32,8 @@ import {
   X,
   Check,
   Search,
-  AlertTriangle
+  AlertTriangle,
+  ArrowDown
 } from 'lucide-react';
 import { EditLedgerEntryModal } from './EditLedgerEntryModal';
 import { LedgerStudioModal, DEFAULT_LEDGER_COLUMNS } from './LedgerStudioModal';
@@ -439,8 +440,8 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
     1; // Action column
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-[2px] p-2 sm:p-4 font-sans">
-      <div className="w-full max-w-5xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3 sm:p-5 shadow-2xl max-h-[94vh] flex flex-col overflow-y-auto overflow-x-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-[2px] p-2 sm:p-4 font-sans overflow-y-auto">
+      <div className="w-full max-w-5xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3 sm:p-5 shadow-2xl max-h-[94dvh] flex flex-col overflow-y-auto overflow-x-hidden overscroll-y-contain my-auto">
         {/* Header */}
         <div className="flex items-start justify-between border-b border-[var(--steel-line)] pb-3 flex-wrap gap-3">
           <div>
@@ -660,8 +661,8 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
         </div>
 
         {/* Search & Entry Filter Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-          <div className="flex items-center gap-1 bg-[var(--panel-raised)] p-1 rounded-lg border border-[var(--steel-line)] text-xs">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 mb-2.5">
+          <div className="flex flex-wrap items-center gap-1 bg-[var(--panel-raised)] p-1 rounded-lg border border-[var(--steel-line)] text-xs w-full sm:w-auto">
             {(
               [
                 { id: 'all', label: 'All' },
@@ -674,7 +675,7 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
                 key={tab.id}
                 type="button"
                 onClick={() => setEntryFilter(tab.id)}
-                className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
+                className={`flex-1 sm:flex-initial px-2.5 py-1 rounded-md font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
                   entryFilter === tab.id
                     ? 'bg-[var(--yellow)] text-black shadow-sm'
                     : 'text-[var(--text-dim)] hover:text-[var(--text)]'
@@ -703,17 +704,25 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
                   setEntrySearch('');
                   setEntryFilter('all');
                 }}
-                className="px-2 py-1.5 rounded-lg border border-[var(--steel-line)] text-[11px] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                className="px-2 py-1.5 rounded-lg border border-[var(--steel-line)] text-[11px] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer whitespace-nowrap shrink-0"
               >
                 Clear
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => document.getElementById('custom-ledger-composer')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/40 text-[var(--yellow)] hover:bg-[var(--yellow)] hover:text-black text-[11px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ArrowDown size={12} />
+              <span>Log Entry</span>
+            </button>
           </div>
         </div>
 
-        {/* Entries Table */}
-        <div className="flex-1 overflow-auto max-w-full min-h-[150px] max-h-[38vh] shrink-0 border border-[var(--steel-line)] rounded-xl ledger-scroll-container">
-          <table className="w-full text-left text-xs border-collapse min-w-[820px]">
+        {/* Entries Table (Mobile Cards + Desktop Table) */}
+        <div className="min-h-[160px] max-h-[44vh] sm:flex-1 sm:max-h-[38vh] overflow-auto max-w-full shrink-0 border border-[var(--steel-line)] rounded-xl ledger-scroll-container ledger-card-shell">
+          <table className="w-full text-left text-xs border-collapse sm:min-w-[820px] ledger-responsive-table">
             <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)] sticky top-0 z-10">
               <tr>
                 {colConfig.showDate && <th className="p-2.5 whitespace-nowrap min-w-[92px]">Date</th>}
@@ -734,7 +743,7 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
             </thead>
             <tbody className="divide-y divide-[var(--steel-line)]">
               {filteredEntries.length === 0 ? (
-                <tr>
+                <tr className="ledger-empty-row">
                   <td colSpan={activeColCount} className="text-center py-8 text-[var(--text-dim)]">
                     {customLedger.entries.length === 0
                       ? 'No entries logged yet. Click "Add Steel" or log a Job-Work entry below.'
@@ -769,17 +778,17 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
                   return (
                     <tr key={e.id} className="hover:bg-[var(--panel-raised)]/60 transition-colors">
                       {colConfig.showDate && (
-                        <td className="p-2.5 whitespace-nowrap text-[var(--text-dim)] font-mono tabular-nums">
-                          {e.date}
+                        <td className="p-2.5 whitespace-nowrap text-[var(--text-dim)] font-mono tabular-nums" data-label="Date" data-card-role="header-row">
+                          <span>{e.date}</span>
                         </td>
                       )}
                       {colConfig.showTime && (
-                        <td className="p-2.5 whitespace-nowrap text-[var(--text-dim)] font-mono tabular-nums">
-                          {e.time || '—'}
+                        <td className="p-2.5 whitespace-nowrap text-[var(--text-dim)] font-mono tabular-nums" data-label="Time" data-card-role="metric">
+                          <span>{e.time || '—'}</span>
                         </td>
                       )}
                       {colConfig.showDesc && (
-                        <td className="p-2.5">
+                        <td className="p-2.5" data-label="Description" data-card-role="detail">
                           <div className="flex items-baseline gap-2 flex-wrap">
                             {typeLabel && (
                               <span className={`text-[10px] font-bold uppercase tracking-wider ${typeColorClass}`}>
@@ -791,18 +800,18 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
                           {e.detail && <div className="text-[11px] text-[var(--text-dim)] mt-0.5">{e.detail}</div>}
                         </td>
                       )}
-                      <td className="p-2.5 text-[var(--text-dim)] whitespace-nowrap font-mono tabular-nums">
-                        {[e.size, e.qty && `${e.qty} pcs`, e.rate && `@ ${fmt(e.rate)}`].filter(Boolean).join(' · ') || '—'}
+                      <td className="p-2.5 text-[var(--text-dim)] whitespace-nowrap font-mono tabular-nums" data-label="Size / Qty / Rate" data-card-role="metric">
+                        <span>{[e.size, e.qty && `${e.qty} pcs`, e.rate && `@ ${fmt(e.rate)}`].filter(Boolean).join(' · ') || '—'}</span>
                       </td>
                       {colConfig.showDebit && (
-                        <td className="p-2.5 text-right font-semibold text-[var(--red)] whitespace-nowrap font-mono tabular-nums">
-                          {e.debit ? fmt(e.debit) : '—'}
+                        <td className="p-2.5 text-right font-semibold text-[var(--red)] whitespace-nowrap font-mono tabular-nums" data-label="Debit (Billed)" data-card-role="metric">
+                          <span>{e.debit ? fmt(e.debit) : '—'}</span>
                         </td>
                       )}
                       {colConfig.showCredit && (
-                        <td className="p-2.5 text-right font-semibold text-[var(--green)] whitespace-nowrap font-mono tabular-nums">
+                        <td className="p-2.5 text-right font-semibold text-[var(--green)] whitespace-nowrap font-mono tabular-nums" data-label="Credit (Paid)" data-card-role="metric">
                           {e.credit ? (
-                            <div>
+                            <div className="text-right">
                               <div>{fmt(e.credit)}</div>
                               {colConfig.showMethod && e.method && (
                                 <div className="text-[10px] text-[var(--yellow)] font-sans font-semibold">
@@ -818,7 +827,7 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
                               )}
                             </div>
                           ) : (
-                            '—'
+                            <span>—</span>
                           )}
                         </td>
                       )}
@@ -831,15 +840,19 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
                               ? 'text-[var(--green)]'
                               : 'text-[var(--text-dim)]'
                           }`}
+                          data-label="Running Balance"
+                          data-card-role="metric"
                         >
-                          {fmt(Math.abs(e.runningBalance))}
-                          <span className="ml-1 text-[10px] font-normal text-[var(--text-dim)]">
-                            {e.runningBalance > 0 ? 'Dr' : e.runningBalance < 0 ? 'Cr' : ''}
+                          <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
+                            <span>{fmt(Math.abs(e.runningBalance))}</span>
+                            <span className="text-[10px] font-normal text-[var(--text-dim)]">
+                              {e.runningBalance > 0 ? 'Dr' : e.runningBalance < 0 ? 'Cr' : ''}
+                            </span>
                           </span>
                         </td>
                       )}
-                      <td className="p-2.5 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center gap-1">
+                      <td className="p-2.5 text-center whitespace-nowrap" data-label="Actions" data-card-role="actions">
+                        <div className="flex items-center justify-end sm:justify-center gap-1">
                           <button
                             type="button"
                             onClick={() => setEditingEntry(e)}
@@ -884,7 +897,7 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
         )}
 
         {/* Composer Section */}
-        <div className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2.5 text-xs">
+        <div id="custom-ledger-composer" className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2.5 text-xs shrink-0">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex flex-wrap items-center gap-1 bg-[var(--panel-raised)] p-1 rounded-xl border border-[var(--steel-line)]">
               <button
@@ -936,9 +949,9 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
               </button>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <div className="flex items-center gap-1.5">
-                <label className="text-[10px] uppercase font-semibold text-[var(--text-dim)]">Entry Date:</label>
+                <label className="text-[10px] uppercase font-semibold text-[var(--text-dim)] whitespace-nowrap">Entry Date:</label>
                 <input
                   type="date"
                   value={entryDate}
@@ -950,7 +963,7 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
               <button
                 type="button"
                 onClick={() => setIsAddRawModalOpen(true)}
-                className="text-xs text-[var(--yellow)] hover:underline font-bold flex items-center gap-1 cursor-pointer"
+                className="text-xs text-[var(--yellow)] hover:underline font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <Plus size={12} />
                 <span>Receive Steel (+kg)</span>
@@ -1281,8 +1294,8 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
 
       {/* Confirm Delete Custom Ledger Modal */}
       {confirmDeleteLedgerOpen && onDeleteCustomLedger && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/75 p-4 font-sans">
-          <div className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/75 p-4 font-sans overflow-y-auto">
+          <div className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-start gap-3">
               <div className="p-2 rounded-xl bg-red-500/15 text-[var(--red)] border border-red-500/30">
                 <AlertTriangle size={18} />
@@ -1322,8 +1335,8 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
 
       {/* MODAL 1: Customer Raw Material Inward Window */}
       {isAddRawModalOpen && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-3 sm:p-4 font-sans">
-          <div className="w-full max-w-lg bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5">
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-3 sm:p-4 font-sans overflow-y-auto">
+          <div className="w-full max-w-lg bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5 max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-start justify-between border-b border-[var(--steel-line)] pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-amber-500/15 text-[var(--yellow)] border border-amber-500/30">
@@ -1484,8 +1497,8 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
 
       {/* MODAL 2: Customer Raw Material Deduction / Adjustment Window */}
       {isDeductRawModalOpen && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-3 sm:p-4 font-sans">
-          <div className="w-full max-w-lg bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5">
+        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 p-3 sm:p-4 font-sans overflow-y-auto">
+          <div className="w-full max-w-lg bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5 max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-start justify-between border-b border-[var(--steel-line)] pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-red-500/15 text-[var(--red)] border border-red-500/30">

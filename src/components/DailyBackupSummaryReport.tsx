@@ -484,8 +484,8 @@ export const DailyBackupSummaryReport: React.FC<DailyBackupSummaryReportProps> =
           </button>
         </div>
       ) : (
-        <div className="overflow-x-auto max-w-full ledger-scroll-container">
-          <table className="w-full text-left text-xs border-collapse min-w-[620px]">
+        <div className="overflow-x-auto max-w-full ledger-scroll-container ledger-card-shell p-2 sm:p-0">
+          <table className="w-full text-left text-xs border-collapse sm:min-w-[620px] ledger-responsive-table">
             <thead>
               <tr className="bg-[var(--panel-raised)]/70 border-b border-[var(--steel-line)] text-[var(--text-dim)] font-mono">
                 <th className="py-2.5 px-4 font-semibold">Table Name</th>
@@ -509,7 +509,7 @@ export const DailyBackupSummaryReport: React.FC<DailyBackupSummaryReportProps> =
                       onInspectTable ? 'cursor-pointer hover:bg-white/[0.04]' : 'hover:bg-white/[0.02]'
                     }`}
                   >
-                    <td className="py-2.5 px-4 font-mono font-semibold text-[var(--text)]">
+                    <td className="py-2.5 px-4 font-mono font-semibold text-[var(--text)]" data-label="Table Name" data-card-role="primary">
                       <span className="inline-flex items-center gap-1.5">
                         <span>{table.tableName}</span>
                         {onInspectTable && (
@@ -517,19 +517,19 @@ export const DailyBackupSummaryReport: React.FC<DailyBackupSummaryReportProps> =
                         )}
                       </span>
                     </td>
-                    <td className="py-2.5 px-4 text-[var(--text-dim)]">
-                      {moduleScope}
+                    <td className="py-2.5 px-4 text-[var(--text-dim)]" data-label="Module Scope" data-card-role="metric">
+                      <span>{moduleScope}</span>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--text-dim)]">
-                      {table.columns.length} cols
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--text-dim)]" data-label="Schema" data-card-role="metric">
+                      <span>{table.columns.length} cols</span>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[var(--text)]">
-                      {table.rowCount.toLocaleString()}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-[var(--text)]" data-label="Rows" data-card-role="metric">
+                      <span>{table.rowCount.toLocaleString()}</span>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--text-dim)]">
-                      {formatByteSize(tableBytes)}
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--text-dim)]" data-label="Est. Size" data-card-role="metric">
+                      <span>{formatByteSize(tableBytes)}</span>
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono">
+                    <td className="py-2.5 px-4 text-right font-mono" data-label="Integrity" data-card-role="metric">
                       {isPopulated ? (
                         <span className="inline-flex items-center justify-end gap-1.5 text-emerald-400 font-medium">
                           <CheckCircle2 size={12} className="shrink-0" />

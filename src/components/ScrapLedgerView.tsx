@@ -14,7 +14,8 @@ import {
   Banknote,
   Wallet,
   AlertTriangle,
-  Flame
+  Flame,
+  ArrowDown
 } from 'lucide-react';
 import {
   ScrapBuyer,
@@ -942,8 +943,8 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
             No returned items resolved as &ldquo;Scrapped&rdquo; yet. Once defective returns are written off as scrapped, their processing cost recovery appears here.
           </div>
         ) : (
-          <div className="overflow-x-auto border border-[var(--steel-line)] rounded-lg">
-            <table className="w-full text-left text-xs border-collapse min-w-[680px]">
+          <div className="overflow-x-auto border border-[var(--steel-line)] rounded-lg ledger-card-shell">
+            <table className="w-full text-left text-xs border-collapse sm:min-w-[680px] ledger-responsive-table">
               <thead className="bg-[var(--panel-raised)] text-[10px] uppercase text-[var(--text-dim)] border-b border-[var(--steel-line)]">
                 <tr>
                   <th className="py-2 px-3">Scrapped Returned Item</th>
@@ -957,20 +958,20 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
               <tbody className="divide-y divide-[var(--steel-line)]">
                 {scrapDisposalImpact.scrappedItems.map(item => (
                   <tr key={item.returnId} className="hover:bg-[var(--panel-raised)]/50">
-                    <td className="py-2 px-3 font-sans">
+                    <td className="py-2 px-3 font-sans" data-card-role="primary" data-label="Item">
                       <div className="font-semibold text-[var(--text)]">{item.productName}</div>
-                      <div className="text-[10px] text-[var(--text-dim)] font-mono tabular-nums">
+                      <div className="text-[10px] text-[var(--text-dim)] font-mono tabular-nums mt-0.5">
                         {item.qty} pcs · {item.factory} · {item.date}
                       </div>
                     </td>
-                    <td className="py-2 px-2.5 text-right text-amber-700 dark:text-amber-400 tabular-nums whitespace-nowrap">
-                      {fmt(item.estimatedProcessingCost)}
+                    <td className="py-2 px-2.5 text-right text-amber-700 dark:text-amber-400 tabular-nums whitespace-nowrap" data-label="Proc. Cost" data-card-role="metric">
+                      <span>{fmt(item.estimatedProcessingCost)}</span>
                     </td>
-                    <td className="py-2 px-2.5 text-right text-emerald-700 dark:text-emerald-400 font-semibold tabular-nums whitespace-nowrap">
-                      {fmt(item.recoveredScrapValue)}
+                    <td className="py-2 px-2.5 text-right text-emerald-700 dark:text-emerald-400 font-semibold tabular-nums whitespace-nowrap" data-label="Scrap Recovered" data-card-role="metric">
+                      <span>{fmt(item.recoveredScrapValue)}</span>
                     </td>
-                    <td className="py-2 px-3">
-                      <div className="flex items-center gap-2 min-w-[125px]">
+                    <td className="py-2 px-3" data-label="Recovery Ratio" data-card-role="metric">
+                      <div className="flex items-center gap-2 min-w-[130px] flex-1 sm:flex-initial max-w-[190px] sm:max-w-none">
                         <div className="flex-1 h-1.5 rounded bg-[var(--panel-raised)] overflow-hidden">
                           <div
                             className={`h-full rounded ${
@@ -983,7 +984,7 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
                             style={{ width: `${Math.min(100, Math.max(0, item.recoveryPct))}%` }}
                           />
                         </div>
-                        <span className="text-[11px] font-bold text-[var(--text)] tabular-nums w-9 text-right">
+                        <span className="text-[11px] font-bold text-[var(--text)] tabular-nums w-9 text-right shrink-0">
                           {item.recoveryPct}%
                         </span>
                       </div>
@@ -996,14 +997,18 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
                           ? 'text-red-700 dark:text-red-400'
                           : 'text-[var(--text-dim)]'
                       }`}
+                      data-label="Net Impact"
+                      data-card-role="metric"
                     >
-                      {item.netDifference > 0
-                        ? `+${fmt(item.netDifference)}`
-                        : item.netDifference < 0
-                        ? `-${fmt(Math.abs(item.netDifference))}`
-                        : fmt(0)}
+                      <span>
+                        {item.netDifference > 0
+                          ? `+${fmt(item.netDifference)}`
+                          : item.netDifference < 0
+                          ? `-${fmt(Math.abs(item.netDifference))}`
+                          : fmt(0)}
+                      </span>
                     </td>
-                    <td className="py-2 px-3 text-right whitespace-nowrap">
+                    <td className="py-2 px-3 text-right whitespace-nowrap" data-label="Disposal Link" data-card-role="actions">
                       {item.matchedEntries.length === 0 ? (
                         <button
                           type="button"
@@ -1221,8 +1226,8 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
 
       {/* Add / Edit Scrap Buyer Modal */}
       {buyerModalMode && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-          <div className="w-full max-w-sm max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-sm max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-serif font-bold text-base text-[var(--text)] font-sans">
                 {buyerModalMode === 'edit' ? `Edit Scrap Buyer · ${editingBuyerOldName}` : 'Add Scrap Buyer'}
@@ -1321,8 +1326,8 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
 
       {/* Quick Log Scrap Sale / Payment Modal (Direct from Card) */}
       {quickModalBuyer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-          <div className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-md bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-3 max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="font-serif font-bold text-base text-[var(--text)] font-sans">
@@ -1551,8 +1556,8 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
 
       {/* Buyer Ledger Detail Modal */}
       {currentBuyer && currentBuyerDetails && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 font-mono">
-          <div className="w-full max-w-4xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3 sm:p-6 shadow-2xl max-h-[92vh] flex flex-col overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-4xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3 sm:p-6 shadow-2xl max-h-[92dvh] flex flex-col overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-center justify-between border-b border-[var(--steel-line)] pb-3 flex-wrap gap-2">
               <div>
                 <h3 className="font-serif font-black text-lg sm:text-xl text-[var(--text)] font-sans">
@@ -1656,7 +1661,7 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
 
             {/* In-Ledger Search & Filters */}
             <div className="flex flex-wrap items-center gap-2 mb-2.5">
-              <div className="relative flex-1 min-w-[180px]">
+              <div className="relative w-full sm:flex-1 sm:min-w-[180px]">
                 <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
                 <input
                   type="text"
@@ -1678,7 +1683,7 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
               <select
                 value={ledgerTypeFilter}
                 onChange={e => setLedgerTypeFilter(e.target.value as LedgerEntryTypeFilter)}
-                className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
+                className="flex-1 sm:flex-initial min-w-[125px] bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
               >
                 <option value="all">All Entries ({currentBuyerDetails.entriesWithBalance.length})</option>
                 <option value="sales">Scrap Sales Only</option>
@@ -1687,23 +1692,26 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
               <select
                 value={ledgerDateWindow}
                 onChange={e => setLedgerDateWindow(e.target.value as LedgerDateWindow)}
-                className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
+                className="flex-1 sm:flex-initial min-w-[120px] bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
               >
                 <option value="all">All Dates</option>
                 <option value="today">Today</option>
                 <option value="7d">Last 7 Days</option>
                 <option value="30d">Last 30 Days</option>
               </select>
-            </div>
-
-            {/* Mobile swipe hint */}
-            <div className="sm:hidden flex items-center justify-between text-[10px] text-[var(--text-dim)] py-1 px-1">
-              <span>← Swipe sideways to view full ledger →</span>
+              <button
+                type="button"
+                onClick={() => document.getElementById('scrap-buyer-entry-form')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/40 text-amber-700 dark:text-[var(--yellow)] hover:bg-[var(--yellow)] hover:text-black text-[11px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ArrowDown size={12} />
+                <span>Log Entry</span>
+              </button>
             </div>
 
             {/* Entries Table */}
-            <div className="flex-1 overflow-auto max-w-full min-h-[140px] max-h-[40vh] shrink-0 border border-[var(--steel-line)] rounded-lg ledger-scroll-container">
-              <table className="w-full text-left text-xs border-collapse min-w-[920px]">
+            <div className="flex-1 overflow-auto max-w-full min-h-[140px] max-h-[45vh] sm:max-h-[40vh] shrink-0 border border-[var(--steel-line)] rounded-lg ledger-scroll-container ledger-card-shell">
+              <table className="w-full text-left text-xs border-collapse sm:min-w-[920px] ledger-responsive-table">
                 <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)] sticky top-0 z-10">
                   <tr>
                     <th className="p-2.5 whitespace-nowrap min-w-[90px]">Date</th>
@@ -1717,7 +1725,7 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-[var(--steel-line)]">
                   {filteredBuyerEntries.length === 0 ? (
-                    <tr>
+                    <tr className="ledger-empty-row">
                       <td colSpan={7} className="text-center py-8 text-[var(--text-dim)]">
                         {currentBuyer.entries.length === 0
                           ? 'No scrap sales or payment entries recorded yet.'
@@ -1727,8 +1735,10 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
                   ) : (
                     filteredBuyerEntries.map(e => (
                       <tr key={e.id} className="hover:bg-[var(--panel-raised)]/50">
-                        <td className="p-2.5 whitespace-nowrap tabular-nums">{e.date}</td>
-                        <td className="p-2.5">
+                        <td className="p-2.5 whitespace-nowrap tabular-nums font-semibold" data-label="Date" data-card-role="header-row">
+                          <span>{e.date}</span>
+                        </td>
+                        <td className="p-2.5" data-label="Description / Scrap Grade" data-card-role="detail">
                           <div className="font-semibold text-[var(--text)] font-sans">{e.desc}</div>
                           {e.itemName && (
                             <div className="text-[10px] text-amber-700 dark:text-[var(--yellow)] tabular-nums">
@@ -1736,13 +1746,13 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="p-2.5 text-right text-[var(--text-dim)] whitespace-nowrap tabular-nums">
-                          {e.weight ? `${e.weight} kg` : '—'}
+                        <td className="p-2.5 text-right text-[var(--text-dim)] whitespace-nowrap tabular-nums" data-label="Weight (kg)" data-card-role="metric">
+                          <span>{e.weight ? `${e.weight} kg` : '—'}</span>
                         </td>
-                        <td className="p-2.5 text-right font-semibold text-red-700 dark:text-red-400 whitespace-nowrap font-mono min-w-[110px] tabular-nums">
-                          {e.debit ? fmt(e.debit) : '—'}
+                        <td className="p-2.5 text-right font-semibold text-red-700 dark:text-red-400 whitespace-nowrap font-mono min-w-[110px] tabular-nums" data-label="Debit (Owed)" data-card-role="metric">
+                          <span>{e.debit ? fmt(e.debit) : '—'}</span>
                         </td>
-                        <td className="p-2.5 text-right font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap font-mono min-w-[115px] tabular-nums">
+                        <td className="p-2.5 text-right font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap font-mono min-w-[115px] tabular-nums" data-label="Credit (Paid)" data-card-role="metric">
                           {e.credit ? (
                             <div>
                               <div>{fmt(e.credit)}</div>
@@ -1777,7 +1787,7 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
                               )}
                             </div>
                           ) : (
-                            '—'
+                            <span>—</span>
                           )}
                         </td>
                         <td
@@ -1788,29 +1798,33 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
                               ? 'text-emerald-700 dark:text-emerald-400'
                               : 'text-[var(--text-dim)]'
                           }`}
+                          data-label="Running Balance"
+                          data-card-role="metric"
                         >
-                          <span>{fmt(Math.abs(e.runningBalance))}</span>
-                          <span className="text-[9px] font-normal ml-1 text-[var(--text-dim)]">
-                            {e.runningBalance > 0 ? 'Dr' : e.runningBalance < 0 ? 'Cr' : ''}
+                          <span>
+                            {fmt(Math.abs(e.runningBalance))}
+                            <span className="text-[9px] font-normal ml-1 text-[var(--text-dim)]">
+                              {e.runningBalance > 0 ? 'Dr' : e.runningBalance < 0 ? 'Cr' : ''}
+                            </span>
                           </span>
                         </td>
-                        <td className="p-2.5 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center gap-1">
+                        <td className="p-2.5 text-center whitespace-nowrap" data-label="Actions" data-card-role="actions">
+                          <div className="flex items-center justify-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => setEditingEntry(e)}
-                              className="text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel-raised)] p-1 rounded transition cursor-pointer"
+                              className="text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel-raised)] p-1.5 sm:p-1 rounded transition cursor-pointer"
                               title="Edit Entry Details"
                             >
-                              <Edit2 size={12} />
+                              <Edit2 size={13} />
                             </button>
                             <button
                               type="button"
                               onClick={() => onDeleteScrapEntry(currentBuyer.name, e.id)}
-                              className="text-red-600 dark:text-red-400 hover:bg-red-500/10 p-1 rounded transition cursor-pointer"
+                              className="text-red-600 dark:text-red-400 hover:bg-red-500/10 p-1.5 sm:p-1 rounded transition cursor-pointer"
                               title="Delete Entry"
                             >
-                              <Trash2 size={12} />
+                              <Trash2 size={13} />
                             </button>
                           </div>
                         </td>
@@ -1823,8 +1837,9 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
 
             {/* Dual-Mode Quick Add Form */}
             <form
+              id="scrap-buyer-entry-form"
               onSubmit={e => submitScrapEntryForBuyer(currentBuyer, e, false)}
-              className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2.5 text-xs"
+              className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2.5 text-xs shrink-0"
             >
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-center gap-1.5 p-0.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
@@ -2096,8 +2111,8 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
 
       {/* Confirm Delete Buyer Modal */}
       {confirmDeleteBuyer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 font-mono">
-          <div className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-lg bg-red-500/15 border border-red-500/40 text-red-700 dark:text-red-400 flex items-center justify-center shrink-0">
                 <AlertTriangle size={18} />

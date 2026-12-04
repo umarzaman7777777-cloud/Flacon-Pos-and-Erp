@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   ArrowDown,
+  ArrowUp,
   RefreshCw,
   Check,
   RotateCcw,
@@ -77,6 +78,7 @@ import { GalleryView } from './components/GalleryView';
 import { BackupView } from './components/BackupView';
 import { NotificationsView } from './components/NotificationsView';
 import { ChequesView } from './components/ChequesView';
+import { BatchTrackingDashboardView } from './components/BatchTrackingDashboardView';
 import { extractAllCheques } from './utils/chequeManager';
 import { VoiceModal } from './components/VoiceModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
@@ -400,7 +402,8 @@ export const App: React.FC = () => {
         'gallery',
         'backup',
         'notifications',
-        'cheques'
+        'cheques',
+        'batch_tracking'
       ];
       if (paramView && allowedViews.includes(paramView as AppView)) {
         return paramView as AppView;
@@ -421,6 +424,7 @@ export const App: React.FC = () => {
   const [isUnifiedGateReceiptsOpen, setIsUnifiedGateReceiptsOpen] = useState(false);
   const [selectedCustomLedger, setSelectedCustomLedger] = useState<CustomLedger | null>(null);
   const [selectedLedgerFactory, setSelectedLedgerFactory] = useState<string | null>(null);
+  const [selectedBatchTrackingId, setSelectedBatchTrackingId] = useState<string | null>(null);
   const [printerTabTrigger, setPrinterTabTrigger] = useState(0);
   const [backupInitialTab, setBackupInitialTab] = useState<'cloud_status' | 'google_drive' | 'google_sheets' | 'sql_export' | 'json_backup' | 'signatures'>('cloud_status');
   const [settingsInitialTab, setSettingsInitialTab] = useState<'all' | 'quick_actions' | 'logo' | 'visual_studio' | 'branding' | 'security' | 'printer' | 'sync' | 'debug_logs'>('all');
@@ -581,6 +585,10 @@ export const App: React.FC = () => {
 
   // Pull-to-Refresh Mechanism for Main App Viewport
   const mainScrollRef = useRef<HTMLElement>(null);
+  const [pageScrollState, setPageScrollState] = useState<{ canScrollDown: boolean; canScrollUp: boolean }>({
+    canScrollDown: false,
+    canScrollUp: false
+  });
   const [pullDistance, setPullDistance] = useState(0);
   const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [pullSuccess, setPullSuccess] = useState(false);
@@ -589,6 +597,58 @@ export const App: React.FC = () => {
   const mouseStartY = useRef(0);
   const isMouseDownPulling = useRef(false);
   const hasTriggeredThresholdHaptic = useRef(false);
+
+  useEffect(() => {
+    const el = mainScrollRef.current;
+    if (!el) return;
+
+    const updateScrollState = () => {
+      const { scrollTop, scrollHeight, clientHeight } = el;
+      const canScrollDown = scrollHeight - clientHeight - scrollTop > 90;
+      const canScrollUp = scrollTop > 180;
+      setPageScrollState(prev =>
+        prev.canScrollDown === canScrollDown && prev.canScrollUp === canScrollUp
+          ? prev
+          : { canScrollDown, canScrollUp }
+      );
+    };
+
+    updateScrollState();
+    el.addEventListener('scroll', updateScrollState, { passive: true });
+    window.addEventListener('resize', updateScrollState);
+
+    const resizeObs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateScrollState) : null;
+    if (resizeObs) {
+      resizeObs.observe(el);
+      if (el.firstElementChild) resizeObs.observe(el.firstElementChild);
+    }
+
+    const mutObs = typeof MutationObserver !== 'undefined' ? new MutationObserver(updateScrollState) : null;
+    if (mutObs) {
+      mutObs.observe(el, { childList: true, subtree: true });
+    }
+
+    const timer = window.setTimeout(updateScrollState, 160);
+
+    return () => {
+      window.clearTimeout(timer);
+      el.removeEventListener('scroll', updateScrollState);
+      window.removeEventListener('resize', updateScrollState);
+      resizeObs?.disconnect();
+      mutObs?.disconnect();
+    };
+  }, [activeView, isLocked]);
+
+  const handleScrollViewportDown = () => {
+    const el = mainScrollRef.current;
+    if (!el) return;
+    const step = Math.max(280, Math.round(el.clientHeight * 0.78));
+    el.scrollBy({ top: step, behavior: 'smooth' });
+  };
+
+  const handleScrollViewportTop = () => {
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const executePullRefresh = () => {
     setIsPullRefreshing(true);
@@ -3565,7 +3625,7 @@ export const App: React.FC = () => {
                 onClearCart={handleClearCart}
                 onCheckoutUnpaid={handleCheckoutUnpaid}
                 onScrollToProducts={() => {
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                  mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
               />
               {/* Mobile Quick Cart Jump Floating Pill */}
@@ -3895,6 +3955,19 @@ export const App: React.FC = () => {
               onNavigateToView={setActiveView}
             />
           )}
+
+          {activeView === 'batch_tracking' && (
+            <BatchTrackingDashboardView
+              state={state}
+              language={state.language}
+              onNavigate={setActiveView}
+              onOpenCustomerLedger={(factoryName: string) => {
+                setSelectedLedgerFactory(factoryName);
+                setActiveView('factories');
+              }}
+              initialSelectedBatchId={selectedBatchTrackingId}
+            />
+          )}
         </main>
       </div>
 
@@ -3915,6 +3988,7 @@ export const App: React.FC = () => {
           onNavigate={(view, id) => {
             setActiveView(view);
             if (view === 'factories' && id) setSelectedLedgerFactory(id);
+            if (view === 'batch_tracking') setSelectedBatchTrackingId(id || null);
           }}
         />
       )}
@@ -3931,6 +4005,43 @@ export const App: React.FC = () => {
           onUpdateSelfWeightStock={handleUpdateSelfWeightStock}
           onDeleteCustomLedger={handleDeleteCustomLedger}
         />
+      )}
+
+      {/* Floating Page Scroll Down / Back-to-Top Helper for Extended Pages & Ledgers */}
+      {(pageScrollState.canScrollDown || pageScrollState.canScrollUp) && (
+        <div
+          className={`fixed right-3 sm:right-5 z-40 flex flex-col gap-2 transition-all ${
+            undoToast || cartUndoToast || orderSuccessToast
+              ? 'bottom-28 sm:bottom-32'
+              : 'bottom-16 sm:bottom-6'
+          }`}
+        >
+          {pageScrollState.canScrollUp && (
+            <button
+              type="button"
+              onClick={handleScrollViewportTop}
+              title={state.language === 'ur' ? 'اوپر جائیں' : 'Scroll to Top'}
+              aria-label="Scroll to top"
+              className="w-10 h-10 rounded-full bg-[var(--panel-raised)]/95 hover:bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] shadow-xl backdrop-blur-sm flex items-center justify-center transition active:scale-95 cursor-pointer"
+            >
+              <ArrowUp size={16} />
+            </button>
+          )}
+          {pageScrollState.canScrollDown && (
+            <button
+              type="button"
+              onClick={handleScrollViewportDown}
+              title={state.language === 'ur' ? 'نیچے سکرول کریں' : 'Scroll Down'}
+              aria-label="Scroll down"
+              className="h-10 px-3 rounded-full bg-[var(--yellow)] hover:brightness-105 text-black font-bold text-xs shadow-xl border border-black/15 flex items-center justify-center gap-1 transition active:scale-95 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowDown size={15} />
+              <span className="hidden sm:inline font-mono">
+                {state.language === 'ur' ? 'نیچے' : 'Down'}
+              </span>
+            </button>
+          )}
+        </div>
       )}
 
       {/* Multi-Terminal Cloud POS Sync Status & Configuration Modal */}

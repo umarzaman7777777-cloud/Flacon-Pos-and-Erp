@@ -959,8 +959,8 @@ export const ProductReturnsView: React.FC<ProductReturnsViewProps> = ({
           })}
         </div>
       ) : (
-        <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto bg-[var(--panel)]">
-          <table className="w-full text-left text-xs border-collapse min-w-[820px]">
+        <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto bg-[var(--panel)] ledger-scroll-container ledger-card-shell">
+          <table className="w-full text-left text-xs border-collapse sm:min-w-[820px] ledger-responsive-table">
             <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)]">
               <tr>
                 <th className="p-3 whitespace-nowrap">Date</th>
@@ -982,47 +982,59 @@ export const ProductReturnsView: React.FC<ProductReturnsViewProps> = ({
                 const turnaround = formatDurationMs(computeTurnaroundMs(r));
                 return (
                   <tr key={r.id} className="hover:bg-[var(--panel-raised)]/50">
-                    <td className="p-3 whitespace-nowrap tabular-nums">{r.date}</td>
-                    <td className="p-3 font-semibold text-[var(--text)] font-sans">
-                      {productName}
-                      {r.originalOrderId && (
-                        <span className="ml-1.5 text-[10px] font-mono text-sky-700 dark:text-sky-400">
-                          #{r.originalOrderId}
-                        </span>
-                      )}
+                    <td className="p-3 whitespace-nowrap tabular-nums" data-label="Date" data-card-role="header-row">
+                      <span>{r.date}</span>
                     </td>
-                    <td className="p-3 text-right font-bold text-amber-700 dark:text-[var(--yellow)] tabular-nums whitespace-nowrap">
-                      {retQty} pcs
+                    <td className="p-3 font-semibold text-[var(--text)] font-sans" data-label="Product" data-card-role="primary">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span>{productName}</span>
+                        {r.originalOrderId && (
+                          <span className="text-[10px] font-mono text-sky-700 dark:text-sky-400 shrink-0">
+                            #{r.originalOrderId}
+                          </span>
+                        )}
+                      </div>
                     </td>
-                    <td className="p-3 font-sans text-[var(--text)]">{r.factory || 'Walk-in Customer'}</td>
-                    <td className="p-3 text-red-700 dark:text-red-400">{r.reason || '—'}</td>
-                    <td className="p-3 text-right font-semibold text-amber-700 dark:text-amber-400 tabular-nums whitespace-nowrap">
-                      {r.estimatedProcessingCost && r.estimatedProcessingCost > 0
-                        ? fmt(r.estimatedProcessingCost)
-                        : '—'}
+                    <td className="p-3 text-right font-bold text-amber-700 dark:text-[var(--yellow)] tabular-nums whitespace-nowrap" data-label="Quantity" data-card-role="metric">
+                      <span>{retQty} pcs</span>
                     </td>
-                    <td className="p-3 whitespace-nowrap">
-                      <span
-                        className={`text-[11px] font-bold uppercase ${
-                          isPending
-                            ? 'text-amber-700 dark:text-amber-400'
-                            : isReworked
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-red-700 dark:text-red-400'
-                        }`}
-                      >
-                        {isPending ? 'Pending QC' : isReworked ? 'Reworked' : 'Scrapped'}
+                    <td className="p-3 font-sans text-[var(--text)]" data-label="Customer / Workshop" data-card-role="metric">
+                      <span>{r.factory || 'Walk-in Customer'}</span>
+                    </td>
+                    <td className="p-3 text-red-700 dark:text-red-400" data-label="Return Reason" data-card-role="detail">
+                      <span>{r.reason || '—'}</span>
+                    </td>
+                    <td className="p-3 text-right font-semibold text-amber-700 dark:text-amber-400 tabular-nums whitespace-nowrap" data-label="Est. Proc. Cost" data-card-role="metric">
+                      <span>
+                        {r.estimatedProcessingCost && r.estimatedProcessingCost > 0
+                          ? fmt(r.estimatedProcessingCost)
+                          : '—'}
                       </span>
-                      {!isPending && (
-                        <div className="text-[10px] text-[var(--text-dim)] tabular-nums mt-0.5">
-                          {formatLifecycleStamp(r.loggedAt, r.date)} →{' '}
-                          {r.resolvedAt ? formatLifecycleStamp(r.resolvedAt) : 'Done'}
-                          {turnaround ? ` (${turnaround})` : ''}
-                        </div>
-                      )}
                     </td>
-                    <td className="p-3 text-center whitespace-nowrap">
-                      <div className="flex items-center justify-center gap-1.5">
+                    <td className="p-3 whitespace-nowrap" data-label="Status & Lifecycle" data-card-role="metric">
+                      <div className="text-right sm:text-left">
+                        <span
+                          className={`text-[11px] font-bold uppercase ${
+                            isPending
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : isReworked
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-red-700 dark:text-red-400'
+                          }`}
+                        >
+                          {isPending ? 'Pending QC' : isReworked ? 'Reworked' : 'Scrapped'}
+                        </span>
+                        {!isPending && (
+                          <div className="text-[10px] text-[var(--text-dim)] tabular-nums mt-0.5">
+                            {formatLifecycleStamp(r.loggedAt, r.date)} →{' '}
+                            {r.resolvedAt ? formatLifecycleStamp(r.resolvedAt) : 'Done'}
+                            {turnaround ? ` (${turnaround})` : ''}
+                          </div>
+                        )}
+                      </div>
+                    </td>
+                    <td className="p-3 text-center whitespace-nowrap" data-label="Actions" data-card-role="actions">
+                      <div className="flex items-center justify-end sm:justify-center gap-1.5">
                         {isPending ? (
                           <button
                             type="button"

@@ -613,8 +613,8 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
 
       {/* Add Inquiry Modal */}
       {addModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4 font-mono animate-in fade-in duration-150">
-          <div className="w-full max-w-md max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4 font-mono overflow-y-auto animate-in fade-in duration-150">
+          <div className="w-full max-w-md max-w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-6 shadow-2xl">
             <h3 className="font-serif font-bold text-base text-[var(--text)] mb-3 font-sans">{t('add_inquiry')}</h3>
             <form onSubmit={handleAddSubmit} className="space-y-3.5 text-xs">
               <div>

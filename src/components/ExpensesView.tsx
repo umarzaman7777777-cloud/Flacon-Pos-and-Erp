@@ -918,7 +918,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             value={methodFilter}
             onChange={e => setMethodFilter(e.target.value)}
             aria-label="Filter by payment method"
-            className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
+            className="flex-1 sm:flex-initial min-w-[130px] bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
           >
             <option value="all">All Methods</option>
             <option value="Cash">Cash</option>
@@ -931,7 +931,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             value={sortMode}
             onChange={e => setSortMode(e.target.value as SortMode)}
             aria-label="Sort expenses"
-            className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
+            className="flex-1 sm:flex-initial min-w-[130px] bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)]"
           >
             <option value="newest">Newest First</option>
             <option value="highest">Highest Amount</option>
@@ -1038,14 +1038,9 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
         </div>
       )}
 
-      {/* Mobile swipe hint */}
-      <div className="sm:hidden flex items-center justify-between text-[10px] text-[var(--text-dim)] pb-1 px-1">
-        <span>← Swipe sideways to view full ledger →</span>
-      </div>
-
-      {/* Expenses Table */}
-      <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto max-w-full bg-[var(--panel)] ledger-scroll-container">
-        <table className="w-full text-left text-xs border-collapse min-w-[900px]">
+      {/* Expenses Table (Mobile Cards + Desktop Table) */}
+      <div className="border border-[var(--steel-line)] rounded-xl overflow-x-auto max-w-full bg-[var(--panel)] ledger-scroll-container ledger-card-shell">
+        <table className="w-full text-left text-xs border-collapse sm:min-w-[900px] ledger-responsive-table">
           <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)] sticky top-0 z-10">
             <tr>
               <th className="p-3 w-10 text-center">
@@ -1073,7 +1068,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           </thead>
           <tbody className="divide-y divide-[var(--steel-line)]">
             {filteredExpenses.length === 0 ? (
-              <tr>
+              <tr className="ledger-empty-row">
                 <td colSpan={7} className="text-center py-10 text-[var(--text-dim)]">
                   {hasActiveFilters
                     ? 'No expenses match your current filters.'
@@ -1090,7 +1085,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                       isSelected ? 'bg-amber-500/5' : ''
                     }`}
                   >
-                    <td className="p-3 text-center">
+                    <td className="p-3 text-center" data-label="Select" data-card-role="checkbox">
                       <button
                         type="button"
                         onClick={() => toggleSelectOne(e.id)}
@@ -1104,22 +1099,26 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                         )}
                       </button>
                     </td>
-                    <td className="p-3 whitespace-nowrap tabular-nums">
-                      <div className="text-[var(--text)]">{e.date}</div>
-                      {e.time && (
-                        <div className="text-[10px] text-[var(--text-dim)]">{e.time}</div>
-                      )}
+                    <td className="p-3 whitespace-nowrap tabular-nums" data-label="Date" data-card-role="header-row">
+                      <span className="inline-flex items-baseline gap-2">
+                        <span className="text-[var(--text)]">{e.date}</span>
+                        {e.time && (
+                          <span className="text-[10px] text-[var(--text-dim)]">{e.time}</span>
+                        )}
+                      </span>
                     </td>
-                    <td className="p-3 font-semibold text-[var(--text)] font-sans">{e.desc}</td>
-                    <td className="p-3 whitespace-nowrap">
+                    <td className="p-3 font-semibold text-[var(--text)] font-sans" data-label="Description" data-card-role="detail">
+                      <span>{e.desc}</span>
+                    </td>
+                    <td className="p-3 whitespace-nowrap" data-label="Category" data-card-role="metric">
                       <span className="text-[11px] font-medium text-amber-700 dark:text-[var(--yellow)] font-sans">
                         {e.category}
                       </span>
                     </td>
-                    <td className="p-3 text-right font-bold text-sm text-red-700 dark:text-[var(--red)] whitespace-nowrap font-mono tabular-nums min-w-[120px]">
-                      {fmt(e.amount)}
+                    <td className="p-3 text-right font-bold text-sm text-red-700 dark:text-[var(--red)] whitespace-nowrap font-mono tabular-nums sm:min-w-[120px]" data-label="Amount" data-card-role="metric">
+                      <span>{fmt(e.amount)}</span>
                     </td>
-                    <td className="p-3 text-[var(--text-dim)]">
+                    <td className="p-3 text-[var(--text-dim)]" data-label="Payment & Channels" data-card-role="detail">
                       <div className="font-semibold text-[var(--text)]">{e.method || 'Cash'}</div>
                       {(e.paidBy || e.paidTo) && (
                         <div className="text-[10px] text-[var(--text-dim)] flex items-center gap-1 mt-0.5 flex-wrap">
@@ -1151,8 +1150,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                         </div>
                       )}
                     </td>
-                    <td className="p-3 text-center whitespace-nowrap">
-                      <div className="flex items-center justify-center gap-1">
+                    <td className="p-3 text-center whitespace-nowrap" data-label="Actions" data-card-role="actions">
+                      <div className="flex items-center justify-end sm:justify-center gap-1">
                         <button
                           type="button"
                           onClick={() => handleDuplicateToForm(e)}
@@ -1190,14 +1189,14 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
           {filteredExpenses.length > 0 && (
             <tfoot className="bg-[var(--panel-raised)] border-t border-[var(--steel-line)] font-bold">
               <tr>
-                <td colSpan={4} className="p-3 text-right text-[11px] uppercase text-[var(--text-dim)]">
-                  Showing {filteredExpenses.length} {filteredExpenses.length === 1 ? 'entry' : 'entries'} · Total:
+                <td colSpan={4} className="p-3 text-right text-[11px] uppercase text-[var(--text-dim)]" data-label="Summary">
+                  <span>Showing {filteredExpenses.length} {filteredExpenses.length === 1 ? 'entry' : 'entries'} · Total</span>
                 </td>
-                <td className="p-3 text-right text-sm text-red-700 dark:text-[var(--red)] tabular-nums whitespace-nowrap">
-                  {fmt(totalExpense)}
+                <td className="p-3 text-right text-sm text-red-700 dark:text-[var(--red)] tabular-nums whitespace-nowrap" data-label="Filtered Total">
+                  <span>{fmt(totalExpense)}</span>
                 </td>
-                <td colSpan={2} className="p-3 text-[11px] font-normal text-[var(--text-dim)] tabular-nums">
-                  Avg {fmt(Math.round(avgFilteredExpense))} / entry
+                <td colSpan={2} className="p-3 text-[11px] font-normal text-[var(--text-dim)] tabular-nums" data-label="Average">
+                  <span>Avg {fmt(Math.round(avgFilteredExpense))} / entry</span>
                 </td>
               </tr>
             </tfoot>
@@ -1254,8 +1253,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
       {/* Add Category Modal */}
       {newCatModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-          <div className="w-full max-w-sm max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-sm max-w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl">
             <h3 className="font-serif font-bold text-base text-[var(--text)] mb-3 font-sans">
               Add Expense Category
             </h3>
@@ -1299,8 +1298,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
 
       {/* In-App Delete Confirmation Modal */}
       {deleteConfirmTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 font-mono">
-          <div className="w-full max-w-sm bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-sm max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-lg bg-red-500/15 border border-red-500/40 text-red-700 dark:text-red-400 flex items-center justify-center shrink-0">
                 <AlertTriangle size={18} />

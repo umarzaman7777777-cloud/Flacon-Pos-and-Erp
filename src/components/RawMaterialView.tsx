@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Layers,
   Plus,
@@ -19,6 +19,7 @@ import {
   BarChart3,
   Search,
   ArrowLeftRight,
+  ArrowDown,
   PackagePlus,
   CheckCircle2,
   X,
@@ -803,8 +804,8 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
 
       {/* Add Supplier Modal */}
       {addSupplierModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono">
-          <div className="w-full max-w-sm max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 font-mono overflow-y-auto">
+          <div className="w-full max-w-sm max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 shadow-2xl max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             <h3 className="font-serif font-bold text-base text-[var(--text)] mb-3">{t('add_supplier')}</h3>
             <label className="block text-[11px] text-[var(--text-dim)] uppercase mb-1">Supplier / Mill Name</label>
             <input
@@ -932,8 +933,8 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
         }
 
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 font-mono">
-            <div className="w-full max-w-4xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3 sm:p-5 shadow-2xl max-h-[94vh] flex flex-col overflow-y-auto">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 font-mono overflow-y-auto">
+            <div className="w-full max-w-4xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3 sm:p-5 shadow-2xl max-h-[94dvh] flex flex-col overflow-y-auto overscroll-y-contain my-auto">
               {/* Header */}
               <div className="flex items-center justify-between border-b border-[var(--steel-line)] pb-3 flex-wrap gap-2">
                 <div>
@@ -1157,25 +1158,35 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                   </button>
                 </div>
 
-                {/* Search Bar */}
-                <div className="relative flex-1 min-w-0 w-full sm:w-auto sm:min-w-[220px]">
-                  <Search size={12} className="absolute left-2.5 top-2.5 text-[var(--text-dim)]" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
-                    placeholder="Search material, desc, gate #..."
-                    className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-7 pr-6 py-1 text-xs text-[var(--text)] focus:outline-none focus:border-[var(--yellow)]"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-2 top-1 text-[var(--text-dim)] hover:text-[var(--text)] text-xs"
-                    >
-                      ✕
-                    </button>
-                  )}
+                {/* Search Bar + Quick Jump */}
+                <div className="flex items-center gap-2 flex-1 min-w-0 w-full sm:w-auto sm:min-w-[240px]">
+                  <div className="relative flex-1 min-w-0">
+                    <Search size={12} className="absolute left-2.5 top-2.5 text-[var(--text-dim)]" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={e => setSearchQuery(e.target.value)}
+                      placeholder="Search material, desc, gate #..."
+                      className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-7 pr-6 py-1 text-xs text-[var(--text)] focus:outline-none focus:border-[var(--yellow)]"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2 top-1 text-[var(--text-dim)] hover:text-[var(--text)] text-xs"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => document.getElementById('raw-supplier-entry-form')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
+                    className="px-2.5 py-1.5 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/40 text-[var(--yellow)] hover:bg-[var(--yellow)] hover:text-black text-[11px] font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <ArrowDown size={12} />
+                    <span>Log Entry</span>
+                  </button>
                 </div>
               </div>
 
@@ -1203,8 +1214,8 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                       No material deliveries with quantities or weight logged yet.
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs border-collapse">
+                    <div className="overflow-x-auto ledger-scroll-container ledger-card-shell">
+                      <table className="w-full text-left text-xs border-collapse sm:min-w-[680px] ledger-responsive-table">
                         <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)]">
                           <tr>
                             <th className="p-2.5">Raw Material / Product</th>
@@ -1226,54 +1237,54 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
 
                             return (
                               <tr key={item.material} className="hover:bg-[var(--panel-raised)]/50 transition">
-                                <td className="p-2.5 font-semibold text-[var(--text)]">
+                                <td className="p-2.5 font-semibold text-[var(--text)]" data-label="Material" data-card-role="primary">
                                   <div className="flex items-center gap-2">
-                                    <div className="w-2 h-2 rounded-full bg-[var(--yellow)]" />
+                                    <div className="w-2 h-2 rounded-full bg-[var(--yellow)] shrink-0" />
                                     <span>{item.material}</span>
                                   </div>
                                 </td>
-                                <td className="p-2.5 text-center font-mono">
+                                <td className="p-2.5 text-center font-mono tabular-nums" data-label="Deliveries" data-card-role="metric">
                                   <span className="px-2 py-0.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[11px]">
                                     {item.deliveriesCount}
                                   </span>
                                 </td>
-                                <td className="p-2.5 text-right font-mono">
+                                <td className="p-2.5 text-right font-mono tabular-nums" data-label="Total Weight" data-card-role="metric">
                                   {item.totalWeight > 0 ? (
                                     <span className="inline-flex items-center gap-1 text-amber-300 font-bold">
                                       <Scale size={11} />
-                                      {item.totalWeight.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg
+                                      <span>{item.totalWeight.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg</span>
                                     </span>
                                   ) : (
                                     <span className="text-[var(--text-dim)]">—</span>
                                   )}
                                 </td>
-                                <td className="p-2.5 text-right font-mono">
+                                <td className="p-2.5 text-right font-mono tabular-nums" data-label="Total Items" data-card-role="metric">
                                   {item.totalItems > 0 ? (
                                     <span className="inline-flex items-center gap-1 text-sky-300 font-bold">
                                       <Package size={11} />
-                                      {item.totalItems.toLocaleString()} {unitLabel}
+                                      <span>{item.totalItems.toLocaleString()} {unitLabel}</span>
                                     </span>
                                   ) : (
                                     <span className="text-[var(--text-dim)]">—</span>
                                   )}
                                 </td>
-                                <td className="p-2.5 text-right font-mono text-[var(--text-dim)]">
-                                  {avgRate ? `Rs ${avgRate}` : '—'}
+                                <td className="p-2.5 text-right font-mono text-[var(--text-dim)] tabular-nums" data-label="Avg Rate" data-card-role="metric">
+                                  <span>{avgRate ? `Rs ${avgRate}` : '—'}</span>
                                 </td>
-                                <td className="p-2.5 text-right font-mono font-bold text-[var(--red)]">
-                                  {item.totalCredit > 0 ? fmt(item.totalCredit) : '—'}
+                                <td className="p-2.5 text-right font-mono font-bold text-[var(--red)] tabular-nums" data-label="Total Credit" data-card-role="metric">
+                                  <span>{item.totalCredit > 0 ? fmt(item.totalCredit) : '—'}</span>
                                 </td>
-                                <td className="p-2.5 text-center text-[var(--text-dim)] font-mono text-[11px]">
-                                  {item.lastDate || '—'}
+                                <td className="p-2.5 text-center text-[var(--text-dim)] font-mono text-[11px] tabular-nums" data-label="Last Delivery" data-card-role="metric">
+                                  <span>{item.lastDate || '—'}</span>
                                 </td>
-                                <td className="p-2.5 text-center">
+                                <td className="p-2.5 text-center" data-label="Actions" data-card-role="actions">
                                   <button
                                     type="button"
                                     onClick={() => {
                                       setActiveLedgerTab('all');
                                       setSearchQuery(item.material);
                                     }}
-                                    className="px-2 py-0.5 rounded bg-[var(--panel-raised)] hover:bg-[var(--yellow)] hover:text-black border border-[var(--steel-line)] text-[10px] font-semibold transition cursor-pointer"
+                                    className="px-2 py-0.5 rounded bg-[var(--panel-raised)] hover:bg-[var(--yellow)] hover:text-black border border-[var(--steel-line)] text-[10px] font-semibold transition cursor-pointer whitespace-nowrap"
                                     title="View ledger entries for this material"
                                   >
                                     View Entries
@@ -1285,21 +1296,23 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                         </tbody>
                         <tfoot className="bg-[var(--panel-raised)] font-bold text-xs border-t-2 border-[var(--steel-line)]">
                           <tr>
-                            <td className="p-2.5 uppercase text-[var(--yellow)]">Totals</td>
-                            <td className="p-2.5 text-center font-mono">
-                              {materialSummaryList.reduce((sum, i) => sum + i.deliveriesCount, 0)}
+                            <td className="p-2.5 uppercase text-[var(--yellow)]" data-label="Summary">
+                              <span>Totals</span>
                             </td>
-                            <td className="p-2.5 text-right font-mono text-amber-300">
-                              {totalWeightReceived.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg
+                            <td className="p-2.5 text-center font-mono tabular-nums" data-label="Total Deliveries">
+                              <span>{materialSummaryList.reduce((sum, i) => sum + i.deliveriesCount, 0)}</span>
                             </td>
-                            <td className="p-2.5 text-right font-mono text-sky-300">
-                              {totalItemsReceived.toLocaleString()} Units
+                            <td className="p-2.5 text-right font-mono text-amber-300 tabular-nums" data-label="Total Weight">
+                              <span>{totalWeightReceived.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg</span>
                             </td>
-                            <td className="p-2.5 text-right font-mono text-[var(--text-dim)]">—</td>
-                            <td className="p-2.5 text-right font-mono text-[var(--red)]">
-                              {fmt(details.totalCredits)}
+                            <td className="p-2.5 text-right font-mono text-sky-300 tabular-nums" data-label="Total Units">
+                              <span>{totalItemsReceived.toLocaleString()} Units</span>
                             </td>
-                            <td colSpan={2} />
+                            <td className="p-2.5 text-right font-mono text-[var(--text-dim)] hidden sm:table-cell">—</td>
+                            <td className="p-2.5 text-right font-mono text-[var(--red)] tabular-nums" data-label="Total Credit">
+                              <span>{fmt(details.totalCredits)}</span>
+                            </td>
+                            <td colSpan={2} className="hidden sm:table-cell" />
                           </tr>
                         </tfoot>
                       </table>
@@ -1307,17 +1320,11 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                   )}
                 </div>
               ) : (
-                /* Standard Ledger Table View */
+                /* Standard Ledger Table View (Mobile Cards + Desktop Table) */
                 <>
-                  {/* Mobile swipe hint */}
-                  <div className="sm:hidden flex items-center justify-between text-[10px] text-[var(--text-dim)] py-1 px-1">
-                    <span>← Swipe sideways to view full ledger →</span>
-                    <span>{filteredEntriesWithBalance.length} entries</span>
-                  </div>
-
                   {/* Entries list */}
-                  <div className="flex-1 overflow-auto max-w-full min-h-[140px] max-h-[45vh] shrink-0 border border-[var(--steel-line)] rounded-lg ledger-scroll-container">
-                    <table className="w-full text-left text-xs border-collapse min-w-[1040px]">
+                  <div className="min-h-[150px] max-h-[42vh] sm:max-h-[40vh] overflow-auto max-w-full shrink-0 border border-[var(--steel-line)] rounded-lg ledger-scroll-container ledger-card-shell">
+                    <table className="w-full text-left text-xs border-collapse sm:min-w-[1040px] ledger-responsive-table">
                       <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] uppercase text-[10px] border-b border-[var(--steel-line)] sticky top-0 z-10 font-mono tracking-wider">
                         <tr>
                           <th className="p-2.5 whitespace-nowrap min-w-[85px]">Date</th>
@@ -1334,7 +1341,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                       </thead>
                       <tbody className="divide-y divide-[var(--steel-line)]">
                         {filteredEntriesWithBalance.length === 0 ? (
-                          <tr>
+                          <tr className="ledger-empty-row">
                             <td colSpan={10} className="text-center py-8 text-[var(--text-dim)]">
                               {searchQuery ? `No ledger entries match "${searchQuery}".` : 'No delivery entries logged for this view.'}
                             </td>
@@ -1342,15 +1349,17 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                         ) : (
                           filteredEntriesWithBalance.map(e => (
                             <tr key={e.id} className="hover:bg-[var(--panel-raised)]/50">
-                              <td className="p-2.5 whitespace-nowrap">{e.date}</td>
-                              <td className="p-2.5 whitespace-nowrap">
+                              <td className="p-2.5 whitespace-nowrap tabular-nums" data-label="Date" data-card-role="header-row">
+                                <span>{e.date}</span>
+                              </td>
+                              <td className="p-2.5 whitespace-nowrap" data-label="Gate / Officer" data-card-role="detail">
                                 {e.gateSequence || e.gateSequenceNo ? (
                                   <div className="flex flex-col gap-0.5">
                                     <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/25 w-fit">
                                       <Hash size={10} />
                                       {e.gateSequenceNo || `#GATE-${String(e.gateSequence).padStart(3, '0')}`}
                                     </span>
-                                    <span className="text-[10px] text-[var(--text-dim)] flex items-center gap-1 truncate max-w-[120px]" title={e.receivedBy || 'Gate Inward'}>
+                                    <span className="text-[10px] text-[var(--text-dim)] flex items-center gap-1 truncate max-w-[180px] sm:max-w-[120px]" title={e.receivedBy || 'Gate Inward'}>
                                       <UserCheck size={9} className="text-emerald-400 shrink-0" />
                                       {e.receivedBy || 'Gate Inward'}
                                     </span>
@@ -1362,7 +1371,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                                   </span>
                                 )}
                               </td>
-                              <td className="p-2.5 max-w-[180px] break-words">
+                              <td className="p-2.5 sm:max-w-[180px]" data-label="Description" data-card-role="detail">
                                 <div className="font-medium text-[var(--text)]">{e.desc}</div>
                                 {e.isReturn && (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-red-500/15 border border-red-500/30 text-red-400 text-[9px] font-bold uppercase mt-0.5">
@@ -1370,14 +1379,14 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                                   </span>
                                 )}
                               </td>
-                              <td className="p-2.5">
+                              <td className="p-2.5" data-label="Material & Qty" data-card-role="detail">
                                 <div className="flex flex-col gap-1">
                                   <span className="font-bold text-[var(--yellow)]">{e.stockName || '—'}</span>
                                   <div className="flex items-center gap-1 flex-wrap">
                                     {/* Weight Badge */}
                                     {e.weightIn !== undefined && e.weightIn !== null && e.weightIn !== 0 && (
                                       <span
-                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border whitespace-nowrap ${
                                           e.weightIn < 0
                                             ? 'bg-red-500/15 text-red-300 border-red-500/30'
                                             : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
@@ -1396,7 +1405,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                                     {/* Items / Quantity Badge */}
                                     {e.itemsIn !== undefined && e.itemsIn !== null && e.itemsIn !== 0 && (
                                       <span
-                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border whitespace-nowrap ${
                                           e.itemsIn < 0
                                             ? 'bg-red-500/15 text-red-300 border-red-500/30'
                                             : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
@@ -1410,34 +1419,38 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
 
                                     {/* Rate Indicator */}
                                     {e.rate !== undefined && e.rate !== null && e.rate > 0 && (
-                                      <span className="text-[10px] text-[var(--text-dim)] font-mono">
+                                      <span className="text-[10px] text-[var(--text-dim)] font-mono whitespace-nowrap">
                                         @ Rs {e.rate}/{e.rateType === 'per_item' ? (e.itemUnit || 'item') : 'kg'}
                                       </span>
                                     )}
                                   </div>
                                 </div>
                               </td>
-                              <td className="p-2.5 text-right font-semibold text-[var(--green)] whitespace-nowrap font-mono min-w-[110px]">
-                                {e.debit ? fmt(e.debit) : '—'}
+                              <td className="p-2.5 text-right font-semibold text-[var(--green)] whitespace-nowrap font-mono sm:min-w-[110px] tabular-nums" data-label="Debit (Paid)" data-card-role="metric">
+                                <span>{e.debit ? fmt(e.debit) : '—'}</span>
                               </td>
-                              <td className="p-2.5 text-right font-semibold text-[var(--red)] whitespace-nowrap font-mono min-w-[115px]">
-                                {e.credit ? fmt(e.credit) : '—'}
+                              <td className="p-2.5 text-right font-semibold text-[var(--red)] whitespace-nowrap font-mono sm:min-w-[115px] tabular-nums" data-label="Credit (Bill)" data-card-role="metric">
+                                <span>{e.credit ? fmt(e.credit) : '—'}</span>
                               </td>
                               <td
-                                className={`p-2.5 text-right font-bold whitespace-nowrap font-mono min-w-[135px] ${
+                                className={`p-2.5 text-right font-bold whitespace-nowrap font-mono sm:min-w-[135px] tabular-nums ${
                                   e.runningBalance > 0
                                     ? 'text-[var(--red)]'
                                     : e.runningBalance < 0
                                     ? 'text-[var(--green)]'
                                     : 'text-gray-400'
                                 }`}
+                                data-label="Running Balance"
+                                data-card-role="metric"
                               >
-                                <span className="tabular-nums">{fmt(Math.abs(e.runningBalance))}</span>
-                                <span className="text-[9px] font-normal ml-1 px-1 py-0.2 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] inline-block">
-                                  {e.runningBalance > 0 ? 'Payable' : e.runningBalance < 0 ? 'Adv' : ''}
+                                <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
+                                  <span className="tabular-nums">{fmt(Math.abs(e.runningBalance))}</span>
+                                  <span className="text-[9px] font-normal px-1 py-0.2 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] inline-block">
+                                    {e.runningBalance > 0 ? 'Payable' : e.runningBalance < 0 ? 'Adv' : ''}
+                                  </span>
                                 </span>
                               </td>
-                              <td className="p-2.5 text-xs">
+                              <td className="p-2.5 text-xs" data-label="Payment Details" data-card-role="detail">
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className="font-bold text-[var(--text)]">{e.method || (e.debit > 0 ? 'Cash' : '—')}</span>
                                   {e.bankName && (
@@ -1461,7 +1474,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                                   </div>
                                 )}
                               </td>
-                              <td className="p-2.5 text-center whitespace-nowrap">
+                              <td className="p-2.5 text-center whitespace-nowrap" data-label="Gate Pass" data-card-role="metric">
                                 {e.gatePass || e.receiptUrl ? (
                                   <button
                                     type="button"
@@ -1511,8 +1524,8 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                                   </button>
                                 )}
                               </td>
-                              <td className="p-2.5 text-center whitespace-nowrap">
-                                <div className="flex items-center justify-center gap-1">
+                              <td className="p-2.5 text-center whitespace-nowrap" data-label="Actions" data-card-role="actions">
+                                <div className="flex items-center justify-end sm:justify-center gap-1">
                                   <button
                                     type="button"
                                     onClick={() => setEditingEntry(e)}
@@ -1541,7 +1554,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
               )}
 
               {/* Quick Add Entry Form with Multi-Selection (Weight, Items, Both) */}
-              <form onSubmit={handleAddEntry} className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2 text-xs">
+              <form id="raw-supplier-entry-form" onSubmit={handleAddEntry} className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2 text-xs shrink-0">
                 {/* Form Header with Toggle Switch: Quantity (item count) vs Weight (kg/grams) */}
                 <div className="flex items-center justify-between flex-wrap gap-2 pb-1">
                   <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
@@ -2143,9 +2156,9 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 font-mono animate-in fade-in duration-150"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 font-mono animate-in fade-in duration-150 overflow-y-auto"
         >
-          <div className="w-full max-w-xl bg-[var(--panel)] border border-emerald-500/50 rounded-2xl p-4 sm:p-6 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+          <div className="w-full max-w-xl bg-[var(--panel)] border border-emerald-500/50 rounded-2xl p-4 sm:p-6 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
             {/* Modal Header */}
             <div className="flex items-start justify-between border-b border-[var(--steel-line)] pb-3">
               <div className="flex items-center gap-2.5">

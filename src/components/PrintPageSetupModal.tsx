@@ -92,11 +92,11 @@ export const PrintPageSetupModal: React.FC<PrintPageSetupModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4 font-mono">
-      <div className="w-full max-w-4xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4 font-mono overflow-y-auto">
+      <div className="w-full max-w-4xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl flex flex-col max-h-[92dvh] my-auto overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         
         {/* Header Bar */}
-        <div className="px-5 py-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between flex-wrap gap-3">
+        <div className="px-5 py-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between flex-wrap gap-3 shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)]">
               <Sliders size={18} />
@@ -146,7 +146,7 @@ export const PrintPageSetupModal: React.FC<PrintPageSetupModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="overflow-y-auto p-4 sm:p-6 space-y-6 bg-[var(--bg)] flex-1">
+        <div className="overflow-y-auto overscroll-y-contain p-4 sm:p-6 space-y-6 bg-[var(--bg)] flex-1 min-h-0">
           
           {/* Main Grid: Left Settings + Right Live Visualizer */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
