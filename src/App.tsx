@@ -61,7 +61,7 @@ import { BlueprintRulerOverlay } from './components/BlueprintRulerOverlay';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
 import { ProductsView } from './components/ProductsView';
-import { CartPanel } from './components/CartPanel';
+import { CartPanel, PosCheckoutOptions } from './components/CartPanel';
 import { TransactionsView } from './components/TransactionsView';
 import { FactoriesView } from './components/FactoriesView';
 import { PaintLedgerView } from './components/PaintLedgerView';
@@ -1101,31 +1101,84 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleSetCartQty = (id: number, qty: number) => {
+  const matchesCartLine = (
+    item: CartLine,
+    id: number,
+    color?: string | null,
+    size?: string | null
+  ): boolean => {
+    if (item.id !== id) return false;
+    if (color === undefined && size === undefined) return true;
+    const norm = (v?: string | null) => (v ?? '').trim();
+    return norm(item.color) === norm(color) && norm(item.size) === norm(size);
+  };
+
+  const handleSetCartQty = (id: number, qty: number, color?: string | null, size?: string | null) => {
     hapticQuantityChange();
     setState(prev => {
+      const hasExact = prev.cart.some(item => matchesCartLine(item, id, color, size));
       const updated = prev.cart
-        .map(item => (item.id === id ? { ...item, qty: Math.max(0, qty) } : item))
+        .map(item =>
+          (hasExact ? matchesCartLine(item, id, color, size) : item.id === id)
+            ? { ...item, qty: Math.max(0, qty) }
+            : item
+        )
         .filter(item => item.qty > 0);
       return { ...prev, cart: updated };
     });
   };
 
-  const handleUpdateCartQty = (id: number, delta: number) => {
+  const handleUpdateCartQty = (id: number, delta: number, color?: string | null, size?: string | null) => {
     hapticQuantityChange();
     setState(prev => {
+      const hasExact = prev.cart.some(item => matchesCartLine(item, id, color, size));
       const updated = prev.cart
-        .map(item => (item.id === id ? { ...item, qty: Math.max(0, item.qty + delta) } : item))
+        .map(item =>
+          (hasExact ? matchesCartLine(item, id, color, size) : item.id === id)
+            ? { ...item, qty: Math.max(0, item.qty + delta) }
+            : item
+        )
         .filter(item => item.qty > 0);
       return { ...prev, cart: updated };
     });
   };
 
-  const handleRemoveCartLine = (id: number) => {
+  const handleUpdateCartPrice = (
+    id: number,
+    newPrice: number,
+    color?: string | null,
+    size?: string | null
+  ) => {
+    hapticTap();
+    const safePrice = Math.max(0, Number(newPrice) || 0);
+    setState(prev => {
+      const hasExact = prev.cart.some(item => matchesCartLine(item, id, color, size));
+      return {
+        ...prev,
+        cart: prev.cart.map(item =>
+          (hasExact ? matchesCartLine(item, id, color, size) : item.id === id)
+            ? { ...item, price: safePrice }
+            : item
+        )
+      };
+    });
+  };
+
+  const handleRemoveCartLine = (id: number, color?: string | null, size?: string | null) => {
     hapticWarning();
+    setState(prev => {
+      const hasExact = prev.cart.some(item => matchesCartLine(item, id, color, size));
+      return {
+        ...prev,
+        cart: prev.cart.filter(item => !(hasExact ? matchesCartLine(item, id, color, size) : item.id === id))
+      };
+    });
+  };
+
+  const handleReplaceCart = (lines: CartLine[]) => {
     setState(prev => ({
       ...prev,
-      cart: prev.cart.filter(item => item.id !== id)
+      cart: Array.isArray(lines) ? lines : []
     }));
   };
 
@@ -1146,7 +1199,12 @@ export const App: React.FC = () => {
     setCartUndoToast(null);
   };
 
-  const handleCheckoutUnpaid = (factoryName: string, orderDate: string, chosenBatchId?: string) => {
+  const handleCheckoutUnpaid = (
+    factoryName: string,
+    orderDate: string,
+    chosenBatchId?: string,
+    options?: PosCheckoutOptions
+  ) => {
     if (!state.cart || state.cart.length === 0) {
       console.warn('[Falcon ERP] handleCheckoutUnpaid aborted: Cart is empty.');
       return;
@@ -1210,6 +1268,16 @@ export const App: React.FC = () => {
     const batchMeta = generateBatchTrackingMetadata(assignedId, validLines, safeDate);
     const effectiveBatchId = chosenBatchId && chosenBatchId.trim() ? chosenBatchId.trim() : batchMeta.batchId;
 
+    // Evaluate optional instant POS settlement (Paid Full or Partial Advance)
+    const rawPaidAmt =
+      options?.paymentMode === 'paid'
+        ? totalAmount
+        : options?.paymentMode === 'partial'
+        ? Math.max(0, Math.min(totalAmount, Number(options.paidAmount) || 0))
+        : 0;
+    const isPaidFull = rawPaidAmt >= totalAmount && totalAmount > 0;
+    const paymentMethodUsed = rawPaidAmt > 0 ? options?.paymentMethod || 'Cash' : null;
+
     const newTxn: Transaction = {
       id: assignedId,
       date: safeDate,
@@ -1219,18 +1287,20 @@ export const App: React.FC = () => {
       itemCounts: countsStr,
       itemRates: ratesStr,
       itemProductIds: productIdsStr,
-      paid: false,
+      paid: isPaidFull,
+      method: paymentMethodUsed,
       itemsSummary: summaryStr,
       factory: safeCustomer,
       colors: colorsStr,
       sizes: sizesStr,
-      confirmed: false,
+      confirmed: Boolean(options?.confirmed || rawPaidAmt > 0),
       device: 'POS-Terminal',
       batchId: effectiveBatchId,
       trackingNumber: batchMeta.trackingNumber,
       itemBatches: batchMeta.itemBatches,
       itemTrackingNumbers: batchMeta.itemTrackingNumbers,
-      rawDeducted: true
+      rawDeducted: true,
+      batchNotes: options?.notes || undefined
     };
 
     console.info('[Falcon ERP] handleCheckoutUnpaid: New transaction created & validated:', {
@@ -1238,14 +1308,9 @@ export const App: React.FC = () => {
       customer: newTxn.factory,
       itemCount: newTxn.itemCount,
       total: newTxn.total,
-      itemCounts: newTxn.itemCounts,
-      itemRates: newTxn.itemRates,
-      sizes: newTxn.sizes,
-      colors: newTxn.colors,
+      paid: newTxn.paid,
+      paidAmt: rawPaidAmt,
       batchId: newTxn.batchId,
-      trackingNumber: newTxn.trackingNumber,
-      itemBatches: newTxn.itemBatches,
-      itemTrackingNumbers: newTxn.itemTrackingNumbers,
       lineItemsCount: validLines.length
     });
 
@@ -1253,15 +1318,53 @@ export const App: React.FC = () => {
     const nextNum = parseInt(assignedId, 10) + 1;
     const nextIdStr = String(nextNum).padStart(4, '0');
 
-    // 7. Also append a Debit entry in this factory's customer ledger with batch reference
-    const ledgerDesc = `Order #${assignedId} (${summaryStr})${newTxn.batchId ? ` · [${newTxn.batchId}]` : ''}`;
-    const updatedCustomerLedgers = prevCustomerLedgersAddDebit(
+    // 7. Append Debit entry (and optional instant payment Credit entry) in this factory's customer ledger
+    const noteSuffix = options?.notes ? ` · ${options.notes}` : '';
+    const ledgerDesc = `Order #${assignedId} (${summaryStr})${newTxn.batchId ? ` · [${newTxn.batchId}]` : ''}${noteSuffix}`;
+    let updatedCustomerLedgers = prevCustomerLedgersAddDebit(
       state.customerLedgers,
       safeCustomer,
       ledgerDesc,
       totalAmount,
       safeDate
     );
+
+    let updatedCustomerPayments = state.customerPayments;
+    if (rawPaidAmt > 0) {
+      const paymentRecord = {
+        id: generateId('pay'),
+        txnId: assignedId,
+        amount: rawPaidAmt,
+        date: safeDate,
+        time: safeTime,
+        method: paymentMethodUsed || 'Cash',
+        detail: options?.paymentDetail || `POS Settlement (${paymentMethodUsed || 'Cash'})`
+      };
+      updatedCustomerPayments = [...state.customerPayments, paymentRecord];
+
+      updatedCustomerLedgers = updatedCustomerLedgers.map(cl => {
+        if (cl.name === safeCustomer) {
+          return {
+            ...cl,
+            entries: [
+              ...cl.entries,
+              {
+                id: generateId('cledger'),
+                date: safeDate,
+                time: safeTime,
+                desc: `Payment for Order #${assignedId} (${options?.paymentDetail || paymentMethodUsed || 'Cash'})`,
+                debit: 0,
+                credit: rawPaidAmt,
+                method: paymentMethodUsed || 'Cash',
+                txnId: assignedId,
+                batchId: effectiveBatchId
+              }
+            ]
+          };
+        }
+        return cl;
+      });
+    }
 
     // 7. Deduct true raw materials from raw stock inventory based on product recipe BOM (weight in kg & pieces in pcs)
     let updatedRawStock = (state.rawStock || []).map(rs => ({ ...rs }));
@@ -1322,11 +1425,11 @@ export const App: React.FC = () => {
 
     // 8. Dispatch categorized mobile lockscreen notification if enabled
     notifyOrderEvent({
-      type: 'created',
+      type: rawPaidAmt > 0 ? 'payment' : 'created',
       orderId: assignedId,
       customerName: safeCustomer,
       amount: totalAmount,
-      summary: summaryStr
+      summary: rawPaidAmt > 0 ? `${summaryStr} · Paid ${fmt(rawPaidAmt)}` : summaryStr
     }).catch(() => {});
 
     const updatedState: AppState = {
@@ -1335,6 +1438,7 @@ export const App: React.FC = () => {
       products: updatedProducts,
       rawStock: updatedRawStock,
       transactions: [newTxn, ...state.transactions],
+      customerPayments: updatedCustomerPayments,
       customerLedgers: updatedCustomerLedgers,
       nextTxnId: nextIdStr
     };
@@ -1348,10 +1452,10 @@ export const App: React.FC = () => {
     // 10. Trigger high-priority order success toast with instant Print Slip and Gate Pass actions
     setOrderSuccessToast({ txn: newTxn });
 
-    // 11. Auto-print thermal receipt if enabled in Hardware Printer Configuration
+    // 11. Print thermal receipt on explicit Book & Print click OR autoPrintOnSale setting
     try {
       const printerCfg = getPrinterSettings();
-      if (printerCfg.autoPrintOnSale) {
+      if (options?.printReceipt || printerCfg.autoPrintOnSale) {
         printThermalReceiptDocument({
           transaction: newTxn,
           customerPayments: updatedState.customerPayments,
@@ -1363,7 +1467,9 @@ export const App: React.FC = () => {
 
     console.info(`[Falcon ERP] State committed with Order #${assignedId}. Total transactions in state: ${updatedState.transactions.length}`);
 
-    setActiveView('transactions');
+    if (!options?.stayInPos) {
+      setActiveView('transactions');
+    }
   };
 
   const prevCustomerLedgersAddDebit = (
@@ -3375,6 +3481,11 @@ export const App: React.FC = () => {
           language={state.language}
           companyName={state.companyName}
           companyTagline={state.companyTagline}
+          visualSettings={state.visualSettings}
+          syncState={syncState}
+          pendingQueueCount={pendingQueueCount}
+          activeAlertCount={activeInquiryCount + chequeAlertCount}
+          onToggleLanguage={(lang: AppLanguage) => setState(prev => ({ ...prev, language: lang }))}
           onUnlock={() => {
             setIsLocked(false);
             lastActiveTimestampRef.current = Date.now();
@@ -3403,16 +3514,26 @@ export const App: React.FC = () => {
     );
   }
 
+  const effectiveBgStyle =
+    state.visualSettings.backgroundStyle ||
+    (state.visualSettings.showBlueprintGrid === false ? 'clean_matte' : 'blueprint');
+  const bgIntensityOpacity =
+    state.visualSettings.backgroundIntensity === 'subtle'
+      ? 'opacity-45'
+      : state.visualSettings.backgroundIntensity === 'vivid'
+      ? 'opacity-100'
+      : 'opacity-80';
+
   return (
     <div
       className={`h-screen h-[100dvh] max-h-screen flex flex-col bg-[var(--canvas)] text-[var(--text)] transition-colors duration-200 overflow-hidden relative ${
-        state.visualSettings.showBlueprintGrid ? 'blueprint-bg' : ''
+        effectiveBgStyle === 'blueprint' && state.visualSettings.showBlueprintGrid ? 'blueprint-bg' : ''
       }`}
     >
-      {/* Industrial CAD Blueprint Grid Background Overlay */}
-      {state.visualSettings.showBlueprintGrid && (
+      {/* Configurable App Background Ambience Layer */}
+      {effectiveBgStyle === 'blueprint' && state.visualSettings.showBlueprintGrid && (
         <div
-          className="fixed inset-0 pointer-events-none z-0 blueprint-grid-overlay animate-in fade-in duration-300"
+          className={`fixed inset-0 pointer-events-none z-0 blueprint-grid-overlay animate-in fade-in duration-300 ${bgIntensityOpacity}`}
           style={{
             '--grid-minor': `${state.visualSettings.blueprintGridScale || 20}px`,
             '--grid-major': `${(state.visualSettings.blueprintGridScale || 20) * 5}px`
@@ -3420,15 +3541,37 @@ export const App: React.FC = () => {
           aria-hidden="true"
         />
       )}
+      {effectiveBgStyle === 'steel_mesh' && (
+        <div
+          className={`fixed inset-0 pointer-events-none z-0 bg-overlay-steel animate-in fade-in duration-300 ${bgIntensityOpacity}`}
+          aria-hidden="true"
+        />
+      )}
+      {effectiveBgStyle === 'radial_glow' && (
+        <div
+          className={`fixed inset-0 pointer-events-none z-0 bg-overlay-gradient animate-in fade-in duration-300 ${bgIntensityOpacity}`}
+          aria-hidden="true"
+        />
+      )}
+      {effectiveBgStyle === 'clean_matte' && (
+        <div
+          className={`fixed inset-0 pointer-events-none z-0 bg-style-clean-matte ${bgIntensityOpacity}`}
+          aria-hidden="true"
+        />
+      )}
 
       {/* Blueprint Grid Numeric Coordinate Rulers & Floating Quick-Toggle HUD */}
       <BlueprintRulerOverlay
         gridScale={state.visualSettings.blueprintGridScale || 20}
-        showGrid={!!state.visualSettings.showBlueprintGrid}
+        showGrid={effectiveBgStyle === 'blueprint' && !!state.visualSettings.showBlueprintGrid}
         theme={state.visualSettings.theme === 'light' ? 'light' : 'dark'}
-        onToggleGrid={() =>
-          handleUpdateVisualSettings({ showBlueprintGrid: !state.visualSettings.showBlueprintGrid })
-        }
+        onToggleGrid={() => {
+          const nextShow = !(effectiveBgStyle === 'blueprint' && state.visualSettings.showBlueprintGrid);
+          handleUpdateVisualSettings({
+            showBlueprintGrid: nextShow,
+            backgroundStyle: nextShow ? 'blueprint' : 'clean_matte'
+          });
+        }}
       />
 
       {/* Top Navigation Bar */}
@@ -3600,11 +3743,16 @@ export const App: React.FC = () => {
                   rawStock={state.rawStock || []}
                   rawSuppliers={state.rawSuppliers || []}
                   cart={state.cart}
+                  nextTxnId={state.nextTxnId}
                   productColors={state.productColours || []}
                   productSizes={state.productSizes || []}
                   productWeights={state.productWeights || []}
                   onSelectCategory={setActiveCategory}
                   onAddToCart={handleAddToCart}
+                  onUpdateCartQty={handleUpdateCartQty}
+                  onScrollToCart={() => {
+                    document.getElementById('cart-panel-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
                   onSaveProduct={handleSaveProduct}
                   onDeleteProduct={handleDeleteProduct}
                 />
@@ -3613,7 +3761,9 @@ export const App: React.FC = () => {
                 cart={state.cart}
                 factories={state.factories}
                 products={state.products}
+                accessoryItems={state.items || []}
                 rawStock={state.rawStock}
+                rawSuppliers={state.rawSuppliers}
                 transactions={state.transactions}
                 customerLedgers={state.customerLedgers}
                 nextTxnId={state.nextTxnId}
@@ -3621,7 +3771,9 @@ export const App: React.FC = () => {
                 onAddToCart={handleAddToCart}
                 onUpdateQty={handleUpdateCartQty}
                 onSetQty={handleSetCartQty}
+                onUpdateLinePrice={handleUpdateCartPrice}
                 onRemoveLine={handleRemoveCartLine}
+                onReplaceCart={handleReplaceCart}
                 onClearCart={handleClearCart}
                 onCheckoutUnpaid={handleCheckoutUnpaid}
                 onScrollToProducts={() => {
@@ -3943,7 +4095,10 @@ export const App: React.FC = () => {
               onResolveInquiry={handleResolveInquiry}
               onDeleteInquiry={handleDeleteInquiry}
               onAttachGatePass={handleAttachGatePass}
-              onNavigate={setActiveView}
+              onNavigate={(view, id) => {
+                setActiveView(view);
+                if (view === 'batch_tracking') setSelectedBatchTrackingId(id || null);
+              }}
             />
           )}
 
@@ -4246,17 +4401,19 @@ export const App: React.FC = () => {
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-[var(--green)] border border-emerald-500/40 flex items-center justify-center shrink-0">
                 <CheckCircle2 size={18} />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-bold text-emerald-400 uppercase">Order Booked</span>
-                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 font-bold">
+                  <span className="text-xs font-bold text-[var(--green)] uppercase">
+                    {orderSuccessToast.txn.paid ? 'Order Paid & Booked' : 'Order Booked'}
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold">
                     #{orderSuccessToast.txn.id}
                   </span>
                   {orderSuccessToast.txn.batchId && (
-                    <span className="text-[10px] text-zinc-400">
+                    <span className="text-[10px] text-[var(--text-dim)]">
                       Lot: {orderSuccessToast.txn.batchId}
                     </span>
                   )}
@@ -4288,7 +4445,7 @@ export const App: React.FC = () => {
                   companyName: state.companyName
                 });
               }}
-              className="flex-1 py-1.5 px-2.5 rounded-lg bg-[var(--yellow)] hover:bg-amber-400 text-black font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
+              className="flex-1 py-1.5 px-2.5 rounded-lg bg-[var(--yellow)] hover:opacity-90 text-black font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
             >
               <Printer size={13} />
               <span>Print Slip</span>
@@ -4299,11 +4456,23 @@ export const App: React.FC = () => {
                 setGlobalUploadGatePassTxn(orderSuccessToast.txn);
                 setOrderSuccessToast(null);
               }}
-              className="flex-1 py-1.5 px-2.5 rounded-lg bg-[var(--panel-raised)] hover:bg-amber-500/20 border border-[var(--steel-line)] hover:border-amber-500/50 text-xs font-bold text-[var(--text)] flex items-center justify-center gap-1.5 transition cursor-pointer"
+              className="flex-1 py-1.5 px-2.5 rounded-lg bg-[var(--panel-raised)] hover:border-[var(--yellow)] border border-[var(--steel-line)] text-xs font-bold text-[var(--text)] flex items-center justify-center gap-1.5 transition cursor-pointer"
             >
-              <UploadCloud size={13} className="text-amber-400" />
-              <span>Attach Gate Pass</span>
+              <UploadCloud size={13} className="text-[var(--yellow)]" />
+              <span>Gate Pass</span>
             </button>
+            {activeView !== 'transactions' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveView('transactions');
+                  setOrderSuccessToast(null);
+                }}
+                className="py-1.5 px-2.5 rounded-lg bg-[var(--panel-raised)] hover:border-[var(--yellow)] border border-[var(--steel-line)] text-xs font-bold text-[var(--text)] transition cursor-pointer shrink-0"
+              >
+                Orders
+              </button>
+            )}
           </div>
         </div>
       )}

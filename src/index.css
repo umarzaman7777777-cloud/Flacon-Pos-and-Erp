@@ -3,8 +3,10 @@
 
 :root {
   --bg: #1C1F22;
+  --canvas: #1C1F22;
   --panel: #24282C;
   --panel-raised: #2C3136;
+  --panel-hover: #333940;
   --steel: #4A5257;
   --steel-line: #3A4045;
   --text: #E9E7E2;
@@ -26,8 +28,10 @@
 
 html[data-theme="light"] {
   --bg: #F3F1EC;
+  --canvas: #F3F1EC;
   --panel: #FFFFFF;
   --panel-raised: #F7F5F0;
+  --panel-hover: #ECE9E1;
   --steel: #C7CCD1;
   --steel-line: #DCDFE3;
   --text: #22262A;
@@ -206,12 +210,33 @@ html[data-theme="light"] .blueprint-bg::before {
 
 .bg-overlay-gradient {
   background-image:
-    radial-gradient(circle at 15% -10%, var(--logo-a) 0%, transparent 45%),
-    radial-gradient(circle at 105% 110%, var(--logo-b) 0%, transparent 45%);
+    radial-gradient(circle at 15% -10%, color-mix(in srgb, var(--logo-a) 22%, transparent) 0%, transparent 48%),
+    radial-gradient(circle at 105% 110%, color-mix(in srgb, var(--logo-b) 18%, transparent) 0%, transparent 48%);
 }
 
 .bg-overlay-steel {
-  background-image: repeating-linear-gradient(135deg, var(--steel-line) 0px, var(--steel-line) 1px, transparent 1px, transparent 24px);
+  background-image:
+    radial-gradient(circle, color-mix(in srgb, var(--text-dim) 28%, transparent) 1px, transparent 1px),
+    repeating-linear-gradient(135deg, color-mix(in srgb, var(--steel-line) 55%, transparent) 0px, color-mix(in srgb, var(--steel-line) 55%, transparent) 1px, transparent 1px, transparent 24px);
+  background-size: 20px 20px, 24px 24px;
+}
+
+.bg-style-clean-matte {
+  background:
+    radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--panel-raised) 45%, transparent) 0%, transparent 70%);
+}
+
+html[data-theme="light"] .bg-overlay-steel {
+  background-image:
+    radial-gradient(circle, rgba(34, 38, 42, 0.11) 1px, transparent 1px),
+    repeating-linear-gradient(135deg, rgba(34, 38, 42, 0.05) 0px, rgba(34, 38, 42, 0.05) 1px, transparent 1px, transparent 24px);
+  background-size: 20px 20px, 24px 24px;
+}
+
+html[data-theme="light"] .bg-overlay-gradient {
+  background-image:
+    radial-gradient(circle at 12% 0%, color-mix(in srgb, var(--logo-a) 16%, transparent) 0%, transparent 50%),
+    radial-gradient(circle at 95% 100%, color-mix(in srgb, var(--logo-b) 13%, transparent) 0%, transparent 50%);
 }
 
 /* Pure authentic logo display without distortion or artificial glow */

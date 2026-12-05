@@ -101,6 +101,16 @@ export const OVERVIEW_QUICK_ACTIONS: QuickActionDefinition[] = [
     category: 'Factory & Stock',
     accent: 'sky',
     defaultVisible: true
+  },
+  {
+    id: 'batch_tracking',
+    label: 'Batch Tracking',
+    urduLabel: 'بیچ منافع اور لاگت',
+    description: 'Monitor production batch costs, utilization, and realized profit.',
+    targetLabel: 'Batch Tracking',
+    category: 'Factory & Stock',
+    accent: 'amber',
+    defaultVisible: true
   }
 ];
 

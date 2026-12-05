@@ -73,11 +73,17 @@ export function useFirestoreSync(
   const debounceTimerRef = useRef<any>(null);
   const isFlushingQueueRef = useRef<boolean>(false);
   const latestStateRef = useRef<AppState>(state);
+  const pendingQueueCountRef = useRef<number>(pendingQueueCount);
+  const pushStateToCloudRef = useRef<(s: AppState) => Promise<void>>(async () => {});
 
-  // Keep latestStateRef updated for immediate queued access
+  // Keep latestStateRef and pendingQueueCountRef updated for immediate queued access
   useEffect(() => {
     latestStateRef.current = state;
   }, [state]);
+
+  useEffect(() => {
+    pendingQueueCountRef.current = pendingQueueCount;
+  }, [pendingQueueCount]);
 
   // Read current offline queue from storage
   const getOfflineQueue = (): QueuedSyncItem[] => {
@@ -119,9 +125,10 @@ export function useFirestoreSync(
     saveOfflineQueue(updatedQueue);
   }, [terminalId]);
 
-  // Clear or flush the offline queue to Firestore
+  // Clear or flush the offline queue to Firestore (dual-write to primary & Gmail vault)
   const flushOfflineQueue = useCallback(async () => {
     if (isFlushingQueueRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     const queue = getOfflineQueue();
     if (queue.length === 0) return;
 
@@ -129,26 +136,54 @@ export function useFirestoreSync(
     setSyncState('syncing');
 
     try {
-      // Pick the latest queued state to push to cloud
       const latestItem = queue[queue.length - 1];
-      const path = 'sync_states/falcon_workshop';
+      let serializedState = latestItem.statePayload;
+      try {
+        if (serializedState.length > 900000) {
+          const parsedPayload = JSON.parse(serializedState);
+          if (parsedPayload && Array.isArray(parsedPayload.exportedItems)) {
+            serializedState = JSON.stringify({
+              ...parsedPayload,
+              exportedItems: parsedPayload.exportedItems.map((item: any) => ({
+                ...item,
+                dataUrl: undefined
+              }))
+            });
+          }
+        }
+      } catch {}
+
+      const nextVersion = Math.max(latestItem.version, localVersionRef.current || 0);
+      localVersionRef.current = nextVersion;
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('falcon_erp_state_version', String(nextVersion));
+      }
 
       const payload = {
         workspaceId: 'falcon_rod_maker',
         updatedAt: new Date(latestItem.timestamp).toISOString(),
         updatedByTerminal: terminalId,
-        statePayload: latestItem.statePayload,
-        version: latestItem.version
+        statePayload: serializedState,
+        version: nextVersion
       };
 
-      await setDoc(doc(db, 'sync_states', 'falcon_workshop'), payload, { merge: true });
+      const primaryDoc = doc(db, 'sync_states', 'falcon_workshop');
+      const gmailDoc = doc(db, 'sync_states', 'gmail_umarzaman7777777_gmail_com');
 
-      // Successfully pushed queued items
+      const writeResults = await Promise.allSettled([
+        setDoc(primaryDoc, payload, { merge: true }),
+        setDoc(gmailDoc, payload, { merge: true })
+      ]);
+
+      if (writeResults[0].status === 'rejected' && writeResults[1].status === 'rejected') {
+        throw writeResults[0].reason || writeResults[1].reason || new Error('Firestore sync write failed');
+      }
+
       saveOfflineQueue([]);
       setSyncState('synced');
       setSyncErrorMsg(null);
       setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-      console.info(`[Falcon Sync] Successfully flushed ${queue.length} pending queued offline update(s) to Firestore.`);
+      console.info(`[Falcon Sync] Successfully flushed ${queue.length} pending queued offline update(s) to Firestore & Gmail vault.`);
     } catch (error) {
       console.warn('[Falcon Sync] Failed to flush offline queue to cloud:', error);
       setSyncState('offline');
@@ -166,8 +201,9 @@ export function useFirestoreSync(
     const unsubscribe = onSnapshot(
       syncDocRef,
       (snapshot) => {
+        const hasPendingQueue = pendingQueueCountRef.current > 0;
         if (!snapshot.exists()) {
-          setSyncState(pendingQueueCount > 0 ? 'offline' : 'synced');
+          setSyncState(hasPendingQueue ? 'offline' : 'synced');
           return;
         }
 
@@ -214,7 +250,7 @@ export function useFirestoreSync(
               }
               setState(parsed);
               setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-              setSyncState(pendingQueueCount > 0 ? 'offline' : 'synced');
+              setSyncState(pendingQueueCountRef.current > 0 ? 'offline' : 'synced');
               setSyncErrorMsg(null);
             }
           } catch (e) {
@@ -223,9 +259,9 @@ export function useFirestoreSync(
         } else {
           // If our local state is newer than the cloud doc, push local state to cloud
           if (data.updatedByTerminal !== terminalId && localVersionRef.current > incomingVersion) {
-            pushStateToCloud(latestStateRef.current);
+            pushStateToCloudRef.current(latestStateRef.current);
           }
-          setSyncState(pendingQueueCount > 0 ? 'offline' : 'synced');
+          setSyncState(pendingQueueCountRef.current > 0 ? 'offline' : 'synced');
         }
       },
       (error) => {
@@ -241,7 +277,7 @@ export function useFirestoreSync(
     );
 
     return () => unsubscribe();
-  }, [terminalId, setState, pendingQueueCount]);
+  }, [terminalId, setState]);
 
   // 2. Terminal Heartbeat Registration
   useEffect(() => {
@@ -359,6 +395,8 @@ export function useFirestoreSync(
     }
   }, [terminalId, enqueueOfflineUpdate]);
 
+  pushStateToCloudRef.current = pushStateToCloud;
+
   // Push immediately without waiting for debounce (crucial for critical entries & deletes)
   const pushStateImmediately = useCallback(async (stateToPush: AppState) => {
     if (debounceTimerRef.current) {
@@ -448,9 +486,17 @@ export function useFirestoreSync(
       }
     }
 
+    // Periodic safeguard: retry queued updates every 45s while online
+    const queueRetryTimer = setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine && getOfflineQueue().length > 0) {
+        flushOfflineQueue();
+      }
+    }, 45000);
+
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      clearInterval(queueRetryTimer);
     };
   }, [flushOfflineQueue, pushStateToCloud]);
 

@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
+  BellOff,
   Plus,
   CheckCircle,
   AlertTriangle,
@@ -8,20 +9,34 @@ import {
   Trash2,
   UploadCloud,
   ExternalLink,
-  ShieldAlert,
-  ShieldCheck,
-  Truck,
   Check,
   Search,
   CheckCircle2,
   Layers,
   ArrowRight,
-  CreditCard
+  CreditCard,
+  Moon,
+  Phone,
+  RefreshCw,
+  X
 } from 'lucide-react';
-import { Inquiry, RawStockItem, Transaction, AppLanguage, GatePassData, AppState } from '../types';
+import { Inquiry, RawStockItem, Transaction, AppLanguage, GatePassData, AppState, AppView } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { todayISO, fmt } from '../utils/helpers';
 import { extractAllCheques, updateChequeStatusAndAutoReverse } from '../utils/chequeManager';
+import {
+  NOTIF_SNOOZE_CHANGED_EVENT,
+  NotificationSnoozeState,
+  getActiveNotificationMuteStatus,
+  getNotificationSnoozeState,
+  saveNotificationSnoozeState
+} from '../utils/mobilePermissions';
+import {
+  computeBatchAttentionAlerts,
+  evaluateAndDispatchWorkshopNotifications,
+  evaluateRawStockLevel,
+  pushCheque48HourMaturityNotifications
+} from '../utils/workshopNotifications';
 import { MobilePermissionsCard } from './MobilePermissionsCard';
 import { GatePassUploadModal } from './GatePassUploadModal';
 import { hapticTap, hapticTransactionComplete } from '../utils/haptics';
@@ -38,7 +53,7 @@ interface NotificationsViewProps {
   onResolveInquiry: (id: string) => void;
   onDeleteInquiry: (id: string) => void;
   onAttachGatePass?: (id: string, gatePass?: GatePassData) => void;
-  onNavigate?: (view: any) => void;
+  onNavigate?: (view: AppView, detailId?: string) => void;
 }
 
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
@@ -55,31 +70,99 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   onAttachGatePass,
   onNavigate
 }) => {
-  const [activeTab, setActiveTab] = useState<'all' | 'gatepass' | 'inquiries' | 'stock' | 'cheques'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'gatepass' | 'inquiries' | 'stock' | 'cheques' | 'batches'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [party, setParty] = useState('');
   const [phone, setPhone] = useState('');
   const [detail, setDetail] = useState('');
   const [urgency, setUrgency] = useState<'normal' | 'high' | 'urgent'>('high');
 
+  const [snoozeState, setSnoozeState] = useState<NotificationSnoozeState>(() => getNotificationSnoozeState());
+  const [isSweeping, setIsSweeping] = useState(false);
+  const [sweepFeedback, setSweepFeedback] = useState<string | null>(null);
+
   // Gate Pass Upload Modal state
   const [uploadTxn, setUploadTxn] = useState<Transaction | null>(null);
 
+  useEffect(() => {
+    const syncSnooze = () => setSnoozeState(getNotificationSnoozeState());
+    window.addEventListener(NOTIF_SNOOZE_CHANGED_EVENT, syncSnooze);
+    window.addEventListener('storage', syncSnooze);
+    return () => {
+      window.removeEventListener(NOTIF_SNOOZE_CHANGED_EVENT, syncSnooze);
+      window.removeEventListener('storage', syncSnooze);
+    };
+  }, []);
+
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
 
   // Cheque alerts & dishonour protection (includes bounced, overdue, and maturing within 3 days)
-  const chequesList = React.useMemo(() => (state ? extractAllCheques(state) : []), [state]);
-  const chequeAlerts = React.useMemo(
+  const chequesList = useMemo(() => (state ? extractAllCheques(state) : []), [state]);
+  const chequeAlerts = useMemo(
     () =>
-      chequesList.filter(
-        (c) =>
+      chequesList.filter(c => {
+        const matchesStatus =
           c.status === 'overdue' ||
           c.status === 'bounced' ||
           ((c.status === 'pending' || c.status === 'presented') &&
             c.daysRemaining >= 0 &&
-            c.daysRemaining <= 3)
-      ),
-    [chequesList]
+            c.daysRemaining <= 3);
+        if (!matchesStatus) return false;
+        if (!normalizedQuery) return true;
+        return `${c.chequeNo} ${c.bankName || ''} ${c.payerParty || ''} ${c.payeeParty || ''} ${c.batchId || ''}`
+          .toLowerCase()
+          .includes(normalizedQuery);
+      }),
+    [chequesList, normalizedQuery]
+  );
+
+  // Batch profit & cheque attention alerts
+  const batchAlerts = useMemo(() => {
+    if (!state) return [];
+    const list = computeBatchAttentionAlerts(state);
+    if (!normalizedQuery) return list;
+    return list.filter(b => `${b.batchId} ${b.reason}`.toLowerCase().includes(normalizedQuery));
+  }, [state, normalizedQuery]);
+
+  // Low stock alerts (supports both kg and pcs cleanly)
+  const lowStockAlerts = useMemo(() => {
+    return rawStock
+      .map(item => ({ item, level: evaluateRawStockLevel(item) }))
+      .filter(({ item, level }) => {
+        if (!level.isLow) return false;
+        if (!normalizedQuery) return true;
+        return `${item.name} ${item.supplier || ''}`.toLowerCase().includes(normalizedQuery);
+      });
+  }, [rawStock, normalizedQuery]);
+
+  // Orders that are confirmed but still awaiting outward gate pass
+  const undeliveredConfirmed = useMemo(() => {
+    return transactions.filter(txn => {
+      if (!(txn.confirmed && !txn.receiptUrl && !txn.gatePass && !txn.gatePassVerified)) return false;
+      if (!normalizedQuery) return true;
+      return `${txn.id} ${txn.factory || ''} ${txn.itemsSummary || ''} ${txn.batchId || ''}`
+        .toLowerCase()
+        .includes(normalizedQuery);
+    });
+  }, [transactions, normalizedQuery]);
+
+  // Filtered inquiries
+  const filteredInquiries = useMemo(() => {
+    if (!normalizedQuery) return inquiries;
+    return inquiries.filter(inq =>
+      `${inq.party} ${inq.phone} ${inq.detail} ${inq.urgency}`.toLowerCase().includes(normalizedQuery)
+    );
+  }, [inquiries, normalizedQuery]);
+
+  const openInquiriesCount = useMemo(
+    () => inquiries.filter(i => !i.resolved).length,
+    [inquiries]
+  );
+  const resolvedInquiriesCount = useMemo(
+    () => inquiries.filter(i => i.resolved).length,
+    [inquiries]
   );
 
   const handleQuickChequeAction = (chequeNo: string, newStatus: any) => {
@@ -95,13 +178,87 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     hapticTransactionComplete();
   };
 
-  // System notifications
-  const lowStockAlerts = rawStock.filter(
-    r => r.lowStockThreshold && ((r.initialWeight || 0) + (r.weight || 0)) <= r.lowStockThreshold
-  );
+  const handleRunAlertSweep = async () => {
+    if (!state) return;
+    setIsSweeping(true);
+    setSweepFeedback(null);
+    hapticTap();
+    try {
+      const [chqRes, totalDispatched] = await Promise.all([
+        pushCheque48HourMaturityNotifications(chequesList, { force: true }),
+        evaluateAndDispatchWorkshopNotifications(state, { triggerReason: 'manual' })
+      ]);
 
-  // Orders that are confirmed but still awaiting outward gate pass
-  const undeliveredConfirmed = transactions.filter(t => t.confirmed && !t.receiptUrl && !t.gatePass);
+      const parts: string[] = [];
+      if (chqRes.pushedCount > 0) {
+        parts.push(`${chqRes.pushedCount} cheque 48h reminder${chqRes.pushedCount > 1 ? 's' : ''}`);
+      }
+      if (totalDispatched > 0) {
+        parts.push(`${totalDispatched} workshop digest alert${totalDispatched > 1 ? 's' : ''}`);
+      }
+
+      if (parts.length > 0) {
+        setSweepFeedback(`Dispatched ${parts.join(' & ')} to your device.`);
+      } else if (chqRes.blockedReason === 'permission_required' || chqRes.blockedReason === 'permission_denied') {
+        setSweepFeedback('Enable notification permission below to receive lockscreen popups; all live alerts remain visible here.');
+      } else {
+        setSweepFeedback('Workshop & 48h cheque sweep complete — everything up to date.');
+      }
+    } catch {
+      setSweepFeedback('Could not trigger device notification sweep.');
+    } finally {
+      setIsSweeping(false);
+    }
+  };
+
+  const handleSnoozeForHours = (hours: number) => {
+    hapticTap();
+    setSnoozeState(
+      saveNotificationSnoozeState({
+        snoozeUntil: Date.now() + hours * 60 * 60 * 1000
+      })
+    );
+  };
+
+  const handleResumeNotifications = () => {
+    hapticTap();
+    setSnoozeState(
+      saveNotificationSnoozeState({
+        snoozeUntil: null,
+        quietHoursEnabled: false
+      })
+    );
+  };
+
+  const handleToggleNightQuiet = () => {
+    hapticTap();
+    setSnoozeState(
+      saveNotificationSnoozeState({
+        quietHoursEnabled: !snoozeState.quietHoursEnabled
+      })
+    );
+  };
+
+  const handleResolveAllOpen = () => {
+    const open = inquiries.filter(i => !i.resolved);
+    if (open.length === 0) return;
+    if (state && onUpdateState) {
+      onUpdateState({
+        ...state,
+        inquiries: state.inquiries.map(i => ({ ...i, resolved: true }))
+      });
+    } else {
+      open.forEach(i => onResolveInquiry(i.id));
+    }
+    hapticTransactionComplete();
+  };
+
+  const handleClearResolvedInquiries = () => {
+    const resolved = inquiries.filter(i => i.resolved);
+    if (resolved.length === 0) return;
+    resolved.forEach(i => onDeleteInquiry(i.id));
+    hapticTap();
+  };
 
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,45 +285,156 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
     }
   };
 
+  const muteStatus = getActiveNotificationMuteStatus();
   const totalAlertsCount =
     undeliveredConfirmed.length +
     lowStockAlerts.length +
-    inquiries.filter(i => !i.resolved).length +
-    chequeAlerts.length;
+    openInquiriesCount +
+    chequeAlerts.length +
+    batchAlerts.length;
 
   return (
     <div className="space-y-5 max-w-4xl max-w-full overflow-x-hidden break-words font-mono pb-24 sm:pb-8">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--steel-line)] pb-3 font-sans">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-700 dark:text-amber-400 shrink-0">
             <Bell size={20} />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="font-serif font-black text-xl text-[var(--text)]">
                 {t('inquiries_title')}
               </h2>
-              {totalAlertsCount > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-mono text-xs font-bold border border-amber-500/30">
-                  {totalAlertsCount} Actionable
-                </span>
-              )}
+              <span className="text-xs text-[var(--text-dim)] font-mono tabular-nums">
+                · {totalAlertsCount} Actionable
+              </span>
             </div>
             <p className="text-xs text-[var(--text-dim)]">
-              Gate dispatch alerts, client inquiries & inventory warnings
+              Gate dispatch alerts, cheques, batch watch, quiet hours & client inquiries
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setAddModalOpen(true)}
-          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs uppercase shadow transition active:scale-95 font-sans cursor-pointer hover:bg-amber-400"
-        >
-          <Plus size={15} />
-          <span>{t('add_inquiry')}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {state && (
+            <button
+              type="button"
+              onClick={handleRunAlertSweep}
+              disabled={isSweeping}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] font-bold text-xs transition active:scale-95 cursor-pointer whitespace-nowrap disabled:opacity-60"
+            >
+              <RefreshCw size={14} className={isSweeping ? 'animate-spin text-amber-600 dark:text-amber-400' : 'text-amber-600 dark:text-amber-400'} />
+              <span>{isSweeping ? 'Sweeping...' : 'Check Alerts & 48h Cheques'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setAddModalOpen(true)}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs uppercase shadow-xs transition active:scale-95 font-sans cursor-pointer hover:brightness-105 whitespace-nowrap"
+          >
+            <Plus size={15} />
+            <span>{t('add_inquiry')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Sweep feedback toast */}
+      {sweepFeedback && (
+        <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-xs text-sky-800 dark:text-sky-300 flex items-center justify-between gap-2">
+          <span>{sweepFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setSweepFeedback(null)}
+            className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer shrink-0"
+            aria-label="Dismiss notice"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {/* Quiet Hours & Snooze Control Bar + Search */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-stretch">
+        <div className="md:col-span-5 relative flex items-center">
+          <Search size={14} className="absolute left-3 text-[var(--text-dim)] pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder="Filter alerts by party, cheque #, batch, or stock..."
+            className="w-full h-10 pl-9 pr-8 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] focus:border-[var(--yellow)] text-xs text-[var(--text)] outline-none font-sans"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-2.5 p-1 text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+              aria-label="Clear filter"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+
+        <div className="md:col-span-7 p-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0 px-1">
+            {muteStatus.muted ? (
+              <BellOff size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+            ) : (
+              <Bell size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+            )}
+            <span className="font-semibold text-[var(--text)] truncate font-sans">
+              {muteStatus.reason === 'snoozed' && muteStatus.untilIso
+                ? `Snoozed until ${new Date(muteStatus.untilIso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                : muteStatus.reason === 'quiet_hours'
+                ? 'Night Quiet Active (10 PM–7 AM)'
+                : 'Device Alerts Active'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => handleSnoozeForHours(1)}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                muteStatus.reason === 'snoozed'
+                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                  : 'border-[var(--steel-line)] bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)]'
+              }`}
+            >
+              Snooze 1h
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSnoozeForHours(3)}
+              className="px-2.5 py-1 rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+            >
+              3h
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleNightQuiet}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap ${
+                snoozeState.quietHoursEnabled
+                  ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                  : 'border-[var(--steel-line)] bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)]'
+              }`}
+            >
+              <Moon size={11} />
+              <span>Night 10PM–7AM</span>
+            </button>
+            {(muteStatus.muted || snoozeState.quietHoursEnabled) && (
+              <button
+                type="button"
+                onClick={handleResumeNotifications}
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+              >
+                Resume
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Segmented Filter Tabs */}
@@ -174,65 +442,57 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         <button
           type="button"
           onClick={() => setActiveTab('all')}
-          className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 ${
+          className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap tabular-nums ${
             activeTab === 'all'
-              ? 'bg-amber-500 text-black shadow-sm'
-              : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-zinc-400 hover:text-white'
+              ? 'bg-[var(--yellow)] text-black shadow-xs'
+              : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
           }`}
         >
           <span>All Alerts</span>
-          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/20 font-mono">
-            {totalAlertsCount}
-          </span>
+          <span className="opacity-75 font-mono">({totalAlertsCount})</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('gatepass')}
-          className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 ${
+          className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap tabular-nums ${
             activeTab === 'gatepass'
-              ? 'bg-amber-500 text-black shadow-sm'
-              : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-zinc-400 hover:text-white'
+              ? 'bg-[var(--yellow)] text-black shadow-xs'
+              : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
           }`}
         >
           <Clock size={13} />
-          <span>Gate Pass Required</span>
-          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/20 font-mono">
-            {undeliveredConfirmed.length}
-          </span>
+          <span>Gate Pass</span>
+          <span className="opacity-75 font-mono">({undeliveredConfirmed.length})</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('inquiries')}
-          className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 ${
+          className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap tabular-nums ${
             activeTab === 'inquiries'
-              ? 'bg-amber-500 text-black shadow-sm'
-              : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-zinc-400 hover:text-white'
+              ? 'bg-[var(--yellow)] text-black shadow-xs'
+              : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
           }`}
         >
           <Bell size={13} />
-          <span>Customer Inquiries</span>
-          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/20 font-mono">
-            {inquiries.length}
-          </span>
+          <span>Inquiries</span>
+          <span className="opacity-75 font-mono">({filteredInquiries.length})</span>
         </button>
 
         {lowStockAlerts.length > 0 && (
           <button
             type="button"
             onClick={() => setActiveTab('stock')}
-            className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 ${
+            className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap tabular-nums ${
               activeTab === 'stock'
-                ? 'bg-red-500 text-white shadow-sm'
-                : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-zinc-400 hover:text-white'
+                ? 'bg-rose-600 text-white shadow-xs'
+                : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
             }`}
           >
             <AlertTriangle size={13} />
             <span>Low Stock</span>
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/20 font-mono">
-              {lowStockAlerts.length}
-            </span>
+            <span className="opacity-80 font-mono">({lowStockAlerts.length})</span>
           </button>
         )}
 
@@ -240,17 +500,31 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('cheques')}
-            className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 ${
+            className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap tabular-nums ${
               activeTab === 'cheques'
-                ? 'bg-amber-500 text-black shadow-sm'
-                : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-zinc-400 hover:text-white'
+                ? 'bg-[var(--yellow)] text-black shadow-xs'
+                : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
             }`}
           >
             <CreditCard size={13} />
-            <span>Cheques & Banking</span>
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-rose-500 text-white font-mono font-bold">
-              {chequeAlerts.length}
-            </span>
+            <span>Cheques</span>
+            <span className="opacity-80 font-mono">({chequeAlerts.length})</span>
+          </button>
+        )}
+
+        {batchAlerts.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('batches')}
+            className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap tabular-nums ${
+              activeTab === 'batches'
+                ? 'bg-[var(--yellow)] text-black shadow-xs'
+                : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+            }`}
+          >
+            <Layers size={13} />
+            <span>Batch Watch</span>
+            <span className="opacity-80 font-mono">({batchAlerts.length})</span>
           </button>
         )}
       </div>
@@ -259,22 +533,91 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       <MobilePermissionsCard
         language={language}
         appState={state}
-        onNavigate={onNavigate}
+        onNavigate={onNavigate ? (v) => onNavigate(v) : undefined}
       />
+
+      {/* SECTION: PRODUCTION BATCH MARGIN & URGENCY WATCH */}
+      {(activeTab === 'all' || activeTab === 'batches') && batchAlerts.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider">
+            <span className="flex items-center gap-1.5">
+              <Layers size={14} />
+              <span className="tabular-nums">Batch Margin & Cheque Watch ({batchAlerts.length})</span>
+            </span>
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('batch_tracking')}
+                className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline flex items-center gap-1 font-sans cursor-pointer"
+              >
+                <span>Open Batch Dashboard</span>
+                <ArrowRight size={12} />
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {batchAlerts.slice(0, activeTab === 'batches' ? 30 : 4).map(alert => (
+              <div
+                key={alert.batchId}
+                className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 ${
+                  alert.severity === 'critical'
+                    ? 'bg-rose-500/10 border-rose-500/35'
+                    : 'bg-amber-500/10 border-amber-500/35'
+                }`}
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono font-bold text-sm text-[var(--text)]">
+                      {alert.batchId}
+                    </span>
+                    <span className="text-[11px] text-[var(--text-dim)] tabular-nums">
+                      {alert.orderCount} order{alert.orderCount > 1 ? 's' : ''} · {alert.totalUnits} pcs
+                    </span>
+                  </div>
+                  <div
+                    className={`text-[11px] font-semibold font-sans tabular-nums ${
+                      alert.severity === 'critical'
+                        ? 'text-rose-700 dark:text-rose-300'
+                        : 'text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    {alert.reason}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-dim)] tabular-nums">
+                    Sales: Rs {fmt(alert.totalValue)} · Cost: Rs {fmt(alert.totalCost)}
+                  </div>
+                </div>
+
+                {onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('batch_tracking', alert.batchId)}
+                    className="px-3 py-1.5 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] font-bold text-xs flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <span>Inspect</span>
+                    <ArrowRight size={12} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* SECTION: CHEQUES CLEARANCE & DISHONOUR ALERTS */}
       {(activeTab === 'all' || activeTab === 'cheques') && chequeAlerts.length > 0 && (
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between text-xs font-bold text-rose-400 uppercase tracking-wider">
+          <div className="flex items-center justify-between text-xs font-bold text-rose-700 dark:text-rose-400 uppercase tracking-wider">
             <span className="flex items-center gap-1.5">
               <CreditCard size={14} />
-              <span>Cheques Clearance & Dishonour Watch ({chequeAlerts.length})</span>
+              <span className="tabular-nums">Cheques Clearance & Dishonour Watch ({chequeAlerts.length})</span>
             </span>
             {onNavigate && (
               <button
                 type="button"
                 onClick={() => onNavigate('cheques')}
-                className="text-[10px] text-amber-400 hover:underline flex items-center gap-1 font-sans cursor-pointer"
+                className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline flex items-center gap-1 font-sans cursor-pointer"
               >
                 <span>Open Cheques Registry</span>
                 <ArrowRight size={12} />
@@ -288,90 +631,98 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               return (
                 <div
                   key={c.id}
-                  className={`p-3.5 rounded-2xl border text-xs flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs ${
+                  className={`p-3.5 rounded-2xl border text-xs flex flex-col md:flex-row md:items-center justify-between gap-3 ${
                     isBounced
-                      ? 'bg-rose-950/20 border-rose-500/40 text-rose-200'
-                      : 'bg-amber-950/20 border-amber-500/40 text-amber-200'
+                      ? 'bg-rose-500/10 border-rose-500/40'
+                      : 'bg-amber-500/10 border-amber-500/40'
                   }`}
                 >
                   <div className="flex items-start gap-3 min-w-0">
                     <div
                       className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                        isBounced ? 'bg-rose-500/20 text-rose-400' : 'bg-amber-500/20 text-amber-400'
+                        isBounced
+                          ? 'bg-rose-500/20 text-rose-700 dark:text-rose-400'
+                          : 'bg-amber-500/20 text-amber-700 dark:text-amber-400'
                       }`}
                     >
                       <CreditCard size={18} />
                     </div>
 
                     <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-sm text-white font-mono">
+                      <div className="flex items-center gap-2 flex-wrap tabular-nums">
+                        <span className="font-bold text-sm text-[var(--text)] font-mono">
                           Chq #{c.chequeNo} ({c.bankName || 'Bank'})
                         </span>
-                        <span className="font-mono font-bold text-amber-400">
+                        <span className="font-mono font-bold text-amber-700 dark:text-amber-400">
                           Rs {fmt(c.amount)}
                         </span>
-                        {isBounced ? (
-                          <span className="px-2 py-0.5 rounded-full bg-rose-500/30 text-rose-300 text-[10px] font-bold border border-rose-500/50">
-                            BOUNCED · REVERSAL POSTED
-                          </span>
-                        ) : c.status === 'overdue' ? (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-500/30 text-amber-300 text-[10px] font-bold border border-amber-500/50">
-                            OVERDUE BY {Math.abs(c.daysRemaining)} DAYS
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full bg-yellow-500/25 text-yellow-200 text-[10px] font-bold border border-yellow-400/50">
-                            {c.daysRemaining === 0 ? 'DUE TODAY' : `DUE IN ${c.daysRemaining} DAY${c.daysRemaining > 1 ? 'S' : ''}`}
-                          </span>
-                        )}
+                        <span
+                          className={`text-[10px] font-bold uppercase ${
+                            isBounced
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : c.status === 'overdue'
+                              ? 'text-amber-800 dark:text-amber-300'
+                              : 'text-amber-700 dark:text-yellow-300'
+                          }`}
+                        >
+                          {isBounced
+                            ? '· BOUNCED · REVERSAL POSTED'
+                            : c.status === 'overdue'
+                            ? `· OVERDUE BY ${Math.abs(c.daysRemaining)} DAYS`
+                            : c.daysRemaining === 0
+                            ? '· DUE TODAY'
+                            : `· DUE IN ${c.daysRemaining} DAY${c.daysRemaining > 1 ? 'S' : ''}`}
+                        </span>
                       </div>
 
-                      <div className="text-xs text-zinc-300 flex items-center gap-1.5 flex-wrap">
-                        <span className="text-zinc-400">Flow:</span>
-                        <strong className="text-emerald-400">{c.customerLedgerName || c.payerParty}</strong>
+                      <div className="text-xs text-[var(--text-dim)] flex items-center gap-1.5 flex-wrap">
+                        <span>Flow:</span>
+                        <strong className="text-emerald-700 dark:text-emerald-400">{c.customerLedgerName || c.payerParty}</strong>
                         {c.supplierName && (
                           <>
-                            <ArrowRight size={12} className="text-zinc-500" />
-                            <span className="text-zinc-400">Endorsed to:</span>
-                            <strong className="text-sky-400">{c.supplierName}</strong>
+                            <ArrowRight size={12} />
+                            <span>Endorsed to:</span>
+                            <strong className="text-sky-700 dark:text-sky-400">{c.supplierName}</strong>
                           </>
                         )}
-                        {c.batchId && (
-                          <span className="px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-mono">
+                        {c.batchId && onNavigate && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('batch_tracking', c.batchId)}
+                            className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 border border-sky-500/30 text-[10px] font-mono font-bold cursor-pointer"
+                            title="Inspect batch run"
+                          >
                             {c.batchId}
-                          </span>
+                          </button>
                         )}
                       </div>
 
                       {isBounced ? (
-                        <p className="text-[11px] text-rose-300/90 font-sans">
-                          Auto-reversal applied: Customer receivable was restored (they still owe you) and raw supplier payable was restored.
+                        <p className="text-[11px] text-rose-700 dark:text-rose-300 font-sans">
+                          Auto-reversal applied: Customer receivable and raw supplier payable were restored.
                         </p>
                       ) : (
-                        <p className="text-[11px] text-amber-300/80 font-sans">
+                        <p className="text-[11px] text-amber-800 dark:text-amber-300/90 font-sans tabular-nums">
                           Maturity date: {c.chequeDate}. Confirm whether this cheque cleared or bounced.
                         </p>
                       )}
                     </div>
                   </div>
 
-                  {/* Actions */}
-                  <div className="flex flex-wrap items-center gap-2 self-end md:self-center font-sans">
+                  <div className="flex flex-wrap items-center gap-2 self-end md:self-center font-sans shrink-0">
                     {!isBounced && (
                       <>
                         <button
                           type="button"
                           onClick={() => handleQuickChequeAction(c.chequeNo, 'cleared')}
-                          className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs cursor-pointer shadow-xs"
-                          title="Confirm cheque was cleared"
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer shadow-xs whitespace-nowrap"
                         >
                           Mark Cleared
                         </button>
                         <button
                           type="button"
                           onClick={() => handleQuickChequeAction(c.chequeNo, 'bounced')}
-                          className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer shadow-xs"
-                          title="Mark bounced and auto-reverse ledgers"
+                          className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer shadow-xs whitespace-nowrap"
                         >
                           Mark Bounced
                         </button>
@@ -382,7 +733,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onNavigate('cheques')}
-                        className="p-1.5 rounded-xl bg-zinc-800 text-zinc-300 hover:text-white hover:bg-zinc-700 cursor-pointer"
+                        className="p-1.5 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
                         title="View in Cheques Management"
                       >
                         <ExternalLink size={15} />
@@ -399,13 +750,13 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       {/* SECTION 1: ACTIONABLE GATE PASS REQUIRED CARDS */}
       {(activeTab === 'all' || activeTab === 'gatepass') && undeliveredConfirmed.length > 0 && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between text-xs font-bold text-amber-400 uppercase tracking-wider">
+          <div className="flex items-center justify-between text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider">
             <span className="flex items-center gap-1.5">
               <Clock size={14} />
-              <span>Gate Pass Required for Confirmed Orders ({undeliveredConfirmed.length})</span>
+              <span className="tabular-nums">Gate Pass Required ({undeliveredConfirmed.length})</span>
             </span>
-            <span className="text-[10px] text-zinc-400 lowercase">
-              upload delivery photo or bilty to solve
+            <span className="text-[10px] text-[var(--text-dim)] lowercase font-sans">
+              upload delivery photo or bilty to complete dispatch
             </span>
           </div>
 
@@ -413,12 +764,11 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
             {undeliveredConfirmed.map(u => (
               <div
                 key={u.id}
-                className="p-4 rounded-2xl bg-[var(--panel)] border border-amber-500/40 hover:border-amber-400 transition-all shadow-md space-y-3"
+                className="p-4 rounded-2xl bg-[var(--panel)] border border-amber-500/40 hover:border-amber-500 transition-all space-y-3"
               >
-                {/* Header Row */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--steel-line)] pb-2.5">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-black bg-amber-400 px-2.5 py-0.5 rounded-lg shadow-xs">
+                    <span className="font-mono text-xs font-bold text-black bg-[var(--yellow)] px-2.5 py-0.5 rounded-lg tabular-nums">
                       Order #{u.id}
                     </span>
                     <span className="font-bold text-sm text-[var(--text)] font-sans">
@@ -426,32 +776,27 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-xs tabular-nums">
                     <span className="text-[var(--text-dim)]">{u.date}</span>
-                    <span className="font-bold text-amber-400">{fmt(u.total)}</span>
+                    <span className="font-bold text-amber-700 dark:text-amber-400">{fmt(u.total)}</span>
                   </div>
                 </div>
 
-                {/* Body Row */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <div className="text-[var(--text)] font-sans line-clamp-1">
                       {u.itemsSummary || `${u.itemCount} items booked`}
                     </div>
-                    <div className="text-[11px] text-zinc-400 flex items-center gap-2 flex-wrap">
-                      <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 font-semibold">
-                        Awaiting Outward Gate Pass
-                      </span>
-                      <span>Requires signed delivery challan or vehicle pass</span>
+                    <div className="text-[11px] text-[var(--text-dim)] font-sans">
+                      Awaiting Outward Gate Pass · Requires signed delivery challan or vehicle pass
                     </div>
                   </div>
 
-                  {/* Action Buttons */}
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => setUploadTxn(u)}
-                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs flex items-center gap-1.5 transition active:scale-95 shadow cursor-pointer touch-manipulation"
+                      className="px-3.5 py-2 rounded-xl bg-[var(--yellow)] hover:brightness-105 text-black font-bold text-xs flex items-center gap-1.5 transition active:scale-95 shadow-xs cursor-pointer touch-manipulation whitespace-nowrap"
                     >
                       <UploadCloud size={14} />
                       <span>Attach Gate Pass</span>
@@ -460,7 +805,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleQuickBypassGatePass(u)}
-                      className="px-2.5 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-emerald-400 text-zinc-300 hover:text-emerald-400 text-xs font-semibold transition cursor-pointer"
+                      className="px-2.5 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-emerald-500 text-[var(--text-dim)] hover:text-emerald-700 dark:hover:text-emerald-400 text-xs font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
                       title="Mark delivery slip verified without photo"
                     >
                       <Check size={14} />
@@ -471,7 +816,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onNavigate('transactions')}
-                        className="p-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-zinc-400 hover:text-white transition cursor-pointer"
+                        className="p-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
                         title="View in Transactions view"
                       >
                         <ArrowRight size={14} />
@@ -488,25 +833,25 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       {/* SECTION 2: LOW STOCK INVENTORY ALERTS */}
       {(activeTab === 'all' || activeTab === 'stock') && lowStockAlerts.length > 0 && (
         <div className="space-y-2.5">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-red-400 uppercase tracking-wider">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-rose-700 dark:text-red-400 uppercase tracking-wider">
             <AlertTriangle size={14} />
-            <span>Critical Raw Material Inventory Warnings</span>
+            <span className="tabular-nums">Critical Raw Material Inventory Warnings ({lowStockAlerts.length})</span>
           </div>
 
           <div className="space-y-2">
-            {lowStockAlerts.map(l => (
+            {lowStockAlerts.map(({ item, level }) => (
               <div
-                key={l.name}
-                className="p-3.5 rounded-2xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs"
+                key={item.id || item.name}
+                className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-red-500/20 text-red-400 flex items-center justify-center shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-rose-500/20 text-rose-700 dark:text-red-400 flex items-center justify-center shrink-0">
                     <AlertTriangle size={16} />
                   </div>
-                  <div>
-                    <strong className="text-white text-sm font-sans block">{l.name}</strong>
-                    <span className="text-[11px] text-red-300/80">
-                      Balance: {((l.initialWeight || 0) + (l.weight || 0)).toFixed(1)} kg remaining (Below reorder threshold: {l.lowStockThreshold} kg)
+                  <div className="min-w-0">
+                    <strong className="text-[var(--text)] text-sm font-sans block truncate">{item.name}</strong>
+                    <span className="text-[11px] text-rose-700 dark:text-red-300 tabular-nums">
+                      Balance: {level.unitLabel === 'pcs' ? Math.round(level.available) : level.available.toFixed(1)} {level.unitLabel} remaining (Below reorder level: {level.threshold} {level.unitLabel})
                     </span>
                   </div>
                 </div>
@@ -515,7 +860,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate('raw_material')}
-                    className="px-3 py-1.5 rounded-xl bg-red-500 text-white font-bold text-xs uppercase hover:bg-red-400 transition cursor-pointer shrink-0 self-end sm:self-auto"
+                    className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs uppercase transition cursor-pointer shrink-0 self-end sm:self-auto whitespace-nowrap"
                   >
                     Order from Mill
                   </button>
@@ -529,83 +874,116 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       {/* SECTION 3: BUYER & WORKSHOP INQUIRIES */}
       {(activeTab === 'all' || activeTab === 'inquiries') && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between text-xs font-bold text-[var(--text-dim)] uppercase tracking-wider">
-            <span>Customer Phone Inquiries & Orders Log ({inquiries.length})</span>
-            <span className="text-[10px] text-zinc-500 lowercase">click resolve when completed</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--text-dim)] uppercase tracking-wider">
+            <span className="tabular-nums">Customer Phone Inquiries & Orders Log ({filteredInquiries.length})</span>
+            <div className="flex items-center gap-2 font-sans normal-case">
+              {openInquiriesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleResolveAllOpen}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                >
+                  Resolve All Open ({openInquiriesCount})
+                </button>
+              )}
+              {resolvedInquiriesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearResolvedInquiries}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-rose-600 dark:hover:text-rose-400 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Clear Resolved ({resolvedInquiriesCount})
+                </button>
+              )}
+            </div>
           </div>
 
-          {inquiries.length === 0 ? (
+          {filteredInquiries.length === 0 ? (
             <div className="text-center py-12 bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl text-[var(--text-dim)] text-xs space-y-1">
-              <p>No active customer inquiries logged.</p>
-              <p className="text-[10px] text-zinc-500">Tap "+ Add Inquiry" above to record customer phone calls or quotes.</p>
+              <p>{normalizedQuery ? 'No inquiries match your search filter.' : 'No active customer inquiries logged.'}</p>
+              <p className="text-[11px]">Tap "+ Add Inquiry" above to record customer phone calls or quotes.</p>
             </div>
           ) : (
             <div className="space-y-2.5">
-              {inquiries.map(inq => (
-                <div
-                  key={inq.id}
-                  className={`bg-[var(--panel)] border rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm transition-all ${
-                    inq.resolved
-                      ? 'opacity-60 border-[var(--steel-line)]'
-                      : 'border-[var(--steel-line)] hover:border-[var(--yellow)]'
-                  }`}
-                >
-                  <div className="flex items-start gap-3 min-w-0 flex-1">
-                    <div className="w-9 h-9 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-center text-[var(--yellow)] shrink-0">
-                      <Bell size={17} />
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-sm text-[var(--text)] font-sans">{inq.party}</span>
-                        <span className="text-xs text-amber-400 font-mono font-semibold">{inq.phone}</span>
-                        <span
-                          className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded-md ${
-                            inq.urgency === 'urgent'
-                              ? 'bg-red-500/20 text-red-400 border border-red-500/40'
-                              : inq.urgency === 'high'
-                              ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40'
-                              : 'bg-[var(--panel-raised)] text-[var(--text-dim)]'
-                          }`}
-                        >
-                          {inq.urgency}
-                        </span>
-                        {inq.resolved && (
-                          <span className="text-[10px] uppercase font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md flex items-center gap-1">
-                            <CheckCircle2 size={11} />
-                            <span>Resolved</span>
-                          </span>
-                        )}
+              {filteredInquiries.map(inq => {
+                const phoneDigits = (inq.phone || '').replace(/[^0-9+]/g, '');
+                return (
+                  <div
+                    key={inq.id}
+                    className={`bg-[var(--panel)] border rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 transition-all ${
+                      inq.resolved
+                        ? 'opacity-65 border-[var(--steel-line)]'
+                        : 'border-[var(--steel-line)] hover:border-[var(--yellow)]'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <div className="w-9 h-9 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-center text-amber-700 dark:text-[var(--yellow)] shrink-0">
+                        <Bell size={17} />
                       </div>
 
-                      <div className="text-xs text-zinc-200 mt-1 font-sans leading-relaxed">{inq.detail}</div>
-                      <div className="text-[10px] text-[var(--text-dim)] mt-1">Logged: {inq.date}</div>
-                    </div>
-                  </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-sm text-[var(--text)] font-sans">{inq.party}</span>
+                          {phoneDigits.length >= 7 ? (
+                            <a
+                              href={`tel:${phoneDigits}`}
+                              className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400 hover:underline font-mono font-semibold tabular-nums"
+                              title="Call customer"
+                            >
+                              <Phone size={11} />
+                              <span>{inq.phone}</span>
+                            </a>
+                          ) : (
+                            <span className="text-xs text-[var(--text-dim)] font-mono">{inq.phone}</span>
+                          )}
+                          <span
+                            className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded-md ${
+                              inq.urgency === 'urgent'
+                                ? 'bg-rose-500/15 text-rose-700 dark:text-red-400 border border-rose-500/35'
+                                : inq.urgency === 'high'
+                                ? 'bg-amber-500/15 text-amber-800 dark:text-amber-400 border border-amber-500/35'
+                                : 'bg-[var(--panel-raised)] text-[var(--text-dim)]'
+                            }`}
+                          >
+                            {inq.urgency}
+                          </span>
+                          {inq.resolved && (
+                            <span className="text-[10px] uppercase font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 rounded-md flex items-center gap-1">
+                              <CheckCircle2 size={11} />
+                              <span>Resolved</span>
+                            </span>
+                          )}
+                        </div>
 
-                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
-                    {!inq.resolved && (
+                        <div className="text-xs text-[var(--text)] mt-1 font-sans leading-relaxed">{inq.detail}</div>
+                        <div className="text-[10px] text-[var(--text-dim)] mt-1 tabular-nums">Logged: {inq.date}</div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+                      {!inq.resolved && (
+                        <button
+                          type="button"
+                          onClick={() => onResolveInquiry(inq.id)}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/45 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-400 text-xs font-bold uppercase transition cursor-pointer whitespace-nowrap"
+                        >
+                          <CheckCircle size={13} />
+                          <span>Resolve</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => onResolveInquiry(inq.id)}
-                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/50 hover:bg-emerald-500/30 text-emerald-400 text-xs font-bold uppercase transition cursor-pointer"
+                        onClick={() => onDeleteInquiry(inq.id)}
+                        className="p-1.5 rounded-xl border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-rose-600 dark:hover:text-red-400 hover:border-rose-400/50 transition cursor-pointer"
+                        title="Delete inquiry"
                       >
-                        <CheckCircle size={13} />
-                        <span>Resolve</span>
+                        <Trash2 size={14} />
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => onDeleteInquiry(inq.id)}
-                      className="p-1.5 rounded-xl border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-red-400 hover:border-red-400/50 transition cursor-pointer"
-                      title="Delete inquiry"
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -669,13 +1047,13 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setAddModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-white transition cursor-pointer"
+                  className="flex-1 py-2.5 rounded-xl border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 rounded-xl bg-[var(--yellow)] text-black font-bold uppercase text-xs shadow hover:bg-amber-400 transition cursor-pointer"
+                  className="flex-1 py-2.5 rounded-xl bg-[var(--yellow)] text-black font-bold uppercase text-xs shadow-xs hover:brightness-105 transition cursor-pointer"
                 >
                   Save Inquiry
                 </button>

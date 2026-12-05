@@ -14,6 +14,7 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { AppState, ChequeRecord, ChequeStatus, Inquiry, RawStockItem, Transaction } from '../types';
 import { extractAllCheques, normalizeChequeNo } from './chequeManager';
+import { computeBatchProfitabilityDataset } from './batchProfitability';
 import { fmt, dmyToISO, parseDMY } from './helpers';
 import {
   NotificationCategory,
@@ -21,6 +22,7 @@ import {
   PermissionStateStatus,
   getNotificationCategoryPrefs,
   getNotificationPermissionStatus,
+  getActiveNotificationMuteStatus,
   getCachedOfflineNotifications,
   clearCachedOfflineNotifications,
   sendNativeNotification,
@@ -144,6 +146,102 @@ function parseChequeDateLocal(raw?: string): Date | null {
   return dt;
 }
 
+export interface BatchAttentionAlert {
+  batchId: string;
+  orderCount: number;
+  totalUnits: number;
+  totalValue: number;
+  totalCost: number;
+  netProfit: number;
+  marginPercent: number;
+  urgentChequeCount: number;
+  severity: 'critical' | 'warning';
+  reason: string;
+}
+
+export function evaluateRawStockLevel(r: RawStockItem): {
+  isLow: boolean;
+  available: number;
+  threshold: number;
+  unitLabel: 'pcs' | 'kg';
+} {
+  const isPcs = r.unit === 'pcs' || (r.items !== undefined && r.weight === undefined);
+  const available = isPcs
+    ? Number(r.items ?? r.quantity ?? r.initialItems ?? r.initialQuantity ?? 0)
+    : Number(r.weight ?? r.initialWeight ?? 0);
+  const threshold = Number(r.lowStockThreshold ?? r.reorderLevel ?? 0);
+  return {
+    isLow: threshold > 0 && available <= threshold,
+    available,
+    threshold,
+    unitLabel: isPcs ? 'pcs' : 'kg'
+  };
+}
+
+export function computeBatchAttentionAlerts(state: AppState): BatchAttentionAlert[] {
+  const dataset = computeBatchProfitabilityDataset({
+    transactions: state.transactions || [],
+    products: state.products || [],
+    rawSuppliers: state.rawSuppliers || [],
+    rawStock: state.rawStock || [],
+    expenses: state.expenses || []
+  });
+  const cheques = extractAllCheques(state);
+  const urgentChequesByBatch = new Map<string, number>();
+
+  for (const chq of cheques) {
+    const isUrgent =
+      chq.status === 'bounced' ||
+      chq.status === 'overdue' ||
+      ((chq.status === 'pending' || chq.status === 'presented') &&
+        chq.daysRemaining >= 0 &&
+        chq.daysRemaining <= 3);
+    if (!isUrgent) continue;
+
+    const linked = new Set<string>([
+      ...(chq.batchId ? [chq.batchId] : []),
+      ...(chq.batchIds || [])
+    ]);
+    for (const bId of linked) {
+      urgentChequesByBatch.set(bId, (urgentChequesByBatch.get(bId) || 0) + 1);
+    }
+  }
+
+  const alerts: BatchAttentionAlert[] = [];
+  for (const summary of Object.values(dataset.byBatchId)) {
+    const urgentChequeCount = urgentChequesByBatch.get(summary.batchId) || 0;
+    const isLoss = summary.netProfit < 0;
+    const isThinMargin = summary.totalValue > 0 && summary.marginPercent < 8;
+
+    if (!isLoss && !isThinMargin && urgentChequeCount === 0) continue;
+
+    const reasons: string[] = [];
+    if (isLoss) reasons.push(`Loss Rs ${fmt(Math.abs(summary.netProfit))}`);
+    else if (isThinMargin) reasons.push(`Tight margin ${summary.marginPercent.toFixed(1)}%`);
+    if (urgentChequeCount > 0) {
+      reasons.push(`${urgentChequeCount} urgent cheque${urgentChequeCount > 1 ? 's' : ''}`);
+    }
+
+    alerts.push({
+      batchId: summary.batchId,
+      orderCount: summary.orderCount,
+      totalUnits: summary.totalUnits,
+      totalValue: summary.totalValue,
+      totalCost: summary.rawMaterialCost + summary.productionOverhead,
+      netProfit: summary.netProfit,
+      marginPercent: summary.marginPercent,
+      urgentChequeCount,
+      severity: isLoss || urgentChequeCount > 0 ? 'critical' : 'warning',
+      reason: reasons.join(' · ')
+    });
+  }
+
+  return alerts.sort((a, b) => {
+    if (a.severity !== b.severity) return a.severity === 'critical' ? -1 : 1;
+    return a.netProfit - b.netProfit;
+  });
+}
+
 /**
  * Compute live workshop alert counts across every category
  */
@@ -166,11 +264,7 @@ export function computeWorkshopAlertSummary(state: AppState): WorkshopAlertSumma
     (t) => t.confirmed && !t.receiptUrl && !t.gatePass && !t.gatePassVerified
   );
 
-  const lowStockItems = (state.rawStock || []).filter((r) => {
-    if (!r.lowStockThreshold) return false;
-    const avail = r.weight !== undefined ? r.weight : r.initialWeight || 0;
-    return avail <= r.lowStockThreshold;
-  });
+  const lowStockItems = (state.rawStock || []).filter((r) => evaluateRawStockLevel(r).isLow);
 
   const openInquiries = (state.inquiries || []).filter((i) => !i.resolved);
   const urgentInquiries = openInquiries.filter(
@@ -705,6 +799,10 @@ export async function evaluateAndDispatchWorkshopNotifications(
   scheduleNativeLockscreenReminders(state).catch(() => {});
 
   if (reason === 'going_hidden' && !prefs.offScreenDigest) {
+    return 0;
+  }
+
+  if (reason !== 'manual' && getActiveNotificationMuteStatus().muted) {
     return 0;
   }
 

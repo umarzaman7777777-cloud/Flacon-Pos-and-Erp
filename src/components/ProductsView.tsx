@@ -1,6 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Plus,
+  Minus,
   Edit2,
   Trash2,
   Search,
@@ -34,11 +35,14 @@ interface ProductsViewProps {
   rawStock?: RawStockItem[];
   rawSuppliers?: RawSupplier[];
   cart?: CartLine[];
+  nextTxnId?: string;
   productColors: string[];
   productSizes: string[];
   productWeights: string[];
   onSelectCategory?: (cat: string) => void;
   onAddToCart: (product: Product, color?: string, size?: string, initialQty?: number) => void;
+  onUpdateCartQty?: (id: number, delta: number, color?: string | null, size?: string | null) => void;
+  onScrollToCart?: () => void;
   onSaveProduct: (product: Product, id?: number) => void;
   onDeleteProduct: (id: number) => void;
 }
@@ -151,11 +155,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   rawStock = [],
   rawSuppliers = [],
   cart = [],
+  nextTxnId,
   productColors,
   productSizes,
   productWeights,
   onSelectCategory,
   onAddToCart,
+  onUpdateCartQty,
+  onScrollToCart,
   onSaveProduct,
   onDeleteProduct
 }) => {
@@ -166,6 +173,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [bomFilter, setBomFilter] = useState<BomFilter>('all');
   const [sortBy, setSortBy] = useState<CatalogSortKey>('name');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [tapAddQty, setTapAddQty] = useState<number>(() => {
+    try {
+      const saved = parseInt(localStorage.getItem('falcon_pos_tap_qty') || '1', 10);
+      return [1, 5, 10, 20].includes(saved) ? saved : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Modals
   const [modalOpen, setModalOpen] = useState(false);
@@ -197,6 +213,33 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const effectiveCat = activeCat !== undefined ? activeCat : localCat;
   const isUr = language === 'ur';
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('falcon_pos_tap_qty', String(tapAddQty));
+    } catch {
+      // ignore storage errors
+    }
+  }, [tapAddQty]);
+
+  useEffect(() => {
+    const handleSlashSearch = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
+      e.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener('keydown', handleSlashSearch);
+    return () => window.removeEventListener('keydown', handleSlashSearch);
+  }, []);
+
+  const cartSummary = useMemo(() => {
+    const qty = cart.reduce((s, l) => s + l.qty, 0);
+    const total = cart.reduce((s, l) => s + l.price * l.qty, 0);
+    return { qty, total };
+  }, [cart]);
 
   const handleCategoryChange = (cat: string) => {
     setLocalCat(cat);
@@ -953,28 +996,53 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             })}
           </div>
 
-          {/* Grid vs Price Table Toggle */}
-          <div className="flex items-center rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] p-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setViewMode('grid')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition ${
-                viewMode === 'grid' ? 'bg-[var(--yellow)] text-black font-bold' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
-              }`}
+          {/* Tap-Add Pack Multiplier + Grid vs Price Table Toggle */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div
+              className="flex items-center rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] p-0.5 shrink-0"
+              title="Units added per click on any product card or table row"
             >
-              <LayoutGrid size={12} />
-              <span>Cards</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('table')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition ${
-                viewMode === 'table' ? 'bg-[var(--yellow)] text-black font-bold' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
-              }`}
-            >
-              <Table2 size={12} />
-              <span>Rate Table</span>
-            </button>
+              <span className="px-2 text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)] hidden sm:inline">
+                Tap Add:
+              </span>
+              {[1, 5, 10, 20].map(q => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => setTapAddQty(q)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-mono font-bold tabular-nums cursor-pointer transition ${
+                    tapAddQty === q
+                      ? 'bg-[var(--yellow)] text-black'
+                      : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  +{q}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center rounded-lg border border-[var(--steel-line)] bg-[var(--panel-raised)] p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('grid')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition ${
+                  viewMode === 'grid' ? 'bg-[var(--yellow)] text-black font-bold' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                }`}
+              >
+                <LayoutGrid size={12} />
+                <span>Cards</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer transition ${
+                  viewMode === 'table' ? 'bg-[var(--yellow)] text-black font-bold' : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                }`}
+              >
+                <Table2 size={12} />
+                <span>Rate Table</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1024,21 +1092,31 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           <div className="relative sm:col-span-5">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
-              placeholder="Search name, size (18&quot;), colour, gauge, material..."
-              className="w-full pl-9 pr-8 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] placeholder:text-[var(--text-dim)] focus:border-[var(--yellow)] focus:outline-none"
+              onKeyDown={e => {
+                if (e.key === 'Escape' && searchTerm) {
+                  setSearchTerm('');
+                }
+              }}
+              placeholder="Search name, size (18&quot;), colour, gauge... (Press /)"
+              className="w-full pl-9 pr-12 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] placeholder:text-[var(--text-dim)] focus:border-[var(--yellow)] focus:outline-none"
             />
-            {searchTerm && (
+            {searchTerm ? (
               <button
                 type="button"
                 onClick={() => setSearchTerm('')}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
-                title="Clear search"
+                title="Clear search (Esc)"
               >
                 <X size={13} />
               </button>
+            ) : (
+              <kbd className="hidden sm:inline-flex items-center justify-center absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-mono text-[var(--text-dim)] bg-[var(--panel)] border border-[var(--steel-line)] rounded">
+                /
+              </kbd>
             )}
           </div>
 
@@ -1080,6 +1158,48 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             </select>
           </div>
         </div>
+
+        {/* Active POS Cart & Quick Filter Strip */}
+        {(cartSummary.qty > 0 || searchTerm || sizeFilter !== 'all' || finishFilter !== 'all' || bomFilter !== 'all') && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--steel-line)]/50 text-[11px] font-mono">
+            <div className="flex items-center gap-2 flex-wrap">
+              {(searchTerm || sizeFilter !== 'all' || finishFilter !== 'all' || bomFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm('');
+                    setSizeFilter('all');
+                    setFinishFilter('all');
+                    setBomFilter('all');
+                  }}
+                  className="px-2 py-1 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] hover:border-[var(--yellow)] flex items-center gap-1 cursor-pointer transition"
+                >
+                  <X size={11} />
+                  <span>Reset Filters ({filteredProducts.length} shown)</span>
+                </button>
+              )}
+              {tapAddQty > 1 && (
+                <span className="px-2 py-1 rounded-md bg-amber-500/12 border border-amber-500/30 text-amber-800 dark:text-amber-300 font-semibold tabular-nums">
+                  Bulk Tap Mode: +{tapAddQty} pcs per click
+                </span>
+              )}
+            </div>
+
+            {cartSummary.qty > 0 && onScrollToCart && (
+              <button
+                type="button"
+                onClick={onScrollToCart}
+                className="lg:hidden px-2.5 py-1 rounded-md bg-[var(--yellow)] text-black font-bold tabular-nums flex items-center gap-1.5 cursor-pointer"
+              >
+                <ShoppingCart size={12} />
+                <span>
+                  {nextTxnId ? `#${nextTxnId} · ` : ''}
+                  {cartSummary.qty} pcs · {fmt(cartSummary.total)}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Empty Search / Filter State */}
@@ -1129,12 +1249,17 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             const inCartQty = cartQtyById.get(p.id) || 0;
             const buildCap = stats?.buildableUnits;
             const marginPct = stats?.marginPercent ?? 0;
+            const exceedsCap = buildCap !== null && buildCap !== undefined && inCartQty > buildCap;
 
             return (
               <div
                 key={p.id}
-                onClick={() => onAddToCart(p)}
-                className="group relative bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] rounded-xl p-3.5 flex flex-col justify-between cursor-pointer transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.99]"
+                onClick={() => onAddToCart(p, undefined, undefined, tapAddQty)}
+                className={`group relative bg-[var(--panel)] border rounded-xl p-3.5 flex flex-col justify-between cursor-pointer transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.99] ${
+                  inCartQty > 0
+                    ? 'border-[var(--green)]/70 hover:border-[var(--yellow)]'
+                    : 'border-[var(--steel-line)] hover:border-[var(--yellow)]'
+                }`}
               >
                 {/* Top Action Bar */}
                 <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--steel-line)]/50">
@@ -1195,8 +1320,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
                 {/* Main Spec & Title */}
                 <div className="my-2.5 space-y-1.5 flex-1">
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)]">
-                    {p.cat || 'Rod (Ceiling)'}
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)]">
+                    <span className="truncate">{p.cat || 'Rod (Ceiling)'}</span>
+                    {exceedsCap && (
+                      <span className="text-[var(--red)] font-bold whitespace-nowrap shrink-0">
+                        Exceeds Raw Cap
+                      </span>
+                    )}
                   </div>
                   <h4 className="font-semibold text-sm text-[var(--text)] leading-snug line-clamp-2">
                     {p.name}
@@ -1211,7 +1341,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   </div>
                 </div>
 
-                {/* Footer: Price, Est Margin, Capacity & Cart State */}
+                {/* Footer: Price, Est Margin, Capacity & Cart Stepper */}
                 <div className="pt-2.5 border-t border-[var(--steel-line)]/60 space-y-1.5 font-mono">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="text-base font-bold tabular-nums text-[var(--yellow)]">
@@ -1232,10 +1362,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between text-[11px] tabular-nums">
-                    <span className="text-[var(--text-dim)]">
+                  <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                    <span className="text-[var(--text-dim)] truncate">
                       {buildCap !== null && buildCap !== undefined ? (
-                        <span className={buildCap < 25 ? 'text-[var(--red)] font-semibold' : ''}>
+                        <span className={buildCap < 25 || exceedsCap ? 'text-[var(--red)] font-semibold' : ''}>
                           Can build ~{buildCap} pcs
                         </span>
                       ) : (
@@ -1244,12 +1374,37 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     </span>
 
                     {inCartQty > 0 ? (
-                      <span className="text-[var(--green)] font-bold">
-                        In Cart: {inCartQty}
-                      </span>
+                      <div
+                        className="inline-flex items-center gap-1 bg-[var(--panel-raised)] border border-[var(--green)]/50 rounded-lg p-0.5 shrink-0"
+                        onClick={e => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateCartQty
+                              ? onUpdateCartQty(p.id, -tapAddQty, p.color || null, p.size || null)
+                              : onAddToCart(p, undefined, undefined, 1)
+                          }
+                          className="w-5 h-5 rounded flex items-center justify-center text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel)] cursor-pointer"
+                          title={`Decrease by ${tapAddQty}`}
+                        >
+                          <Minus size={11} />
+                        </button>
+                        <span className="px-1.5 text-[11px] font-bold text-[var(--green)] tabular-nums">
+                          {inCartQty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onAddToCart(p, undefined, undefined, tapAddQty)}
+                          className="w-5 h-5 rounded flex items-center justify-center text-[var(--text-dim)] hover:text-[var(--yellow)] hover:bg-[var(--panel)] cursor-pointer"
+                          title={`Add +${tapAddQty}`}
+                        >
+                          <Plus size={11} />
+                        </button>
+                      </div>
                     ) : (
-                      <span className="text-[var(--text-dim)] group-hover:text-[var(--yellow)] transition font-semibold">
-                        + Add to Order
+                      <span className="text-[var(--text-dim)] group-hover:text-[var(--yellow)] transition font-semibold whitespace-nowrap shrink-0">
+                        + Add {tapAddQty > 1 ? `${tapAddQty} pcs` : 'to Order'}
                       </span>
                     )}
                   </div>
@@ -1298,16 +1453,41 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   return (
                     <tr
                       key={p.id}
-                      onClick={() => onAddToCart(p)}
-                      className="hover:bg-[var(--panel-raised)]/50 cursor-pointer transition-colors"
+                      onClick={() => onAddToCart(p, undefined, undefined, tapAddQty)}
+                      className={`hover:bg-[var(--panel-raised)]/50 cursor-pointer transition-colors ${
+                        inCartQty > 0 ? 'bg-[var(--green)]/5' : ''
+                      }`}
                     >
                       <td className="py-2.5 px-3" data-label="Model / Category" data-card-role="primary">
                         <div className="font-sans font-semibold text-xs text-[var(--text)]">{p.name}</div>
-                        <div className="text-[10px] text-[var(--text-dim)]">
-                          {p.cat || 'Rod (Ceiling)'}
+                        <div className="text-[10px] text-[var(--text-dim)] flex items-center gap-2 flex-wrap mt-0.5">
+                          <span>{p.cat || 'Rod (Ceiling)'}</span>
                           {inCartQty > 0 && (
-                            <span className="ml-2 text-[var(--green)] font-bold tabular-nums">
-                              · In Cart: {inCartQty}
+                            <span
+                              className="inline-flex items-center gap-1 bg-[var(--panel-raised)] border border-[var(--green)]/40 rounded px-1 py-0.5 tabular-nums"
+                              onClick={e => e.stopPropagation()}
+                            >
+                              {onUpdateCartQty && (
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateCartQty(p.id, -tapAddQty, p.color || null, p.size || null)}
+                                  className="hover:text-[var(--text)] cursor-pointer"
+                                  title={`-${tapAddQty}`}
+                                >
+                                  <Minus size={10} />
+                                </button>
+                              )}
+                              <span className="text-[var(--green)] font-bold">
+                                In Cart: {inCartQty}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => onAddToCart(p, undefined, undefined, tapAddQty)}
+                                className="hover:text-[var(--yellow)] cursor-pointer"
+                                title={`+${tapAddQty}`}
+                              >
+                                <Plus size={10} />
+                              </button>
                             </span>
                           )}
                         </div>

@@ -114,13 +114,19 @@ export type OverviewQuickActionId =
   | 'inward_pipe'
   | 'daily_expense'
   | 'customer_khata'
-  | 'labour_wages';
+  | 'labour_wages'
+  | 'batch_tracking';
+
+export type BackgroundStyle = 'blueprint' | 'steel_mesh' | 'radial_glow' | 'clean_matte';
+export type BackgroundIntensity = 'subtle' | 'balanced' | 'vivid';
 
 export interface VisualSettings {
   theme: ThemeMode;
   logoTheme: LogoTheme;
   showBlueprintGrid?: boolean;
   blueprintGridScale?: number; // Minor division scale in pixels (10px - 80px, default 20px)
+  backgroundStyle?: BackgroundStyle;
+  backgroundIntensity?: BackgroundIntensity;
   density?: 'comfortable' | 'compact';
   fontSize?: 'small' | 'normal' | 'large';
   reduceMotion?: boolean;

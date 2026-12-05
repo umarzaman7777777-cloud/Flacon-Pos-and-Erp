@@ -671,6 +671,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       logoTheme: 'amber',
       showBlueprintGrid: true,
       blueprintGridScale: 20,
+      backgroundStyle: 'blueprint',
+      backgroundIntensity: 'balanced',
       density: 'comfortable',
       fontSize: 'normal',
       reduceMotion: false,
@@ -813,6 +815,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return Layers;
       case 'labour_wages':
         return Users;
+      case 'batch_tracking':
+        return Layers;
     }
   };
 
@@ -1708,6 +1712,97 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <span className="text-xs truncate">{lt.name}</span>
                         </div>
                         {isSelected && <Check size={14} className="text-[var(--yellow)] shrink-0 ml-1" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* App Background Style & Surface Ambience */}
+              <div className="p-4 rounded-xl border border-[var(--steel-line)] bg-[var(--panel-raised)] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-bold text-xs sm:text-sm text-[var(--text)]">
+                      App & Lockscreen Background Ambience
+                    </h3>
+                    <p className="text-[11px] text-[var(--text-dim)] mt-0.5">
+                      Choose the surface texture shown behind workspaces, ledgers, and the login screen.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] p-0.5 text-[11px] font-mono">
+                    {(['subtle', 'balanced', 'vivid'] as const).map(lvl => {
+                      const activeInt = (visualSettings.backgroundIntensity || 'balanced') === lvl;
+                      return (
+                        <button
+                          key={lvl}
+                          type="button"
+                          onClick={() => onUpdateVisualSettings({ backgroundIntensity: lvl })}
+                          className={`px-2 py-1 rounded-md capitalize transition cursor-pointer ${
+                            activeInt
+                              ? 'bg-[var(--yellow)] text-black font-bold'
+                              : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {lvl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {[
+                    {
+                      id: 'blueprint' as const,
+                      title: 'CAD Blueprint',
+                      desc: 'Drafting pitch grid & technical rulers',
+                      previewCls: 'blueprint-grid-overlay'
+                    },
+                    {
+                      id: 'steel_mesh' as const,
+                      title: 'Workshop Mesh',
+                      desc: 'Fine micro-dot & diagonal steel weave',
+                      previewCls: 'bg-overlay-steel'
+                    },
+                    {
+                      id: 'radial_glow' as const,
+                      title: 'Accent Horizon',
+                      desc: 'Soft radial aura tinted to your emblem',
+                      previewCls: 'bg-overlay-gradient'
+                    },
+                    {
+                      id: 'clean_matte' as const,
+                      title: 'Crisp Matte',
+                      desc: 'Zero-distraction solid workshop canvas',
+                      previewCls: 'bg-style-clean-matte'
+                    }
+                  ].map(opt => {
+                    const currentBg = visualSettings.backgroundStyle || (visualSettings.showBlueprintGrid === false ? 'clean_matte' : 'blueprint');
+                    const active = currentBg === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateVisualSettings({
+                            backgroundStyle: opt.id,
+                            showBlueprintGrid: opt.id === 'blueprint'
+                          })
+                        }
+                        className={`relative overflow-hidden rounded-xl border p-3 text-left transition cursor-pointer flex flex-col justify-between min-h-[82px] bg-[var(--bg)] ${
+                          active
+                            ? 'border-[var(--yellow)] ring-1 ring-[var(--yellow)]/40 shadow-sm'
+                            : 'border-[var(--steel-line)] hover:border-[var(--text-dim)]'
+                        }`}
+                      >
+                        <div className={`absolute inset-0 pointer-events-none opacity-85 ${opt.previewCls}`} />
+                        <div className="relative z-10 flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold text-[var(--text)]">{opt.title}</span>
+                          {active && <Check size={13} className="text-[var(--yellow)] shrink-0" />}
+                        </div>
+                        <span className="relative z-10 text-[10px] text-[var(--text-dim)] leading-snug mt-1">
+                          {opt.desc}
+                        </span>
                       </button>
                     );
                   })}

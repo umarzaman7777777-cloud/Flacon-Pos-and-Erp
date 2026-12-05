@@ -19,6 +19,8 @@ import {
   Recycle,
   RotateCcw,
   Search,
+  TrendingDown,
+  TrendingUp,
   Undo2,
   Users
 } from 'lucide-react';
@@ -121,6 +123,14 @@ interface BatchRunSummary {
   goodUnitsProduced: number;
   materialUtilizationPercent: number;
   utilizationBasis: 'weight' | 'yield';
+  totalTransactionValue: number;
+  collectedTransactionValue: number;
+  realizedRawMaterialCost: number;
+  rawCostSource: 'ledger' | 'recipe';
+  realizedProductionOverhead: number;
+  overheadSource: 'ledger' | 'standard' | 'hybrid';
+  realizedProfit: number;
+  realizedMarginPercent: number;
   estimatedNetProfit: number;
   estimatedMarginPercent: number;
   totalLedgerEntries: number;
@@ -208,6 +218,8 @@ export const BatchTrackingDashboardView: React.FC<BatchTrackingDashboardViewProp
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [profitFilter, setProfitFilter] = useState<'all' | 'profitable' | 'loss'>('all');
+  const [profitSortBy, setProfitSortBy] = useState<'profit_desc' | 'profit_asc' | 'value_desc' | 'latest'>('profit_desc');
   const [printNotice, setPrintNotice] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
 
   useEffect(() => {
@@ -664,6 +676,14 @@ export const BatchTrackingDashboardView: React.FC<BatchTrackingDashboardViewProp
           goodUnitsProduced: 0,
           materialUtilizationPercent: 0,
           utilizationBasis: 'yield',
+          totalTransactionValue: 0,
+          collectedTransactionValue: 0,
+          realizedRawMaterialCost: 0,
+          rawCostSource: 'recipe',
+          realizedProductionOverhead: 0,
+          overheadSource: 'standard',
+          realizedProfit: 0,
+          realizedMarginPercent: 0,
           estimatedNetProfit: 0,
           estimatedMarginPercent: 0,
           totalLedgerEntries: 0,
@@ -698,6 +718,14 @@ export const BatchTrackingDashboardView: React.FC<BatchTrackingDashboardViewProp
         run.gateVerifiedCount += 1;
       }
       run.bookedRevenue += Number(txn.total) || 0;
+      if (txn.paid) {
+        run.collectedTransactionValue += Number(txn.total) || 0;
+      } else {
+        const paidOnTxn = (state.customerPayments || [])
+          .filter(p => p.txnId === txn.id)
+          .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+        run.collectedTransactionValue += Math.min(Number(txn.total) || 0, paidOnTxn);
+      }
       run.bookedUnits += Math.max(0, Number(txn.itemCount) || 0);
 
       // Accumulate theoretical finished pipe/material kg per transaction
@@ -806,14 +834,24 @@ export const BatchTrackingDashboardView: React.FC<BatchTrackingDashboardViewProp
       });
     });
 
-    // Finalize total cost, produced qty, utilization %, net profit & parties array
+    // Finalize total cost, produced qty, utilization %, realized profit & parties array
     batchMap.forEach((run, key) => {
       run.parties = Array.from(partyTracker.get(key) || []);
+      const matchingProfSummaries = Object.values(profitabilityDataset.byBatchId).filter(
+        b => normalizeBatchKey(b.batchId) === run.batchId
+      );
       const profSummary =
-        profitabilityDataset.byBatchId[run.batchId] ||
-        Object.values(profitabilityDataset.byBatchId).find(
-          b => normalizeBatchKey(b.batchId) === run.batchId
-        );
+        matchingProfSummaries.length > 0
+          ? matchingProfSummaries.reduce(
+              (acc, b) => ({
+                totalValue: acc.totalValue + b.totalValue,
+                rawMaterialCost: acc.rawMaterialCost + b.rawMaterialCost,
+                productionOverhead: acc.productionOverhead + b.productionOverhead,
+                netProfit: acc.netProfit + b.netProfit
+              }),
+              { totalValue: 0, rawMaterialCost: 0, productionOverhead: 0, netProfit: 0 }
+            )
+          : null;
 
       const producedQty = Math.max(run.bookedUnits, run.labourOutputUnits, run.paintReceived);
       const defectUnits = run.paintRejected + run.returnUnits;
@@ -821,6 +859,7 @@ export const BatchTrackingDashboardView: React.FC<BatchTrackingDashboardViewProp
 
       const hasLedgerRaw = run.rawMaterialCost > 0;
       const hasLedgerLabour = run.labourCost > 0;
+      const hasLedgerPaint = run.paintCost > 0;
       const effMaterialCost = hasLedgerRaw
         ? run.rawMaterialCost
         : profSummary?.rawMaterialCost || 0;
@@ -859,14 +898,36 @@ export const BatchTrackingDashboardView: React.FC<BatchTrackingDashboardViewProp
         run.utilizationBasis = 'yield';
       }
 
-      if (profSummary) {
-        run.estimatedNetProfit = profSummary.netProfit;
-        run.estimatedMarginPercent = profSummary.marginPercent;
-      } else {
-        const rev = run.bookedRevenue > 0 ? run.bookedRevenue : run.customerDebit;
-        run.estimatedNetProfit = rev - run.totalBatchCost + run.scrapRecovered;
-        run.estimatedMarginPercent = rev > 0 ? (run.estimatedNetProfit / rev) * 100 : 0;
-      }
+      // Realized Profit per batch:
+      // Total Transaction Value - Raw Material Costs - Production Overhead
+      const txValue = profSummary ? profSummary.totalValue : run.bookedRevenue;
+      const realizedRaw = hasLedgerRaw ? run.rawMaterialCost : profSummary?.rawMaterialCost || 0;
+      const realizedOvh =
+        hasLedgerLabour && hasLedgerPaint
+          ? run.labourCost + run.paintCost
+          : hasLedgerLabour
+          ? run.labourCost + run.paintCost
+          : hasLedgerPaint
+          ? (profSummary?.productionOverhead || 0) + run.paintCost
+          : profSummary?.productionOverhead || 0;
+      const realizedProfit = txValue - realizedRaw - realizedOvh;
+      const realizedMargin = txValue > 0 ? (realizedProfit / txValue) * 100 : 0;
+
+      run.totalTransactionValue = txValue;
+      run.realizedRawMaterialCost = realizedRaw;
+      run.rawCostSource = hasLedgerRaw ? 'ledger' : 'recipe';
+      run.realizedProductionOverhead = realizedOvh;
+      run.overheadSource =
+        hasLedgerLabour && hasLedgerPaint
+          ? 'ledger'
+          : hasLedgerLabour || hasLedgerPaint
+          ? 'hybrid'
+          : 'standard';
+      run.realizedProfit = realizedProfit;
+      run.realizedMarginPercent = realizedMargin;
+
+      run.estimatedNetProfit = realizedProfit;
+      run.estimatedMarginPercent = realizedMargin;
     });
 
     const sortedRuns = Array.from(batchMap.values()).sort((a, b) => {
@@ -1185,11 +1246,102 @@ export const BatchTrackingDashboardView: React.FC<BatchTrackingDashboardViewProp
     };
   }, [activeRun, filteredRuns]);
 
+  const realizedProfitSummary = useMemo(() => {
+    const baseRuns = activeRun ? [activeRun] : filteredRuns;
+    const totalTransactionValue = baseRuns.reduce((s, r) => s + r.totalTransactionValue, 0);
+    const collectedTransactionValue = baseRuns.reduce((s, r) => s + r.collectedTransactionValue, 0);
+    const totalRawMaterialCosts = baseRuns.reduce((s, r) => s + r.realizedRawMaterialCost, 0);
+    const totalProductionOverhead = baseRuns.reduce((s, r) => s + r.realizedProductionOverhead, 0);
+    const totalRealizedProfit = totalTransactionValue - totalRawMaterialCosts - totalProductionOverhead;
+    const realizedMarginPercent =
+      totalTransactionValue > 0 ? (totalRealizedProfit / totalTransactionValue) * 100 : 0;
+
+    const profitableCount = baseRuns.filter(r => r.realizedProfit >= 0 && r.totalTransactionValue > 0).length;
+    const lossCount = baseRuns.filter(r => r.realizedProfit < 0).length;
+
+    const filteredProfitRuns = baseRuns
+      .filter(r => {
+        if (profitFilter === 'profitable') return r.realizedProfit >= 0 && r.totalTransactionValue > 0;
+        if (profitFilter === 'loss') return r.realizedProfit < 0;
+        return true;
+      })
+      .slice()
+      .sort((a, b) => {
+        if (profitSortBy === 'profit_desc') return b.realizedProfit - a.realizedProfit;
+        if (profitSortBy === 'profit_asc') return a.realizedProfit - b.realizedProfit;
+        if (profitSortBy === 'value_desc') return b.totalTransactionValue - a.totalTransactionValue;
+        return b.latestDateMs - a.latestDateMs;
+      });
+
+    const displayedTransactionValue = filteredProfitRuns.reduce((s, r) => s + r.totalTransactionValue, 0);
+    const displayedRawMaterialCosts = filteredProfitRuns.reduce((s, r) => s + r.realizedRawMaterialCost, 0);
+    const displayedProductionOverhead = filteredProfitRuns.reduce((s, r) => s + r.realizedProductionOverhead, 0);
+    const displayedRealizedProfit =
+      displayedTransactionValue - displayedRawMaterialCosts - displayedProductionOverhead;
+    const displayedMarginPercent =
+      displayedTransactionValue > 0 ? (displayedRealizedProfit / displayedTransactionValue) * 100 : 0;
+
+    return {
+      scopeLabel: activeRun ? activeRun.batchId : `${baseRuns.length} Filtered Batches`,
+      totalCount: baseRuns.length,
+      profitableCount,
+      lossCount,
+      totalTransactionValue,
+      collectedTransactionValue,
+      totalRawMaterialCosts,
+      totalProductionOverhead,
+      totalRealizedProfit,
+      realizedMarginPercent,
+      rows: filteredProfitRuns,
+      displayedTransactionValue,
+      displayedRawMaterialCosts,
+      displayedProductionOverhead,
+      displayedRealizedProfit,
+      displayedMarginPercent
+    };
+  }, [activeRun, filteredRuns, profitFilter, profitSortBy]);
+
   const handleResetFilters = () => {
     setSelectedBatchId('all');
     setSearchQuery('');
     setSourceFilter('all');
     setStatusFilter('all');
+    setProfitFilter('all');
+  };
+
+  const handleExportRealizedProfitCSV = () => {
+    const headers = [
+      'Batch ID',
+      'Orders',
+      'Units (pcs)',
+      'Total Transaction Value (Rs)',
+      'Collected Cash (Rs)',
+      'Raw Material Costs (Rs)',
+      'Raw Cost Source',
+      'Production Overhead (Rs)',
+      'Overhead Source',
+      'Realized Profit (Rs)',
+      'Realized Margin (%)'
+    ];
+    const rows: (string | number)[][] = realizedProfitSummary.rows.map(r => [
+      r.batchId,
+      r.transactionCount,
+      r.totalQuantityProduced,
+      Math.round(r.totalTransactionValue),
+      Math.round(r.collectedTransactionValue),
+      Math.round(r.realizedRawMaterialCost),
+      r.rawCostSource === 'ledger' ? 'Ledger Actual' : 'BOM Recipe',
+      Math.round(r.realizedProductionOverhead),
+      r.overheadSource === 'ledger' ? 'Ledger Actual' : r.overheadSource === 'hybrid' ? 'Ledger + Est.' : 'Standard Overhead',
+      Math.round(r.realizedProfit),
+      Number(r.realizedMarginPercent.toFixed(1))
+    ]);
+    downloadCSV(
+      `falcon_batch_realized_profit_${selectedBatchId === 'all' ? 'all' : selectedBatchId.toLowerCase()}`,
+      headers,
+      rows,
+      `Tx Value: ${fmt(realizedProfitSummary.displayedTransactionValue)} | Raw Material: ${fmt(realizedProfitSummary.displayedRawMaterialCosts)} | Overhead: ${fmt(realizedProfitSummary.displayedProductionOverhead)} | Realized Profit: ${fmt(realizedProfitSummary.displayedRealizedProfit)}`
+    );
   };
 
   const handleJumpToEntryModule = (entry: UnifiedBatchLedgerEntry) => {
@@ -1583,7 +1735,7 @@ export const BatchTrackingDashboardView: React.FC<BatchTrackingDashboardViewProp
 
         <div className="col-span-2 lg:col-span-1 bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3.5 min-w-0">
           <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-dim)] truncate">
-            Est. Net Profit & Risk
+            Realized Net Profit
           </div>
           <div
             className={`mt-1 text-base sm:text-lg font-bold font-mono tabular-nums ${
@@ -1593,9 +1745,356 @@ export const BatchTrackingDashboardView: React.FC<BatchTrackingDashboardViewProp
             {fmt(kpiMetrics.netProfit)}
           </div>
           <div className="mt-1 text-[11px] text-[var(--text-dim)] tabular-nums">
-            {kpiMetrics.marginPercent.toFixed(1)}% margin · Raw {fmt(kpiMetrics.rawMaterialCost)}
+            {kpiMetrics.marginPercent.toFixed(1)}% margin · Raw {fmt(realizedProfitSummary.totalRawMaterialCosts)}
             {kpiMetrics.alertCount > 0 ? ` · ${kpiMetrics.alertCount} alerts` : ''}
           </div>
+        </div>
+      </div>
+
+      {/* Realized Profit Per Batch Summary View */}
+      <div
+        id="batch-realized-profit-summary"
+        className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl overflow-hidden"
+      >
+        <div className="p-3.5 sm:p-4 border-b border-[var(--steel-line)] bg-[var(--panel-raised)]/50 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <div
+              className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                realizedProfitSummary.totalRealizedProfit >= 0
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-[var(--green)]'
+                  : 'bg-red-500/15 border-red-500/30 text-[var(--red)]'
+              }`}
+            >
+              {realizedProfitSummary.totalRealizedProfit >= 0 ? (
+                <TrendingUp size={16} />
+              ) : (
+                <TrendingDown size={16} />
+              )}
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-[var(--text)] leading-tight">
+                Realized Profit Summary (Per Batch)
+              </h2>
+              <div className="text-[11px] text-[var(--text-dim)] mt-0.5">
+                Transaction Value − Raw Material Costs − Production Overhead · Scope:{' '}
+                <span className="font-mono font-semibold text-[var(--yellow)]">
+                  {realizedProfitSummary.scopeLabel}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Profit Filter */}
+            <div className="inline-flex p-0.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[11px]">
+              {(
+                [
+                  { id: 'all', label: `All (${realizedProfitSummary.totalCount})` },
+                  { id: 'profitable', label: `Profit (${realizedProfitSummary.profitableCount})` },
+                  { id: 'loss', label: `Loss (${realizedProfitSummary.lossCount})` }
+                ] as const
+              ).map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setProfitFilter(opt.id)}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    profitFilter === opt.id
+                      ? 'bg-[var(--yellow)] text-black font-bold'
+                      : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Sort Selector */}
+            <select
+              value={profitSortBy}
+              onChange={e =>
+                setProfitSortBy(
+                  e.target.value as 'profit_desc' | 'profit_asc' | 'value_desc' | 'latest'
+                )
+              }
+              aria-label="Sort batches by realized profit"
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[11px] font-semibold text-[var(--text)] focus:outline-none focus:border-[var(--yellow)]"
+            >
+              <option value="profit_desc">Highest Realized Profit</option>
+              <option value="profit_asc">Lowest / Loss First</option>
+              <option value="value_desc">Highest Transaction Value</option>
+              <option value="latest">Latest Activity</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={handleExportRealizedProfitCSV}
+              disabled={realizedProfitSummary.rows.length === 0}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[11px] font-semibold text-[var(--text)] hover:border-[var(--yellow)] disabled:opacity-45 transition inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download size={12} />
+              <span>Profit CSV</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Equation Strip: Total Transaction Value - Raw Material Costs - Production Overhead = Realized Profit */}
+        <div className="p-3.5 sm:p-4 grid grid-cols-2 lg:grid-cols-4 gap-2.5 border-b border-[var(--steel-line)] bg-[var(--panel-raised)]/20">
+          <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-3 min-w-0">
+            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+              Total Transaction Value
+            </div>
+            <div className="mt-1 text-base sm:text-lg font-bold font-mono text-[var(--text)] tabular-nums">
+              {fmt(realizedProfitSummary.totalTransactionValue)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-dim)] tabular-nums">
+              Paid {fmt(realizedProfitSummary.collectedTransactionValue)} ·{' '}
+              {realizedProfitSummary.totalCount}{' '}
+              {realizedProfitSummary.totalCount === 1 ? 'batch' : 'batches'}
+            </div>
+          </div>
+
+          <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-3 min-w-0">
+            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+              − Raw Material Costs
+            </div>
+            <div className="mt-1 text-base sm:text-lg font-bold font-mono text-emerald-400 tabular-nums">
+              {fmt(realizedProfitSummary.totalRawMaterialCosts)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-dim)] tabular-nums">
+              {realizedProfitSummary.totalTransactionValue > 0
+                ? `${(
+                    (realizedProfitSummary.totalRawMaterialCosts /
+                      realizedProfitSummary.totalTransactionValue) *
+                    100
+                  ).toFixed(1)}% of transaction value`
+                : 'BOM & supplier material spend'}
+            </div>
+          </div>
+
+          <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-3 min-w-0">
+            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+              − Production Overhead
+            </div>
+            <div className="mt-1 text-base sm:text-lg font-bold font-mono text-sky-400 tabular-nums">
+              {fmt(realizedProfitSummary.totalProductionOverhead)}
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-dim)] tabular-nums">
+              {realizedProfitSummary.totalTransactionValue > 0
+                ? `${(
+                    (realizedProfitSummary.totalProductionOverhead /
+                      realizedProfitSummary.totalTransactionValue) *
+                    100
+                  ).toFixed(1)}% of transaction value`
+                : 'Labour, coating & utilities'}
+            </div>
+          </div>
+
+          <div
+            className={`rounded-xl p-3 min-w-0 border ${
+              realizedProfitSummary.totalRealizedProfit >= 0
+                ? 'bg-emerald-500/10 border-emerald-500/35'
+                : 'bg-red-500/10 border-red-500/35'
+            }`}
+          >
+            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-dim)] font-bold">
+              = Realized Profit
+            </div>
+            <div
+              className={`mt-1 text-base sm:text-lg font-bold font-mono tabular-nums ${
+                realizedProfitSummary.totalRealizedProfit >= 0
+                  ? 'text-[var(--green)]'
+                  : 'text-[var(--red)]'
+              }`}
+            >
+              {realizedProfitSummary.totalRealizedProfit >= 0 ? '+' : '-'}
+              {fmt(Math.abs(realizedProfitSummary.totalRealizedProfit))}
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-dim)] tabular-nums font-semibold">
+              {realizedProfitSummary.realizedMarginPercent.toFixed(1)}% realized margin
+            </div>
+          </div>
+        </div>
+
+        {/* Per-Batch Realized Profit Breakdown Table (Mobile Cards + Desktop Table) */}
+        <div className="max-h-[420px] overflow-auto overscroll-contain ledger-scroll-container ledger-card-shell">
+          <table className="w-full text-xs text-left ledger-responsive-table">
+            <thead className="bg-[var(--panel-raised)] text-[var(--text-dim)] font-mono text-[10px] uppercase border-b border-[var(--steel-line)] sticky top-0 z-10">
+              <tr>
+                <th className="px-3.5 py-2.5">Batch ID &amp; Orders</th>
+                <th className="px-3.5 py-2.5 text-right">Transaction Value</th>
+                <th className="px-3.5 py-2.5 text-right">− Raw Material</th>
+                <th className="px-3.5 py-2.5 text-right">− Prod. Overhead</th>
+                <th className="px-3.5 py-2.5 text-right">= Realized Profit</th>
+                <th className="px-3.5 py-2.5 text-right">Margin &amp; Yield</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--steel-line)]">
+              {realizedProfitSummary.rows.length === 0 ? (
+                <tr className="ledger-empty-row">
+                  <td colSpan={6} className="px-4 py-8 text-center text-[var(--text-dim)]">
+                    No batches matched the selected profit filter.
+                  </td>
+                </tr>
+              ) : (
+                realizedProfitSummary.rows.map(run => {
+                  const isPos = run.realizedProfit >= 0;
+                  const profitPerPc =
+                    run.totalQuantityProduced > 0
+                      ? run.realizedProfit / run.totalQuantityProduced
+                      : 0;
+                  const clampedMarginBar = Math.max(0, Math.min(100, Math.abs(run.realizedMarginPercent)));
+                  const isSelected = selectedBatchId === run.batchId;
+
+                  return (
+                    <tr
+                      key={`prof-${run.batchId}`}
+                      className={`hover:bg-[var(--panel-raised)]/45 transition ${
+                        isSelected ? 'bg-[var(--yellow)]/5' : ''
+                      }`}
+                    >
+                      <td data-card-role="primary" className="px-3.5 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBatchId(run.batchId)}
+                          className="font-mono font-bold text-[var(--yellow)] hover:underline cursor-pointer text-left"
+                        >
+                          {run.batchId}
+                        </button>
+                        <div className="text-[11px] text-[var(--text-dim)] mt-0.5 tabular-nums">
+                          {run.transactionCount} {run.transactionCount === 1 ? 'order' : 'orders'} ·{' '}
+                          {run.totalQuantityProduced.toLocaleString()} pcs
+                        </div>
+                      </td>
+
+                      <td
+                        data-label="Transaction Value"
+                        data-card-role="metric"
+                        className="px-3.5 py-2.5 text-right font-mono tabular-nums"
+                      >
+                        <div className="font-bold text-[var(--text)]">
+                          {fmt(run.totalTransactionValue)}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-dim)]">
+                          Paid {fmt(run.collectedTransactionValue)}
+                        </div>
+                      </td>
+
+                      <td
+                        data-label="Raw Material"
+                        data-card-role="metric"
+                        className="px-3.5 py-2.5 text-right font-mono tabular-nums"
+                      >
+                        <div className="font-semibold text-emerald-400">
+                          {fmt(run.realizedRawMaterialCost)}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-dim)]">
+                          {run.rawCostSource === 'ledger' ? 'Ledger Actual' : 'BOM Recipe'}
+                        </div>
+                      </td>
+
+                      <td
+                        data-label="Prod. Overhead"
+                        data-card-role="metric"
+                        className="px-3.5 py-2.5 text-right font-mono tabular-nums"
+                      >
+                        <div className="font-semibold text-sky-400">
+                          {fmt(run.realizedProductionOverhead)}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-dim)]">
+                          {run.overheadSource === 'ledger'
+                            ? 'Ledger Actual'
+                            : run.overheadSource === 'hybrid'
+                            ? 'Ledger + Est.'
+                            : 'Std Overhead'}
+                        </div>
+                      </td>
+
+                      <td
+                        data-label="Realized Profit"
+                        data-card-role="metric"
+                        className="px-3.5 py-2.5 text-right font-mono tabular-nums"
+                      >
+                        <div
+                          className={`font-bold ${
+                            isPos ? 'text-[var(--green)]' : 'text-[var(--red)]'
+                          }`}
+                        >
+                          {isPos ? '+' : '-'}
+                          {fmt(Math.abs(run.realizedProfit))}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-dim)]">
+                          {run.totalQuantityProduced > 0
+                            ? `${profitPerPc >= 0 ? '+' : '-'}${fmtUnitCost(Math.abs(profitPerPc))}/pc`
+                            : 'No output qty'}
+                        </div>
+                      </td>
+
+                      <td
+                        data-label="Margin"
+                        data-card-role="metric"
+                        className="px-3.5 py-2.5 text-right font-mono tabular-nums"
+                      >
+                        <div
+                          className={`font-bold ${
+                            run.totalTransactionValue === 0
+                              ? 'text-[var(--text-dim)]'
+                              : isPos
+                              ? 'text-[var(--green)]'
+                              : 'text-[var(--red)]'
+                          }`}
+                        >
+                          {run.totalTransactionValue > 0
+                            ? `${run.realizedMarginPercent.toFixed(1)}%`
+                            : 'Unbilled'}
+                        </div>
+                        <div className="w-20 ml-auto mt-1 h-1.5 rounded-full bg-[var(--panel-raised)] border border-[var(--steel-line)] overflow-hidden">
+                          <div
+                            className={`h-full ${
+                              isPos ? 'bg-[var(--green)]' : 'bg-[var(--red)]'
+                            }`}
+                            style={{ width: `${clampedMarginBar}%` }}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+            {realizedProfitSummary.rows.length > 1 && (
+              <tfoot className="bg-[var(--panel-raised)] border-t border-[var(--steel-line)] font-mono text-xs font-bold tabular-nums">
+                <tr>
+                  <td data-label="Scope" className="px-3.5 py-2.5 text-[var(--text)]">
+                    Total ({realizedProfitSummary.rows.length} batches)
+                  </td>
+                  <td data-label="Transaction Value" className="px-3.5 py-2.5 text-right text-[var(--text)]">
+                    {fmt(realizedProfitSummary.displayedTransactionValue)}
+                  </td>
+                  <td data-label="Raw Material" className="px-3.5 py-2.5 text-right text-emerald-400">
+                    {fmt(realizedProfitSummary.displayedRawMaterialCosts)}
+                  </td>
+                  <td data-label="Prod. Overhead" className="px-3.5 py-2.5 text-right text-sky-400">
+                    {fmt(realizedProfitSummary.displayedProductionOverhead)}
+                  </td>
+                  <td
+                    data-label="Realized Profit"
+                    className={`px-3.5 py-2.5 text-right ${
+                      realizedProfitSummary.displayedRealizedProfit >= 0
+                        ? 'text-[var(--green)]'
+                        : 'text-[var(--red)]'
+                    }`}
+                  >
+                    {realizedProfitSummary.displayedRealizedProfit >= 0 ? '+' : '-'}
+                    {fmt(Math.abs(realizedProfitSummary.displayedRealizedProfit))}
+                  </td>
+                  <td data-label="Margin" className="px-3.5 py-2.5 text-right text-[var(--text)]">
+                    {realizedProfitSummary.displayedMarginPercent.toFixed(1)}%
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
         </div>
       </div>
 

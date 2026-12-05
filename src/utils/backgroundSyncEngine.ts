@@ -19,6 +19,8 @@ import { refreshGoogleWorkspaceTokenSilently } from './googleAuthHelper';
 
 const QUEUE_STORAGE_KEY = 'falcon_pending_sync_queue';
 
+export const SYNC_ENGINE_EVENT = 'falcon-bg-sync-updated';
+
 export type SyncTaskType = 'SHEETS_FULL_SYNC' | 'SHEETS_TXN_SYNC' | 'DRIVE_BACKUP';
 
 export interface SyncTask {
@@ -29,11 +31,32 @@ export interface SyncTask {
   retries: number;
   status: 'pending' | 'syncing' | 'failed';
   lastError?: string;
+  nextRetryAt?: number;
+}
+
+export interface BackgroundSyncSummary {
+  total: number;
+  pending: number;
+  failed: number;
+  syncing: number;
+  isFlushing: boolean;
+  isOnline: boolean;
 }
 
 let isFlushing = false;
 let stateGetter: (() => AppState) | null = null;
 let engineInitialized = false;
+
+function notifyBgSyncUpdated(queue?: SyncTask[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(SYNC_ENGINE_EVENT, {
+        detail: queue ?? getPendingSyncQueue()
+      })
+    );
+  } catch {}
+}
 
 /**
  * Retrieve the persistent pending sync queue
@@ -49,12 +72,26 @@ export function getPendingSyncQueue(): SyncTask[] {
   }
 }
 
+export function getBackgroundSyncSummary(): BackgroundSyncSummary {
+  const queue = getPendingSyncQueue();
+  return {
+    total: queue.length,
+    pending: queue.filter(t => t.status === 'pending').length,
+    failed: queue.filter(t => t.status === 'failed').length,
+    syncing: queue.filter(t => t.status === 'syncing').length,
+    isFlushing,
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true
+  };
+}
+
 /**
  * Save the pending sync queue to persistent storage
  */
 export async function savePendingSyncQueue(queue: SyncTask[]): Promise<void> {
   try {
-    await setPersistent(QUEUE_STORAGE_KEY, JSON.stringify(queue.slice(0, 50)));
+    const trimmed = queue.slice(0, 50);
+    await setPersistent(QUEUE_STORAGE_KEY, JSON.stringify(trimmed));
+    notifyBgSyncUpdated(trimmed);
   } catch (err) {
     console.warn('[SyncEngine] Failed to save queue:', err);
   }
@@ -66,12 +103,17 @@ export async function savePendingSyncQueue(queue: SyncTask[]): Promise<void> {
 export async function enqueueSyncTask(type: SyncTaskType, payload?: any): Promise<void> {
   const queue = getPendingSyncQueue();
 
-  // Deduplicate full sync or drive backup tasks if already pending
+  // Deduplicate full sync or drive backup tasks if already queued/waiting retry
   if (type === 'SHEETS_FULL_SYNC' || type === 'DRIVE_BACKUP') {
-    const existing = queue.find(t => t.type === type && t.status === 'pending');
+    const existing = queue.find(t => t.type === type && (t.status === 'pending' || t.status === 'failed'));
     if (existing) {
       existing.createdAt = new Date().toISOString();
+      existing.status = 'pending';
+      existing.nextRetryAt = 0;
       await savePendingSyncQueue(queue);
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        flushSyncQueue().catch(() => {});
+      }
       return;
     }
   }
@@ -82,7 +124,8 @@ export async function enqueueSyncTask(type: SyncTaskType, payload?: any): Promis
     payload,
     createdAt: new Date().toISOString(),
     retries: 0,
-    status: 'pending'
+    status: 'pending',
+    nextRetryAt: 0
   };
 
   queue.push(newTask);
@@ -98,9 +141,12 @@ export async function enqueueSyncTask(type: SyncTaskType, payload?: any): Promis
 }
 
 /**
- * Process all pending sync tasks
+ * Process pending sync tasks with exponential retry backoff (never silently drops failed tasks)
  */
-export async function flushSyncQueue(customState?: AppState): Promise<number> {
+export async function flushSyncQueue(
+  customState?: AppState,
+  options?: { ignoreBackoff?: boolean }
+): Promise<number> {
   if (isFlushing) return 0;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
 
@@ -108,12 +154,20 @@ export async function flushSyncQueue(customState?: AppState): Promise<number> {
   if (queue.length === 0) return 0;
 
   isFlushing = true;
+  notifyBgSyncUpdated(queue);
   let processedCount = 0;
   const remainingQueue: SyncTask[] = [];
+  const now = Date.now();
 
   const appState = customState || (stateGetter ? stateGetter() : null);
 
   for (const task of queue) {
+    // Respect exponential backoff cooldown unless explicitly retried
+    if (!options?.ignoreBackoff && task.nextRetryAt && task.nextRetryAt > now) {
+      remainingQueue.push(task);
+      continue;
+    }
+
     try {
       if (task.type === 'SHEETS_FULL_SYNC') {
         const token = getStoredSheetsToken();
@@ -123,6 +177,11 @@ export async function flushSyncQueue(customState?: AppState): Promise<number> {
           processedCount++;
           continue;
         }
+        task.lastError = !token?.token
+          ? 'Google Sheets sign-in paused'
+          : !spreadsheetId
+          ? 'No spreadsheet linked yet'
+          : 'Workspace state loading';
       } else if (task.type === 'SHEETS_TXN_SYNC') {
         const token = getStoredSheetsToken();
         const spreadsheetId = getStoredSpreadsheetId();
@@ -132,10 +191,16 @@ export async function flushSyncQueue(customState?: AppState): Promise<number> {
           processedCount++;
           continue;
         }
+        task.lastError = !token?.token ? 'Google Sheets sign-in paused' : 'Pending workspace link';
       } else if (task.type === 'DRIVE_BACKUP') {
         const driveToken = getStoredDriveToken();
         if (driveToken?.token && appState) {
-          const { jsonString, filename } = getDatabaseJSONString(appState, driveToken.userEmail || 'umarzaman7777777@gmail.com', 'mobile_terminal', true);
+          const { jsonString, filename } = getDatabaseJSONString(
+            appState,
+            driveToken.userEmail || 'umarzaman7777777@gmail.com',
+            'mobile_terminal',
+            true
+          );
           await uploadBackupToGoogleDrive(driveToken.token, {
             fileName: filename,
             fileContent: jsonString,
@@ -146,37 +211,59 @@ export async function flushSyncQueue(customState?: AppState): Promise<number> {
           processedCount++;
           continue;
         }
+        task.lastError = 'Google Drive sign-in paused';
       }
 
-      // If requirements were not met or task couldn't complete yet, keep in queue
+      // Requirements not yet ready (e.g. token renewing): apply gentle backoff and retain task
       task.retries += 1;
-      if (task.retries < 5) {
-        remainingQueue.push(task);
-      }
+      const delayMs = Math.min(10 * 60 * 1000, 15000 * Math.pow(2, Math.min(task.retries, 5)));
+      task.nextRetryAt = Date.now() + delayMs;
+      task.status = task.retries >= 5 ? 'failed' : 'pending';
+      remainingQueue.push(task);
     } catch (err: any) {
       console.warn(`[SyncEngine] Error executing task ${task.id}:`, err?.message || err);
       const errMsg = String(err?.message || err || '');
-      // If error was an expired token or 401, trigger silent background renewal
       if (errMsg.includes('401') || errMsg.includes('token') || errMsg.includes('UNAUTHENTICATED')) {
         refreshGoogleWorkspaceTokenSilently().catch(() => {});
       }
       task.retries += 1;
       task.status = 'failed';
-      task.lastError = errMsg;
-      if (task.retries < 5) {
-        remainingQueue.push(task);
-      }
+      task.lastError = errMsg || 'Network or API error';
+      const delayMs = Math.min(10 * 60 * 1000, 20000 * Math.pow(2, Math.min(task.retries, 5)));
+      task.nextRetryAt = Date.now() + delayMs;
+      remainingQueue.push(task);
     }
   }
 
-  await savePendingSyncQueue(remainingQueue);
   isFlushing = false;
+  await savePendingSyncQueue(remainingQueue);
 
   if (processedCount > 0) {
     notifyWorkspaceSyncUpdated();
   }
 
   return processedCount;
+}
+
+/**
+ * Reset backoff cooldowns on all pending/failed tasks and immediately attempt sync
+ */
+export async function retryFailedSyncTasks(customState?: AppState): Promise<number> {
+  const queue = getPendingSyncQueue().map(task => ({
+    ...task,
+    status: 'pending' as const,
+    nextRetryAt: 0,
+    retries: Math.min(task.retries, 2)
+  }));
+  await savePendingSyncQueue(queue);
+  return await flushSyncQueue(customState, { ignoreBackoff: true });
+}
+
+/**
+ * Clear all queued background sync tasks
+ */
+export async function clearAllSyncTasks(): Promise<void> {
+  await savePendingSyncQueue([]);
 }
 
 /**
@@ -204,9 +291,9 @@ function tryRegisterServiceWorkerSync() {
  * 1. App backgrounding (@capacitor/app) -> flushes pending items before process sleep
  * 2. App resuming (@capacitor/app) -> flushes pending items upon return
  * 3. Page visibility change (document.visibilityState === 'hidden')
- * 4. Window beforeunload & pagehide
+ * 4. Window focus, beforeunload & pagehide
  * 5. Window online event
- * 6. Periodic interval timer
+ * 6. Periodic interval timer & proactive silent token renewal
  */
 export function initBackgroundSyncEngine(getState: () => AppState): () => void {
   if (engineInitialized) {
@@ -218,11 +305,9 @@ export function initBackgroundSyncEngine(getState: () => AppState): () => void {
 
   console.info('[SyncEngine] Initializing Continuous Background Sync Engine...');
 
-  // 1. Capacitor Native App State Changes (Background / Foreground transition)
   let appStateListenerRemove: (() => void) | null = null;
 
   const handleForegroundResume = async () => {
-    console.info('[SyncEngine] App resumed to foreground: checking sync queue and workspace status...');
     try {
       const { autoSyncWorkspaceFromCloud } = await import('./persistentStorage');
       await autoSyncWorkspaceFromCloud();
@@ -236,8 +321,6 @@ export function initBackgroundSyncEngine(getState: () => AppState): () => void {
     if (Capacitor.isNativePlatform()) {
       App.addListener('appStateChange', ({ isActive }) => {
         if (!isActive) {
-          // App moving to background: immediately flush all queued items
-          console.info('[SyncEngine] App moving to background: flushing sync queue...');
           flushSyncQueue(getState()).catch(e => console.warn('[SyncEngine] Background flush error:', e));
         } else {
           handleForegroundResume();
@@ -250,7 +333,6 @@ export function initBackgroundSyncEngine(getState: () => AppState): () => void {
     console.warn('[SyncEngine] App listener error:', err);
   }
 
-  // 2. Page Visibility Listener (Web & WebView tab hiding and reopening)
   const handleVisibilityChange = () => {
     if (document.visibilityState === 'hidden') {
       flushSyncQueue(getState()).catch(() => {});
@@ -260,26 +342,23 @@ export function initBackgroundSyncEngine(getState: () => AppState): () => void {
   };
   document.addEventListener('visibilitychange', handleVisibilityChange);
 
-  // 3. Window Focus Listener (Returning from other apps or popup tabs)
-  window.addEventListener('focus', () => {
+  const handleWindowFocus = () => {
     handleForegroundResume();
-  });
+  };
+  window.addEventListener('focus', handleWindowFocus);
 
-  // 3. Online & Network Recovery Listener
   const handleOnline = () => {
     console.info('[SyncEngine] Network connection restored: flushing sync queue...');
-    flushSyncQueue(getState()).catch(() => {});
+    flushSyncQueue(getState(), { ignoreBackoff: true }).catch(() => {});
   };
   window.addEventListener('online', handleOnline);
 
-  // 4. Page Unload / Hide Listeners
   const handlePageHide = () => {
     flushSyncQueue(getState()).catch(() => {});
   };
   window.addEventListener('pagehide', handlePageHide);
   window.addEventListener('beforeunload', handlePageHide);
 
-  // 5. Periodic Background Interval (Every 25 seconds for queue flush)
   const intervalId = setInterval(() => {
     const queue = getPendingSyncQueue();
     if (queue.length > 0 && typeof navigator !== 'undefined' && navigator.onLine) {
@@ -287,26 +366,25 @@ export function initBackgroundSyncEngine(getState: () => AppState): () => void {
     }
   }, 25000);
 
-  // 6. Proactive Background Token Renewal (Every 35 minutes)
-  // Keeps Google Workspace access continuously active without 1-hour expiration or 2FA prompts
   const tokenRefreshIntervalId = setInterval(() => {
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       refreshGoogleWorkspaceTokenSilently().catch(() => {});
     }
   }, 35 * 60 * 1000);
 
-  // 7. Initial flush on boot
-  setTimeout(() => {
+  const bootTimer = setTimeout(() => {
     flushSyncQueue(getState()).catch(() => {});
   }, 2000);
 
   return () => {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('focus', handleWindowFocus);
     window.removeEventListener('online', handleOnline);
     window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('beforeunload', handlePageHide);
     clearInterval(intervalId);
     clearInterval(tokenRefreshIntervalId);
+    clearTimeout(bootTimer);
     if (appStateListenerRemove) appStateListenerRemove();
     engineInitialized = false;
   };

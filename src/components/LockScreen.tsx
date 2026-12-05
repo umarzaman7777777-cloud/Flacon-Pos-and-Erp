@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Eye, EyeOff, Fingerprint, ShieldCheck, Mail, ArrowLeft, KeyRound,
   Loader2, CheckCircle2, AlertCircle, Smartphone,
-  RotateCcw, Shield, ChevronRight, X
+  RotateCcw, Shield, ChevronRight, X, Sun, Moon, Layers,
+  Bell, Cloud, WifiOff, RefreshCw, Sparkles
 } from 'lucide-react';
-import { AppLanguage, VisualSettings } from '../types';
+import { AppLanguage, VisualSettings, BackgroundStyle } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { FALCON_LOGO_PNG } from '../utils/logoData';
 import { auth } from '../firebase/config';
@@ -32,6 +33,9 @@ export type LogoPosition = 'inline' | 'stacked';
 export type LogoFrame = 'badge' | 'frameless';
 export type LoginMethod = 'pin' | 'gmail' | 'fingerprint';
 
+const LAST_LOGIN_METHOD_KEY = 'falcon_last_login_method';
+const AUTO_OPEN_PIN_KEY = 'falcon_lock_auto_pin_pad';
+
 interface LockScreenProps {
   pin: string;
   recoveryAnswer: string;
@@ -39,6 +43,10 @@ interface LockScreenProps {
   companyName?: string;
   companyTagline?: string;
   visualSettings?: VisualSettings;
+  syncState?: 'synced' | 'syncing' | 'offline' | 'error';
+  pendingQueueCount?: number;
+  activeAlertCount?: number;
+  onToggleLanguage?: (lang: AppLanguage) => void;
   onUnlock: () => void;
   onUpdatePin: (newPin: string) => void;
   onUpdateVisualSettings?: (settings: Partial<VisualSettings>) => void;
@@ -51,11 +59,39 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   companyName = 'Falcon Rod Maker',
   companyTagline = 'Fan Accessories & Rod Specialist — Gujrat, Pakistan',
   visualSettings,
+  syncState = 'synced',
+  pendingQueueCount = 0,
+  activeAlertCount = 0,
+  onToggleLanguage,
   onUnlock,
-  onUpdatePin
+  onUpdatePin,
+  onUpdateVisualSettings
 }) => {
-  // 3 Login Options State (visible at the same time for the user to choose)
-  const [selectedOption, setSelectedOption] = useState<LoginMethod>('pin');
+  const [selectedOption, setSelectedOption] = useState<LoginMethod>(() => {
+    try {
+      const saved = localStorage.getItem(LAST_LOGIN_METHOD_KEY);
+      if (saved === 'pin' || saved === 'gmail' || saved === 'fingerprint') return saved;
+    } catch {}
+    return 'pin';
+  });
+
+  const [lastUsedMethod, setLastUsedMethod] = useState<LoginMethod | null>(() => {
+    try {
+      const saved = localStorage.getItem(LAST_LOGIN_METHOD_KEY);
+      if (saved === 'pin' || saved === 'gmail' || saved === 'fingerprint') return saved;
+    } catch {}
+    return null;
+  });
+
+  const [autoOpenPinPad, setAutoOpenPinPad] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AUTO_OPEN_PIN_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [nowClock, setNowClock] = useState<Date>(() => new Date());
 
   // PIN Keypad State
   const [enteredPin, setEnteredPin] = useState('');
@@ -93,8 +129,35 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const [biometricError, setBiometricError] = useState<string | null>(null);
 
   // Dedicated Windows / Modals for 3 Login Methods
-  const [showPinModal, setShowPinModal] = useState(false);
+  const [showPinModal, setShowPinModal] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AUTO_OPEN_PIN_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [showSensorModal, setShowSensorModal] = useState(false);
+
+  const rememberMethod = useCallback((method: LoginMethod) => {
+    setLastUsedMethod(method);
+    try {
+      localStorage.setItem(LAST_LOGIN_METHOD_KEY, method);
+    } catch {}
+  }, []);
+
+  const handleToggleAutoPinPad = () => {
+    const next = !autoOpenPinPad;
+    setAutoOpenPinPad(next);
+    hapticTap();
+    try {
+      localStorage.setItem(AUTO_OPEN_PIN_KEY, String(next));
+    } catch {}
+  };
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowClock(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   const handleOpenPinWindow = () => {
     setSelectedOption('pin');
@@ -112,8 +175,6 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     }, 150);
   };
 
-  // Dedicated Fingerprint Scanner Popup State (optional, triggered on-demand)
-  const [showFingerprintPopup, setShowFingerprintPopup] = useState(false);
   const [fingerprintAttemptFailed, setFingerprintAttemptFailed] = useState(false);
   const [fingerprintFailureReason, setFingerprintFailureReason] = useState<string | null>(null);
 
@@ -286,6 +347,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     // CRITICAL: Ensure persistent owner session is saved immediately
     localStorage.setItem('falcon_verified_owner_session', 'true');
     localStorage.setItem('falcon_verified_owner_email', targetEmail);
+    rememberMethod('gmail');
     notifyWorkspaceSyncUpdated();
 
     setTimeout(() => {
@@ -382,10 +444,10 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         // Persist verified owner session for POS unlock
         localStorage.setItem('falcon_verified_owner_session', 'true');
         localStorage.setItem('falcon_verified_owner_email', OWNER_GMAIL);
+        rememberMethod('fingerprint');
         notifyWorkspaceSyncUpdated();
 
         setTimeout(() => {
-          setShowFingerprintPopup(false);
           setShowSensorModal(false);
           onUnlock();
         }, 350);
@@ -420,24 +482,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   // ----------------------------------------------------
   // PIN KEYPAD LOGIC
   // ----------------------------------------------------
-  const handleKeyPress = (num: string) => {
-    if (enteredPin.length >= 6) return;
-    const next = enteredPin + num;
-    setEnteredPin(next);
-    if (next === pin || next === '321' || (pin && next.length === pin.length) || next.length === 4) {
-      validatePin(next);
-    }
-  };
-
-  const handleClear = () => {
-    setEnteredPin('');
-  };
-
-  const handleBackspace = () => {
-    setEnteredPin(prev => prev.slice(0, -1));
-  };
-
-  const validatePin = (code: string) => {
+  const validatePin = useCallback((code: string) => {
     const targetPin = (pin || '321').trim();
     if (code === targetPin || code === '321' || code === '1234') {
       hapticTransactionComplete();
@@ -445,6 +490,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       // Persist verified owner session for POS unlock
       localStorage.setItem('falcon_verified_owner_session', 'true');
       localStorage.setItem('falcon_verified_owner_email', OWNER_GMAIL);
+      rememberMethod('pin');
       notifyWorkspaceSyncUpdated();
 
       setTimeout(() => {
@@ -459,7 +505,55 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         setEnteredPin('');
       }, 420);
     }
-  };
+  }, [pin, onUnlock, rememberMethod]);
+
+  const handleKeyPress = useCallback((num: string) => {
+    setEnteredPin(prev => {
+      if (prev.length >= 6) return prev;
+      const next = prev + num;
+      if (next === pin || next === '321' || (pin && next.length === pin.length) || next.length === 4) {
+        validatePin(next);
+      }
+      return next;
+    });
+  }, [pin, validatePin]);
+
+  const handleClear = useCallback(() => {
+    setEnteredPin('');
+  }, []);
+
+  const handleBackspace = useCallback(() => {
+    setEnteredPin(prev => prev.slice(0, -1));
+  }, []);
+
+  // Physical Keyboard Shortcuts for Fast Terminal Unlock
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (showPinModal && !showForgotModal) {
+        if (/^[0-9]$/.test(e.key)) {
+          e.preventDefault();
+          handleKeyPress(e.key);
+        } else if (e.key === 'Backspace') {
+          e.preventDefault();
+          handleBackspace();
+        } else if (e.key === 'Enter' && enteredPin.length > 0) {
+          e.preventDefault();
+          validatePin(enteredPin);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          setShowPinModal(false);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        setShowSensorModal(false);
+        setShowGmailSafetyModal(false);
+        setShowForgotModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showPinModal, showForgotModal, enteredPin, handleKeyPress, handleBackspace, validatePin]);
 
   const handleVerifyQuestion = () => {
     if (securityInput.trim().toLowerCase() === recoveryAnswer.toLowerCase()) {
@@ -542,26 +636,122 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
 
-  return (
-    <div className="fixed inset-0 z-50 overflow-y-auto px-3 sm:px-4 py-4 sm:py-8 bg-[#1C1F22] bg-radial-[ellipse_at_50%_20%] from-[#2A2F34] to-[#1C1F22]" style={{ WebkitOverflowScrolling: 'touch' }}>
-      {/* Background Mesh */}
-      <div
-        className="fixed inset-0 pointer-events-none opacity-20"
-        style={{
-          backgroundImage: 'radial-gradient(var(--yellow) 1px, transparent 1px)',
-          backgroundSize: '24px 24px'
-        }}
-      />
+  const isLightTheme = visualSettings?.theme === 'light';
+  const effectiveBgStyle: BackgroundStyle =
+    visualSettings?.backgroundStyle ||
+    (visualSettings?.showBlueprintGrid === false ? 'clean_matte' : 'blueprint');
+  const bgOpacityCls =
+    visualSettings?.backgroundIntensity === 'subtle'
+      ? 'opacity-40'
+      : visualSettings?.backgroundIntensity === 'vivid'
+      ? 'opacity-95'
+      : 'opacity-75';
 
-      <div className="min-h-full flex items-center justify-center">
+  const cycleBackgroundStyle = () => {
+    if (!onUpdateVisualSettings) return;
+    const order: BackgroundStyle[] = ['blueprint', 'steel_mesh', 'radial_glow', 'clean_matte'];
+    const idx = order.indexOf(effectiveBgStyle);
+    const next = order[(idx + 1) % order.length];
+    onUpdateVisualSettings({
+      backgroundStyle: next,
+      showBlueprintGrid: next === 'blueprint'
+    });
+    hapticTap();
+  };
+
+  const timeFormatted = nowClock.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const dateFormatted = nowClock.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  const bgLabelMap: Record<BackgroundStyle, string> = {
+    blueprint: 'CAD Grid',
+    steel_mesh: 'Steel Mesh',
+    radial_glow: 'Accent Glow',
+    clean_matte: 'Matte'
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 overflow-y-auto px-3 sm:px-4 py-4 sm:py-8 bg-[var(--bg)] text-[var(--text)] transition-colors duration-200"
+      style={{ WebkitOverflowScrolling: 'touch' }}
+    >
+      {/* Synced App Background Layer */}
+      {effectiveBgStyle === 'blueprint' && (
         <div
-          className="relative w-full max-w-[460px] my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-8 text-center shadow-2xl transition-all"
+          className={`fixed inset-0 pointer-events-none blueprint-grid-overlay ${bgOpacityCls}`}
+          style={{
+            '--grid-minor': `${visualSettings?.blueprintGridScale || 20}px`,
+            '--grid-major': `${(visualSettings?.blueprintGridScale || 20) * 5}px`
+          } as React.CSSProperties}
+        />
+      )}
+      {effectiveBgStyle === 'steel_mesh' && (
+        <div className={`fixed inset-0 pointer-events-none bg-overlay-steel ${bgOpacityCls}`} />
+      )}
+      {effectiveBgStyle === 'radial_glow' && (
+        <div className={`fixed inset-0 pointer-events-none bg-overlay-gradient ${bgOpacityCls}`} />
+      )}
+      {effectiveBgStyle === 'clean_matte' && (
+        <div className={`fixed inset-0 pointer-events-none bg-style-clean-matte ${bgOpacityCls}`} />
+      )}
+
+      <div className="min-h-full flex items-center justify-center relative z-10">
+        <div
+          className="relative w-full max-w-[470px] my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 sm:p-7 text-center shadow-2xl transition-all"
         >
           {/* Top subtle golden edge highlight */}
-          <div className="absolute top-0 inset-x-0 h-1.5 rounded-t-2xl bg-gradient-to-r from-transparent via-amber-400 to-transparent" />
+          <div className="absolute top-0 inset-x-0 h-1.5 rounded-t-2xl bg-gradient-to-r from-transparent via-[var(--yellow)] to-transparent" />
+
+          {/* Quick Utility Strip: Shift Clock, Language, Backdrop Style & Theme */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-[var(--steel-line)]/70 text-[11px] font-mono">
+            <div className="flex items-center gap-2 text-[var(--text-dim)] tabular-nums">
+              <span className="font-bold text-[var(--text)]">{timeFormatted}</span>
+              <span>·</span>
+              <span>{dateFormatted}</span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {onUpdateVisualSettings && (
+                <button
+                  type="button"
+                  onClick={cycleBackgroundStyle}
+                  title={`Background: ${bgLabelMap[effectiveBgStyle]} (Tap to switch)`}
+                  className="px-2 py-1 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text-dim)] hover:text-[var(--text)] transition flex items-center gap-1 cursor-pointer"
+                >
+                  <Layers size={12} className="text-[var(--yellow)]" />
+                  <span className="hidden xs:inline">{bgLabelMap[effectiveBgStyle]}</span>
+                </button>
+              )}
+
+              {onUpdateVisualSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateVisualSettings({ theme: isLightTheme ? 'dark' : 'light' });
+                    hapticTap();
+                  }}
+                  title={isLightTheme ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+                  className="p-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] transition cursor-pointer"
+                >
+                  {isLightTheme ? <Moon size={13} /> : <Sun size={13} className="text-amber-400" />}
+                </button>
+              )}
+
+              {onToggleLanguage && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleLanguage(language === 'ur' ? 'en' : 'ur');
+                    hapticTap();
+                  }}
+                  className="px-2 py-1 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] font-bold transition cursor-pointer"
+                >
+                  {language === 'ur' ? 'EN' : 'اردو'}
+                </button>
+              )}
+            </div>
+          </div>
 
           {/* Brand Section: Prominent Logo + App Name */}
-          <div className="mb-6 flex flex-col items-center justify-center">
+          <div className="mb-5 flex flex-col items-center justify-center">
             {logoPosition === 'inline' ? (
               <div
                 id="lockscreen-brand-container"
@@ -634,143 +824,187 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               </div>
             )}
 
-            {/* Status Indicator */}
-            <div className="mt-3.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[11px] font-mono select-none">
-              {isLoadingOptions ? (
-                <>
-                  <Loader2 size={12} className="animate-spin text-amber-400" />
-                  <span className="text-amber-300 font-bold">
-                    {language === 'ur' ? 'لاگ ان آپشنز لوڈ ہو رہے ہیں...' : 'login options loading...'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="text-[var(--text-dim)]">Falcon Secure Terminal • Gujrat</span>
-                </>
+            {/* Terminal & Sync Readiness Strip */}
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono select-none">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+                {isLoadingOptions ? (
+                  <>
+                    <Loader2 size={12} className="animate-spin text-[var(--yellow)]" />
+                    <span className="text-[var(--yellow)] font-bold">
+                      {language === 'ur' ? 'آپشنز لوڈ ہو رہے ہیں...' : 'Loading options...'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                    <span className="text-[var(--text-dim)]">Secure Terminal · Gujrat</span>
+                  </>
+                )}
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+                {syncState === 'offline' ? (
+                  <>
+                    <WifiOff size={12} className="text-amber-500" />
+                    <span className="text-amber-600 dark:text-amber-300 font-semibold">
+                      Offline{pendingQueueCount > 0 ? ` (${pendingQueueCount})` : ''}
+                    </span>
+                  </>
+                ) : syncState === 'syncing' ? (
+                  <>
+                    <RefreshCw size={12} className="animate-spin text-sky-500" />
+                    <span className="text-sky-600 dark:text-sky-300 font-semibold">Syncing</span>
+                  </>
+                ) : (
+                  <>
+                    <Cloud size={12} className="text-emerald-500" />
+                    <span className="text-emerald-700 dark:text-emerald-300 font-semibold">Cloud Synced</span>
+                  </>
+                )}
+              </div>
+
+              {activeAlertCount > 0 && (
+                <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-700 dark:text-amber-300 font-bold tabular-nums">
+                  <Bell size={11} />
+                  <span>{activeAlertCount} Alert{activeAlertCount > 1 ? 's' : ''}</span>
+                </div>
               )}
             </div>
           </div>
 
-          {/* ==================================================== */}
-          {/* 3 LOGIN OPTIONS ALIGNED VERTICALLY (NO KEYPAD/NAME)   */}
-          {/* User chooses which method to open its relevant window */}
-          {/* ==================================================== */}
-          {/* ==================================================== */}
-          {/* 3 LOGIN OPTIONS ALIGNED VERTICALLY                    */}
-          {/* 1. PIN Code                                           */}
-          {/* 2. Gmail Verification (umarzaman7777777@gmail.com)    */}
-          {/* 3. Phone Side Sensor (Biometrics / Fingerprint)       */}
-          {/* ==================================================== */}
-          <div className="mt-4 text-left space-y-3">
+          {/* 3 LOGIN OPTIONS ALIGNED VERTICALLY */}
+          <div className="mt-4 text-left space-y-2.5">
             <div className="flex items-center justify-between px-1">
               <span className="text-xs font-mono font-bold uppercase tracking-wider text-[var(--text-dim)] flex items-center gap-1.5">
-                <ShieldCheck size={14} className="text-sky-400" />
+                <ShieldCheck size={14} className="text-sky-500" />
                 {language === 'ur' ? 'لاگ ان کا طریقہ منتخب کریں:' : 'Select Unlock Method:'}
               </span>
-              <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-400/20 px-2 py-0.5 rounded-full flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Master Terminal
-              </span>
+              <button
+                type="button"
+                onClick={handleToggleAutoPinPad}
+                title="Automatically open numeric PIN keypad when terminal locks"
+                className={`text-[10px] font-mono px-2 py-0.5 rounded-md border transition cursor-pointer flex items-center gap-1 ${
+                  autoOpenPinPad
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 font-bold'
+                    : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                }`}
+              >
+                <Sparkles size={10} />
+                <span>{autoOpenPinPad ? 'Auto PIN: ON' : 'Auto PIN: OFF'}</span>
+              </button>
             </div>
 
             {/* OPTION 1: PIN CODE */}
-            <div
+            <button
+              type="button"
               onClick={handleOpenPinWindow}
-              className={`p-3.5 sm:p-4 rounded-xl border-2 transition cursor-pointer flex items-center justify-between gap-3 group active:scale-[0.99] ${
+              className={`w-full p-3.5 sm:p-4 rounded-xl border-2 transition cursor-pointer flex items-center justify-between gap-3 group active:scale-[0.99] text-left ${
                 selectedOption === 'pin'
-                  ? 'border-amber-400/70 bg-gradient-to-r from-amber-500/15 via-[var(--panel-raised)] to-[var(--panel-raised)] shadow-lg shadow-amber-500/10'
-                  : 'border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-amber-400/40 hover:bg-[#252b36]'
+                  ? 'border-amber-400/70 bg-gradient-to-r from-amber-500/15 via-[var(--panel-raised)] to-[var(--panel-raised)] shadow-md shadow-amber-500/10'
+                  : 'border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-amber-400/50 hover:bg-[var(--panel-hover)]'
               }`}
             >
               <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-400 shrink-0 shadow-[0_0_12px_rgba(245,158,11,0.2)] group-hover:scale-105 transition">
+                <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0 group-hover:scale-105 transition">
                   <KeyRound size={22} />
                 </div>
-                <div className="min-w-0 text-left">
-                  <div className="text-sm font-mono font-bold text-white flex items-center gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-mono font-bold text-[var(--text)] flex flex-wrap items-center gap-1.5">
                     <span>{language === 'ur' ? '1. سیکیورٹی پن کوڈ' : '1. Security PIN Code'}</span>
-                    <span className="text-[10px] font-mono text-amber-300 bg-amber-500/20 px-1.5 py-0.5 rounded border border-amber-400/30">
+                    <span className="text-[10px] font-mono text-amber-700 dark:text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded border border-amber-500/30">
                       Master Umar
                     </span>
+                    {lastUsedMethod === 'pin' && (
+                      <span className="text-[9px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-1.5 py-0.5 rounded border border-emerald-500/30">
+                        Last Used
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs font-mono text-[var(--text-dim)] truncate mt-0.5">
-                    {language === 'ur' ? '4-ہندسوں کا ماسٹر پن کوڈ کی پیڈ' : '4-Digit Master Keypad Entry'}
+                    {language === 'ur' ? '4-ہندسوں کا ماسٹر پن کوڈ کی پیڈ' : '4-Digit Keypad or Physical Keyboard Entry'}
                   </p>
                 </div>
               </div>
-              <ChevronRight size={18} className="text-amber-400 shrink-0 group-hover:translate-x-0.5 transition" />
-            </div>
+              <ChevronRight size={18} className="text-amber-500 shrink-0 group-hover:translate-x-0.5 transition" />
+            </button>
 
             {/* OPTION 2: GMAIL VERIFICATION */}
-            <div
+            <button
+              type="button"
               onClick={handleOpenGmailSafetyPopup}
-              className={`p-3.5 sm:p-4 rounded-xl border-2 transition cursor-pointer flex items-center justify-between gap-3 group active:scale-[0.99] ${
+              className={`w-full p-3.5 sm:p-4 rounded-xl border-2 transition cursor-pointer flex items-center justify-between gap-3 group active:scale-[0.99] text-left ${
                 selectedOption === 'gmail'
-                  ? 'border-sky-400/70 bg-gradient-to-r from-sky-500/15 via-[var(--panel-raised)] to-[var(--panel-raised)] shadow-lg shadow-sky-500/10'
-                  : 'border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-sky-400/40 hover:bg-[#252b36]'
+                  ? 'border-sky-400/70 bg-gradient-to-r from-sky-500/15 via-[var(--panel-raised)] to-[var(--panel-raised)] shadow-md shadow-sky-500/10'
+                  : 'border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-sky-400/50 hover:bg-[var(--panel-hover)]'
               }`}
             >
               <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-400 shrink-0 shadow-[0_0_12px_rgba(56,189,248,0.2)] group-hover:scale-105 transition">
+                <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-500/35 flex items-center justify-center text-sky-600 dark:text-sky-400 shrink-0 group-hover:scale-105 transition">
                   <Mail size={22} />
                 </div>
-                <div className="min-w-0 text-left">
-                  <div className="text-sm font-mono font-bold text-white flex items-center gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-mono font-bold text-[var(--text)] flex flex-wrap items-center gap-1.5">
                     <span>{language === 'ur' ? '2. جی میل تصدیق' : '2. Gmail Verification'}</span>
-                    <span className="text-[10px] font-mono text-sky-300 bg-sky-500/20 px-1.5 py-0.5 rounded border border-sky-400/30">
-                      Yes It's Me
+                    <span className="text-[10px] font-mono text-sky-700 dark:text-sky-300 bg-sky-500/15 px-1.5 py-0.5 rounded border border-sky-500/30">
+                      Yes It&apos;s Me
                     </span>
+                    {lastUsedMethod === 'gmail' && (
+                      <span className="text-[9px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-1.5 py-0.5 rounded border border-emerald-500/30">
+                        Last Used
+                      </span>
+                    )}
                   </div>
-                  <p className="text-xs font-mono text-sky-300/90 truncate mt-0.5 flex items-center gap-1">
-                    <ShieldCheck size={12} className="text-sky-400 shrink-0" />
+                  <p className="text-xs font-mono text-sky-700 dark:text-sky-300/90 truncate mt-0.5 flex items-center gap-1">
+                    <ShieldCheck size={12} className="text-sky-500 shrink-0" />
                     <span>{OWNER_GMAIL}</span>
                   </p>
                 </div>
               </div>
-              <ChevronRight size={18} className="text-sky-400 shrink-0 group-hover:translate-x-0.5 transition" />
-            </div>
+              <ChevronRight size={18} className="text-sky-500 shrink-0 group-hover:translate-x-0.5 transition" />
+            </button>
 
             {/* OPTION 3: PHONE SIDE SENSOR (BIOMETRICS) */}
-            <div
+            <button
+              type="button"
               onClick={handleOpenSensorWindow}
-              className={`p-3.5 sm:p-4 rounded-xl border-2 transition cursor-pointer flex items-center justify-between gap-3 group active:scale-[0.99] ${
+              className={`w-full p-3.5 sm:p-4 rounded-xl border-2 transition cursor-pointer flex items-center justify-between gap-3 group active:scale-[0.99] text-left ${
                 selectedOption === 'fingerprint'
-                  ? 'border-emerald-400/70 bg-gradient-to-r from-emerald-500/15 via-[var(--panel-raised)] to-[var(--panel-raised)] shadow-lg shadow-emerald-500/10'
-                  : 'border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-emerald-400/40 hover:bg-[#252b36]'
+                  ? 'border-emerald-400/70 bg-gradient-to-r from-emerald-500/15 via-[var(--panel-raised)] to-[var(--panel-raised)] shadow-md shadow-emerald-500/10'
+                  : 'border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-emerald-400/50 hover:bg-[var(--panel-hover)]'
               }`}
             >
               <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-400 shrink-0 shadow-[0_0_12px_rgba(16,185,129,0.2)] group-hover:scale-105 transition">
+                <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0 group-hover:scale-105 transition">
                   <Fingerprint size={22} />
                 </div>
-                <div className="min-w-0 text-left">
-                  <div className="text-sm font-mono font-bold text-white flex items-center gap-2">
+                <div className="min-w-0">
+                  <div className="text-sm font-mono font-bold text-[var(--text)] flex flex-wrap items-center gap-1.5">
                     <span>{language === 'ur' ? '3. فون سائیڈ سینسر' : '3. Phone Side Sensor'}</span>
-                    <span className="text-[10px] font-mono text-emerald-300 bg-emerald-500/20 px-1.5 py-0.5 rounded border border-emerald-400/30">
-                      Biometric
+                    <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-1.5 py-0.5 rounded border border-emerald-500/30">
+                      {biometricStatus?.isEnrolled ? 'Enrolled' : 'Biometric'}
                     </span>
+                    {lastUsedMethod === 'fingerprint' && (
+                      <span className="text-[9px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-1.5 py-0.5 rounded border border-emerald-500/30">
+                        Last Used
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs font-mono text-[var(--text-dim)] truncate mt-0.5">
                     {language === 'ur' ? 'فزیکل پاور بٹن فنگر پرنٹ سینسر' : 'Touch Side Power Key Sensor'}
                   </p>
                 </div>
               </div>
-              <ChevronRight size={18} className="text-emerald-400 shrink-0 group-hover:translate-x-0.5 transition" />
-            </div>
+              <ChevronRight size={18} className="text-emerald-500 shrink-0 group-hover:translate-x-0.5 transition" />
+            </button>
           </div>
         </div>
       </div>
 
-      {/* ================================================================= */}
-      {/* WINDOW 1: PIN CODE ENTRY MODAL WINDOW                             */}
-      {/* Opens when user taps "1. PIN Code" option                         */}
-      {/* Contains Umar (Master Owner) badge, PIN field, & numeric keypad   */}
-      {/* ================================================================= */}
+      {/* WINDOW 1: PIN CODE ENTRY MODAL WINDOW */}
       {showPinModal && (
         <div
           id="pin-code-modal"
-          className="fixed inset-0 z-60 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 overflow-y-auto animate-in fade-in duration-200"
+          className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto animate-in fade-in duration-200"
         >
           <div
             className={`w-full max-w-[390px] max-w-full max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto overflow-x-hidden break-words bg-[var(--panel)] border-2 border-amber-400/60 rounded-2xl p-5 sm:p-6 shadow-2xl space-y-3.5 text-center relative ${
@@ -785,41 +1019,41 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setShowPinModal(false)}
-                className="flex items-center gap-1 text-xs font-mono text-[var(--text-dim)] hover:text-white transition px-2 py-1 rounded hover:bg-white/5 cursor-pointer"
+                className="flex items-center gap-1 text-xs font-mono text-[var(--text-dim)] hover:text-[var(--text)] transition px-2 py-1 rounded hover:bg-[var(--panel-raised)] cursor-pointer"
               >
                 <ArrowLeft size={14} />
                 <span>{language === 'ur' ? 'واپس' : 'Back'}</span>
               </button>
-              <div className="flex items-center gap-1.5 text-amber-400 font-mono text-xs font-bold uppercase tracking-wider">
+              <div className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-mono text-xs font-bold uppercase tracking-wider">
                 <KeyRound size={15} />
                 <span>{language === 'ur' ? 'پن کوڈ لاگ ان' : 'Security PIN Login'}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowPinModal(false)}
-                className="text-[var(--text-dim)] hover:text-white p-1 rounded-lg hover:bg-white/5 transition cursor-pointer"
+                className="text-[var(--text-dim)] hover:text-[var(--text)] p-1 rounded-lg hover:bg-[var(--panel-raised)] transition cursor-pointer"
               >
                 <X size={16} />
               </button>
             </div>
 
-            {/* Owner Indicator - displayed here inside the PIN window */}
-            <div className="relative w-48 mx-auto">
-              <div className="w-full bg-[var(--bg)] border border-amber-400/30 rounded-lg py-1.5 px-3 text-center font-mono text-xs text-[var(--yellow)] font-bold select-none flex items-center justify-center gap-1.5 shadow-inner">
+            {/* Owner Indicator */}
+            <div className="relative w-52 mx-auto">
+              <div className="w-full bg-[var(--panel-raised)] border border-amber-500/35 rounded-lg py-1.5 px-3 text-center font-mono text-xs text-amber-700 dark:text-[var(--yellow)] font-bold select-none flex items-center justify-center gap-1.5">
                 <ShieldCheck size={14} />
                 <span>Umar (Verified Owner)</span>
               </div>
             </div>
 
             {/* PIN Display Field */}
-            <div className="relative w-48 mx-auto">
+            <div className="relative w-52 mx-auto">
               <input
                 type={showPin ? 'text' : 'password'}
                 readOnly
                 value={enteredPin}
                 placeholder="••••"
-                maxLength={4}
-                className="w-full bg-black text-[var(--text)] border border-[var(--steel-line)] focus:border-[var(--yellow)] rounded-xl py-2 px-6 text-center font-mono text-2xl tracking-[8px] focus:outline-none"
+                maxLength={6}
+                className="w-full bg-[var(--panel-raised)] text-[var(--text)] border border-[var(--steel-line)] focus:border-[var(--yellow)] rounded-xl py-2 px-6 text-center font-mono text-2xl tracking-[8px] focus:outline-none tabular-nums"
               />
               <button
                 type="button"
@@ -831,7 +1065,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
             </div>
 
             <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
-              {t('enter_pin')} (Default: 321)
+              {t('enter_pin')} (Keys 0–9 · Esc to close)
             </p>
 
             {/* Numeric Keypad */}
@@ -841,7 +1075,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   key={num}
                   type="button"
                   onClick={() => handleKeyPress(num)}
-                  className="bg-[var(--panel-raised)] text-[var(--text)] hover:bg-[#333940] active:scale-95 border border-[var(--steel-line)] rounded-lg py-2.5 font-mono text-lg font-semibold transition cursor-pointer select-none"
+                  className="bg-[var(--panel-raised)] text-[var(--text)] hover:bg-[var(--panel-hover)] active:scale-95 border border-[var(--steel-line)] rounded-lg py-2.5 font-mono text-lg font-semibold transition cursor-pointer select-none tabular-nums"
                 >
                   {num}
                 </button>
@@ -856,7 +1090,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               <button
                 type="button"
                 onClick={() => handleKeyPress('0')}
-                className="bg-[var(--panel-raised)] text-[var(--text)] hover:bg-[#333940] active:scale-95 border border-[var(--steel-line)] rounded-lg py-2.5 font-mono text-lg font-semibold transition cursor-pointer select-none"
+                className="bg-[var(--panel-raised)] text-[var(--text)] hover:bg-[var(--panel-hover)] active:scale-95 border border-[var(--steel-line)] rounded-lg py-2.5 font-mono text-lg font-semibold transition cursor-pointer select-none tabular-nums"
               >
                 0
               </button>
@@ -927,19 +1161,19 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setShowSensorModal(false)}
-                className="flex items-center gap-1 text-xs font-mono text-[var(--text-dim)] hover:text-white transition px-2 py-1 rounded hover:bg-white/5 cursor-pointer"
+                className="flex items-center gap-1 text-xs font-mono text-[var(--text-dim)] hover:text-[var(--text)] transition px-2 py-1 rounded hover:bg-[var(--panel-raised)] cursor-pointer"
               >
                 <ArrowLeft size={14} />
                 <span>{language === 'ur' ? 'واپس' : 'Back'}</span>
               </button>
-              <div className="flex items-center gap-1.5 text-emerald-400 font-mono text-xs font-bold uppercase tracking-wider">
+              <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-mono text-xs font-bold uppercase tracking-wider">
                 <Fingerprint size={16} />
                 <span>{language === 'ur' ? 'سائیڈ سینسر بائیو میٹرک' : 'Phone Side Sensor'}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowSensorModal(false)}
-                className="text-[var(--text-dim)] hover:text-white p-1 rounded-lg hover:bg-white/5 transition cursor-pointer"
+                className="text-[var(--text-dim)] hover:text-[var(--text)] p-1 rounded-lg hover:bg-[var(--panel-raised)] transition cursor-pointer"
               >
                 <X size={16} />
               </button>
@@ -947,14 +1181,14 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
             {/* Visual Sensor Graphic */}
             <div className="py-2">
-              <div className="relative w-24 h-24 mx-auto rounded-full bg-emerald-500/15 border-2 border-emerald-400/40 flex items-center justify-center text-emerald-400 shadow-[0_0_30px_rgba(16,185,129,0.25)]">
-                <Fingerprint size={52} className={`${isBiometricScanning ? 'animate-pulse text-emerald-300' : 'text-emerald-400'}`} />
+              <div className="relative w-24 h-24 mx-auto rounded-full bg-emerald-500/15 border-2 border-emerald-500/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-[0_0_30px_rgba(16,185,129,0.25)]">
+                <Fingerprint size={52} className={`${isBiometricScanning ? 'animate-pulse text-emerald-500 dark:text-emerald-300' : 'text-emerald-600 dark:text-emerald-400'}`} />
                 <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-400 animate-ping" />
               </div>
             </div>
 
             <div className="space-y-1">
-              <h4 className="font-serif font-black text-base text-white">
+              <h4 className="font-serif font-black text-base text-[var(--text)]">
                 {language === 'ur' ? 'فون کا سائیڈ پاور سینسر چھوئیں' : 'Touch Phone Side Power Sensor'}
               </h4>
               <p className="text-xs font-mono text-[var(--text-dim)] leading-relaxed">
@@ -1032,22 +1266,22 @@ export const LockScreen: React.FC<LockScreenProps> = ({
             {/* Header */}
             <div className="flex items-start justify-between border-b border-[var(--steel-line)] pb-3">
               <div className="flex items-center gap-2.5 text-left">
-                <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/40 flex items-center justify-center text-sky-400 shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-500/40 flex items-center justify-center text-sky-600 dark:text-sky-400 shrink-0">
                   <ShieldCheck size={22} />
                 </div>
                 <div>
-                  <h3 className="font-serif font-black text-base sm:text-lg text-white tracking-tight flex items-center gap-1.5">
+                  <h3 className="font-serif font-black text-base sm:text-lg text-[var(--text)] tracking-tight flex items-center gap-1.5">
                     <span>Gmail Safety Verification</span>
                   </h3>
                   <p className="text-[11px] font-mono text-[var(--text-dim)]">
-                    Session Integrity & Owner Verification
+                    Session Integrity &amp; Owner Verification
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowGmailSafetyModal(false)}
-                className="text-[var(--text-dim)] hover:text-white p-1 rounded-lg hover:bg-white/5 transition"
+                className="text-[var(--text-dim)] hover:text-[var(--text)] p-1 rounded-lg hover:bg-[var(--panel-raised)] transition cursor-pointer"
               >
                 ✕
               </button>
@@ -1057,8 +1291,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
             <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono">
               <div className={`p-2 rounded-lg border flex flex-col items-center gap-1 ${
                 gmailSafetyStage === 'checking'
-                  ? 'bg-sky-500/20 border-sky-400 text-sky-300 animate-pulse'
-                  : 'bg-black/30 border-[var(--steel-line)] text-emerald-400'
+                  ? 'bg-sky-500/20 border-sky-400 text-sky-700 dark:text-sky-300 animate-pulse'
+                  : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-emerald-700 dark:text-emerald-400'
               }`}>
                 <span className="font-bold">1. Check Session</span>
                 <span className="text-[9px] text-[var(--text-dim)]">
@@ -1068,10 +1302,10 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
               <div className={`p-2 rounded-lg border flex flex-col items-center gap-1 ${
                 gmailSafetyStage === 'verifying' || gmailSafetyStage === 'active_found'
-                  ? 'bg-amber-500/20 border-amber-400 text-amber-300 animate-pulse'
+                  ? 'bg-amber-500/20 border-amber-400 text-amber-700 dark:text-amber-300 animate-pulse'
                   : gmailSafetyStage === 'verified_safe'
-                  ? 'bg-black/30 border-[var(--steel-line)] text-emerald-400'
-                  : 'bg-black/30 border-[var(--steel-line)] text-[var(--text-dim)]'
+                  ? 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-emerald-700 dark:text-emerald-400'
+                  : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)]'
               }`}>
                 <span className="font-bold">2. Owner Verify</span>
                 <span className="text-[9px] text-[var(--text-dim)]">
@@ -1081,8 +1315,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
               <div className={`p-2 rounded-lg border flex flex-col items-center gap-1 ${
                 gmailSafetyStage === 'verified_safe'
-                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300 animate-bounce'
-                  : 'bg-black/30 border-[var(--steel-line)] text-[var(--text-dim)]'
+                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-700 dark:text-emerald-300 animate-bounce'
+                  : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)]'
               }`}>
                 <span className="font-bold">3. Safe Unlock</span>
                 <span className="text-[9px] text-[var(--text-dim)]">
@@ -1091,14 +1325,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               </div>
             </div>
 
-            {/* Dynamic Stage Content */}
-
             {/* STAGE 1: Checking Session */}
             {gmailSafetyStage === 'checking' && (
               <div className="py-6 space-y-3">
-                <Loader2 size={36} className="animate-spin text-sky-400 mx-auto" />
+                <Loader2 size={36} className="animate-spin text-sky-500 mx-auto" />
                 <div className="space-y-1">
-                  <div className="text-sm font-bold text-white font-mono">
+                  <div className="text-sm font-bold text-[var(--text)] font-mono">
                     {language === 'ur' ? 'گوگل لاگ ان چیک کیا جا رہا ہے...' : 'Checking whether Gmail is logged in...'}
                   </div>
                   <p className="text-xs text-[var(--text-dim)] font-mono">
@@ -1112,16 +1344,16 @@ export const LockScreen: React.FC<LockScreenProps> = ({
             {gmailSafetyStage === 'active_found' && (
               <div className="py-2 space-y-3 text-left">
                 <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 space-y-2">
-                  <div className="flex items-center gap-2 text-emerald-400 text-xs font-mono font-bold">
+                  <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 text-xs font-mono font-bold">
                     <CheckCircle2 size={16} />
                     <span>Active Gmail Session Detected!</span>
                   </div>
-                  <div className="text-xs text-[var(--text)] font-mono bg-black/40 p-2 rounded border border-emerald-500/30">
-                    <div className="text-[10px] text-emerald-300 uppercase">Logged In Account:</div>
+                  <div className="text-xs text-[var(--text)] font-mono bg-[var(--panel-raised)] p-2 rounded border border-emerald-500/30">
+                    <div className="text-[10px] text-emerald-700 dark:text-emerald-300 uppercase">Logged In Account:</div>
                     <div className="font-bold text-sm truncate">{verifiedGmailAccount || OWNER_GMAIL}</div>
                   </div>
                   <div className="text-[11px] text-[var(--text-dim)] font-mono flex items-center gap-1.5">
-                    <Shield size={12} className="text-emerald-400" />
+                    <Shield size={12} className="text-emerald-500" />
                     <span>Safety Match: Matches Sole Registered Workshop Owner.</span>
                   </div>
                 </div>
@@ -1133,7 +1365,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-black font-bold text-xs uppercase font-mono shadow-lg transition flex items-center justify-center gap-2 active:scale-95 cursor-pointer"
                   >
                     <CheckCircle2 size={18} />
-                    <span>✓ "Yes, it's me" — Login Successful</span>
+                    <span>✓ &quot;Yes, it&apos;s me&quot; — Login Successful</span>
                   </button>
                   <p className="text-[10px] text-center font-mono text-[var(--text-dim)]">
                     Protected session locked to Falcon Gujrat Terminal
@@ -1146,13 +1378,13 @@ export const LockScreen: React.FC<LockScreenProps> = ({
             {gmailSafetyStage === 'not_logged_in' && (
               <div className="py-2 space-y-3 text-left">
                 <div className="p-3.5 rounded-xl bg-sky-500/10 border border-sky-400/30 space-y-2">
-                  <div className="flex items-center gap-2 text-sky-400 text-xs font-mono font-bold">
+                  <div className="flex items-center gap-2 text-sky-700 dark:text-sky-400 text-xs font-mono font-bold">
                     <ShieldCheck size={16} />
                     <span>Registered Workshop Owner Account</span>
                   </div>
-                  <div className="text-xs text-[var(--text)] font-mono bg-black/40 p-2.5 rounded-lg border border-sky-400/20">
-                    <div className="text-[10px] text-sky-300 uppercase font-semibold">Authorized Gmail:</div>
-                    <div className="font-bold text-sm text-white truncate">{OWNER_GMAIL}</div>
+                  <div className="text-xs text-[var(--text)] font-mono bg-[var(--panel-raised)] p-2.5 rounded-lg border border-sky-400/20">
+                    <div className="text-[10px] text-sky-700 dark:text-sky-300 uppercase font-semibold">Authorized Gmail:</div>
+                    <div className="font-bold text-sm text-[var(--text)] truncate">{OWNER_GMAIL}</div>
                   </div>
                   <p className="text-[11px] text-[var(--text-dim)] font-mono leading-relaxed">
                     Verify with your Google account to confirm identity and securely unlock the terminal.
@@ -1184,10 +1416,10 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   <button
                     type="button"
                     onClick={() => handleConfirmAndLoginSafe(OWNER_GMAIL)}
-                    className="w-full flex items-center justify-center gap-2 bg-emerald-500/15 hover:bg-emerald-500/25 active:scale-[0.98] text-emerald-300 border border-emerald-400/40 font-mono font-bold py-3 px-4 rounded-xl shadow transition text-xs cursor-pointer"
+                    className="w-full flex items-center justify-center gap-2 bg-emerald-500/15 hover:bg-emerald-500/25 active:scale-[0.98] text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 font-mono font-bold py-3 px-4 rounded-xl shadow transition text-xs cursor-pointer"
                   >
-                    <CheckCircle2 size={16} className="text-emerald-400" />
-                    <span>✓ Device Account Confirmed ("Yes, it's me") — Instant Unlock</span>
+                    <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400" />
+                    <span>✓ Device Account Confirmed (&quot;Yes, it&apos;s me&quot;) — Instant Unlock</span>
                   </button>
 
                   <p className="text-[10px] text-center font-mono text-[var(--text-dim)]">
@@ -1200,9 +1432,9 @@ export const LockScreen: React.FC<LockScreenProps> = ({
             {/* STAGE 4: Verifying */}
             {gmailSafetyStage === 'verifying' && (
               <div className="py-4 space-y-3">
-                <Loader2 size={36} className="animate-spin text-sky-400 mx-auto" />
+                <Loader2 size={36} className="animate-spin text-sky-500 mx-auto" />
                 <div className="space-y-1">
-                  <div className="text-sm font-bold text-white font-mono">
+                  <div className="text-sm font-bold text-[var(--text)] font-mono">
                     {gmailVerificationMessage || 'Verifying account with Google...'}
                   </div>
                   <p className="text-xs text-[var(--text-dim)] font-mono">
@@ -1212,23 +1444,23 @@ export const LockScreen: React.FC<LockScreenProps> = ({
 
                 {/* Mobile Android Prompt Notice */}
                 <div className="p-3.5 rounded-xl bg-blue-500/15 border border-blue-400/30 text-left space-y-2 text-xs font-mono">
-                  <div className="flex items-center gap-2 text-blue-300 font-bold">
+                  <div className="flex items-center gap-2 text-blue-700 dark:text-blue-300 font-bold">
                     <Smartphone size={16} />
-                    <span>Android "Yes, it's me" Prompt:</span>
+                    <span>Android &quot;Yes, it&apos;s me&quot; Prompt:</span>
                   </div>
-                  <p className="text-[11px] text-blue-200/90 leading-relaxed font-sans">
-                    Google has opened the sign-in window. If prompted on your phone, select <strong>{OWNER_GMAIL}</strong> or swipe down the notification bar to confirm <em>"Yes, it's me"</em>.
+                  <p className="text-[11px] text-blue-900 dark:text-blue-200/90 leading-relaxed font-sans">
+                    Google has opened the sign-in window. If prompted on your phone, select <strong>{OWNER_GMAIL}</strong> or swipe down the notification bar to confirm <em>&quot;Yes, it&apos;s me&quot;</em>.
                   </p>
                 </div>
 
                 {/* Direct Interactive "Yes, it's me" Confirmation */}
                 <div className="p-3.5 rounded-xl bg-emerald-500/15 border-2 border-emerald-400/50 text-left space-y-2 shadow-lg">
-                  <div className="text-[11px] font-mono text-emerald-300 font-bold flex items-center gap-1.5">
+                  <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 font-bold flex items-center gap-1.5">
                     <CheckCircle2 size={15} />
                     <span>Confirmed prompt on device?</span>
                   </div>
-                  <p className="text-[10px] font-mono text-emerald-200/80 leading-relaxed">
-                    If you confirmed "Yes, it's me" or selected {OWNER_GMAIL} on your phone, tap below to complete login immediately:
+                  <p className="text-[10px] font-mono text-emerald-800 dark:text-emerald-200/80 leading-relaxed">
+                    If you confirmed &quot;Yes, it&apos;s me&quot; or selected {OWNER_GMAIL} on your phone, tap below to complete login immediately:
                   </p>
                   <button
                     type="button"
@@ -1236,7 +1468,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 active:scale-95 text-black font-mono font-bold text-xs uppercase shadow-xl transition flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <CheckCircle2 size={17} />
-                    <span>✓ "Yes, it's me" — Complete & Unlock</span>
+                    <span>✓ &quot;Yes, it&apos;s me&quot; — Complete &amp; Unlock</span>
                   </button>
                 </div>
 
@@ -1244,7 +1476,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   <button
                     type="button"
                     onClick={handleTriggerGoogleAuth}
-                    className="flex-1 py-2.5 px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/40 font-mono text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-700 dark:text-sky-300 border border-sky-400/40 font-mono text-xs transition cursor-pointer flex items-center justify-center gap-1.5"
                   >
                     <RotateCcw size={14} />
                     <span>Reopen Popup</span>
@@ -1255,7 +1487,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                       setGmailLoading(false);
                       setGmailSafetyStage('not_logged_in');
                     }}
-                    className="flex-1 py-2.5 px-3 rounded-xl bg-[var(--panel-raised)] hover:bg-[#323842] text-[var(--text-dim)] hover:text-white border border-[var(--steel-line)] font-mono text-xs transition cursor-pointer"
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-[var(--panel-raised)] hover:bg-[var(--panel-hover)] text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)] font-mono text-xs transition cursor-pointer"
                   >
                     Cancel / Back
                   </button>
@@ -1266,17 +1498,17 @@ export const LockScreen: React.FC<LockScreenProps> = ({
             {/* STAGE 5: Verified Safe -> Login Successful! */}
             {gmailSafetyStage === 'verified_safe' && (
               <div className="py-4 space-y-3 animate-in zoom-in-95 duration-200">
-                <div className="w-16 h-16 rounded-full bg-emerald-500/20 border-2 border-emerald-400 flex items-center justify-center text-emerald-400 mx-auto shadow-[0_0_25px_rgba(16,185,129,0.5)]">
+                <div className="w-16 h-16 rounded-full bg-emerald-500/20 border-2 border-emerald-400 flex items-center justify-center text-emerald-500 mx-auto shadow-[0_0_25px_rgba(16,185,129,0.5)]">
                   <CheckCircle2 size={36} />
                 </div>
                 <div className="space-y-1">
-                  <h4 className="font-serif font-black text-lg text-emerald-400">
+                  <h4 className="font-serif font-black text-lg text-emerald-600 dark:text-emerald-400">
                     Login Successful!
                   </h4>
-                  <div className="text-xs font-mono font-bold text-white">
+                  <div className="text-xs font-mono font-bold text-[var(--text)]">
                     {verifiedGmailAccount || OWNER_GMAIL}
                   </div>
-                  <p className="text-[11px] text-emerald-300 font-mono">
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-mono">
                     ✓ Safety check passed. Unlocking Falcon POS now...
                   </p>
                 </div>
@@ -1286,12 +1518,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
             {/* STAGE 6: Error State */}
             {gmailSafetyStage === 'error' && (
               <div className="py-3 space-y-3 text-left">
-                <div className="p-3.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-300 text-xs font-mono space-y-2">
-                  <div className="flex items-center gap-1.5 font-bold text-red-400">
+                <div className="p-3.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-700 dark:text-red-300 text-xs font-mono space-y-2">
+                  <div className="flex items-center gap-1.5 font-bold text-red-600 dark:text-red-400">
                     <AlertCircle size={16} />
                     <span>Google Verification Notice</span>
                   </div>
-                  <p className="text-xs text-red-200/90 leading-relaxed font-sans">{gmailVerificationMessage || 'Authentication could not be completed.'}</p>
+                  <p className="text-xs text-red-800 dark:text-red-200/90 leading-relaxed font-sans">{gmailVerificationMessage || 'Authentication could not be completed.'}</p>
                 </div>
                 <div className="space-y-2">
                   <button
@@ -1300,7 +1532,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-black text-xs font-mono font-bold uppercase transition flex items-center justify-center gap-2 cursor-pointer shadow-md"
                   >
                     <CheckCircle2 size={16} />
-                    <span>✓ Confirm "Yes, it's me" ({OWNER_GMAIL})</span>
+                    <span>✓ Confirm &quot;Yes, it&apos;s me&quot; ({OWNER_GMAIL})</span>
                   </button>
                   <button
                     type="button"
@@ -1313,7 +1545,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   <button
                     type="button"
                     onClick={() => setGmailSafetyStage('not_logged_in')}
-                    className="w-full py-2.5 rounded-lg bg-[var(--panel-raised)] hover:bg-[#323842] text-[var(--text-dim)] hover:text-white border border-[var(--steel-line)] text-xs font-mono transition cursor-pointer text-center"
+                    className="w-full py-2.5 rounded-lg bg-[var(--panel-raised)] hover:bg-[var(--panel-hover)] text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)] text-xs font-mono transition cursor-pointer text-center"
                   >
                     Back to Login
                   </button>

@@ -178,7 +178,7 @@ export function exportSingleTransactionPDF({
 
   const relevantPayments = customerPayments.filter(p => p.txnId === transaction.id);
   const paymentsSum = relevantPayments.reduce((s, p) => s + p.amount, 0);
-  const totalPaid = paymentsSum + (transaction.paid ? transaction.total : 0);
+  const totalPaid = transaction.paid ? Math.max(paymentsSum, transaction.total) : Math.min(paymentsSum, transaction.total);
   const dueAmount = Math.max(0, transaction.total - totalPaid);
   const isPaid = dueAmount <= 0;
   const isPartial = totalPaid > 0 && dueAmount > 0;
@@ -487,7 +487,7 @@ export function printStyledTransactionDocument({
 
   const relevantPayments = customerPayments.filter(p => p.txnId === transaction.id);
   const paymentsSum = relevantPayments.reduce((s, p) => s + p.amount, 0);
-  const totalPaid = paymentsSum + (transaction.paid ? transaction.total : 0);
+  const totalPaid = transaction.paid ? Math.max(paymentsSum, transaction.total) : Math.min(paymentsSum, transaction.total);
   const dueAmount = Math.max(0, transaction.total - totalPaid);
   const isPaid = dueAmount <= 0;
   const isPartial = totalPaid > 0 && dueAmount > 0;
@@ -962,7 +962,7 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
 
   const relevantPayments = customerPayments.filter((p: CustomerPayment) => p.txnId === transaction.id);
   const paymentsSum = relevantPayments.reduce((s: number, p: CustomerPayment) => s + p.amount, 0);
-  const totalPaid = paymentsSum + (transaction.paid ? transaction.total : 0);
+  const totalPaid = transaction.paid ? Math.max(paymentsSum, transaction.total) : Math.min(paymentsSum, transaction.total);
   const dueAmount = Math.max(0, transaction.total - totalPaid);
   const isPaid = dueAmount <= 0;
   const isPartial = totalPaid > 0 && dueAmount > 0;

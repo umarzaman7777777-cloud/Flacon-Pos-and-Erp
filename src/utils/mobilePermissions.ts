@@ -47,6 +47,95 @@ const PREFS_STORAGE_KEY = 'falcon_notif_category_prefs_v1';
 export const NOTIF_PREFS_CHANGED_EVENT = 'falcon-notif-prefs-changed';
 export const OFFLINE_CACHED_NOTIFS_KEY = 'falcon_offline_cached_notifs_v1';
 export const OFFLINE_NOTIF_CACHED_EVENT = 'falcon-offline-notif-cached';
+const SNOOZE_STORAGE_KEY = 'falcon_notif_snooze_v1';
+export const NOTIF_SNOOZE_CHANGED_EVENT = 'falcon-notif-snooze-changed';
+
+export interface NotificationSnoozeState {
+  snoozeUntil: number | null;
+  quietHoursEnabled: boolean;
+  quietStartHour: number;
+  quietEndHour: number;
+}
+
+export const DEFAULT_SNOOZE_STATE: NotificationSnoozeState = {
+  snoozeUntil: null,
+  quietHoursEnabled: false,
+  quietStartHour: 22,
+  quietEndHour: 7
+};
+
+export function getNotificationSnoozeState(): NotificationSnoozeState {
+  if (typeof window === 'undefined') return { ...DEFAULT_SNOOZE_STATE };
+  try {
+    const raw = localStorage.getItem(SNOOZE_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SNOOZE_STATE };
+    const parsed = JSON.parse(raw);
+    return {
+      ...DEFAULT_SNOOZE_STATE,
+      ...parsed,
+      snoozeUntil:
+        typeof parsed?.snoozeUntil === 'number' && parsed.snoozeUntil > Date.now()
+          ? parsed.snoozeUntil
+          : null
+    };
+  } catch {
+    return { ...DEFAULT_SNOOZE_STATE };
+  }
+}
+
+export function saveNotificationSnoozeState(
+  patch: Partial<NotificationSnoozeState>
+): NotificationSnoozeState {
+  const next = { ...getNotificationSnoozeState(), ...patch };
+  if (next.snoozeUntil !== null && next.snoozeUntil <= Date.now()) {
+    next.snoozeUntil = null;
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(SNOOZE_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent(NOTIF_SNOOZE_CHANGED_EVENT, { detail: next }));
+    } catch {}
+  }
+  return next;
+}
+
+export function isInsideQuietHours(
+  state: NotificationSnoozeState = getNotificationSnoozeState(),
+  now: Date = new Date()
+): boolean {
+  if (!state.quietHoursEnabled) return false;
+  const hour = now.getHours();
+  const start = state.quietStartHour;
+  const end = state.quietEndHour;
+  if (start === end) return true;
+  if (start < end) {
+    return hour >= start && hour < end;
+  }
+  return hour >= start || hour < end;
+}
+
+export function getActiveNotificationMuteStatus(): {
+  muted: boolean;
+  reason: 'snoozed' | 'quiet_hours' | null;
+  untilIso: string | null;
+} {
+  const s = getNotificationSnoozeState();
+  if (s.snoozeUntil && s.snoozeUntil > Date.now()) {
+    return {
+      muted: true,
+      reason: 'snoozed',
+      untilIso: new Date(s.snoozeUntil).toISOString()
+    };
+  }
+  if (isInsideQuietHours(s)) {
+    return {
+      muted: true,
+      reason: 'quiet_hours',
+      untilIso: null
+    };
+  }
+  return { muted: false, reason: null, untilIso: null };
+}
 
 export interface CachedOfflineNotification {
   id: string;
@@ -476,6 +565,11 @@ export async function sendNativeNotification(
       view: targetView,
       createdAt: new Date().toISOString()
     });
+  }
+
+  // Respect active snooze or Quiet Hours unless explicitly running a manual diagnostic test
+  if (!options?.forceTest && getActiveNotificationMuteStatus().muted) {
+    return false;
   }
 
   // 1. Android Native APK (Capacitor LocalNotifications)
