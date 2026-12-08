@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { Transaction, CustomerPayment, PrintPageSetup, ExportDocumentConfig } from '../types';
 import { fmt, escHtml, amountInWordsEnglish, amountInWordsUrdu } from './helpers';
-import { FALCON_LOGO_WHITE_BG_PNG } from './logoData';
+import { FALCON_LOGO_WHITE_BG_PNG, drawJsPdfFalconLogo } from './logoData';
 import { recordExport } from './exportManager';
 import { getSavedExportConfig, hexToRgb } from './exportSettingsHelper';
 import { triggerUniversalDownload } from './universalDownloader';
@@ -13,6 +13,19 @@ import {
 import { triggerDirectPrint } from './printPortal';
 import { getPrinterSettings } from './printerManager';
 import { recordPrintLog } from './printLogManager';
+import {
+  buildOrderDetailsUrl,
+  generateQrSvg,
+  drawQrOnJsPdf,
+  renderUrduTextPngForPdf
+} from './qrCodeHelper';
+import {
+  getSavedSignatureAssets,
+  getPdfReadySignatureAsset,
+  drawJsPdfImageContained
+} from './signatureStore';
+
+export { buildOrderDetailsUrl };
 
 export interface ParsedItemRow {
   name: string;
@@ -128,12 +141,17 @@ export interface ExportTransactionPdfOptions {
 
 /**
  * Exports a single transaction directly to a PDF file using jsPDF.
+ * Supports responsive paper formats (A4/A5/B5/Letter/Legal/Landscape), multi-page
+ * item pagination, crisp vector QR verification, Urdu Nastaliq script rendering,
+ * and saved digital signature + official rubber stamp assets.
  */
 export function exportSingleTransactionPDF({
   transaction,
   customerPayments,
   companyName = 'Falcon Rod Maker',
   companyTagline = 'Industrial Fan Accessories & Workshop ERP · Gujrat, Pakistan',
+  signatureUrl,
+  stampUrl,
   pageSetup,
   customExportConfig
 }: ExportTransactionPdfOptions) {
@@ -143,11 +161,18 @@ export function exportSingleTransactionPDF({
     ...customExportConfig
   };
 
+  const savedAssets = getSavedSignatureAssets();
+  const effectiveSignatureUrl = signatureUrl || savedAssets.signatureUrl;
+  const effectiveStampUrl = stampUrl || savedAssets.stampUrl;
+
   const effectiveSetup = { ...getEffectivePageSetup(), ...pageSetup };
-  const effectiveOrientation = (exportCfg.orientation || effectiveSetup.orientation) === 'landscape' ? 'landscape' : 'portrait';
-  
+  const effectiveOrientation =
+    (customExportConfig?.orientation || effectiveSetup.orientation || exportCfg.orientation) === 'landscape'
+      ? 'landscape'
+      : 'portrait';
+
   let effectiveFormat: string | [number, number] = 'a4';
-  const paper = (exportCfg.paperSize || effectiveSetup.paperSize) as string;
+  const paper = (customExportConfig?.paperSize || effectiveSetup.paperSize || exportCfg.paperSize) as string;
   if (paper === 'letter') effectiveFormat = 'letter';
   else if (paper === 'legal') effectiveFormat = 'legal';
   else if (paper === 'a5') effectiveFormat = 'a5';
@@ -167,271 +192,476 @@ export function exportSingleTransactionPDF({
 
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
-  const margin = 14;
+  const isCompactSheet = pageWidth < 165;
+  const margin = isCompactSheet ? 9 : 14;
   const contentWidth = pageWidth - margin * 2;
 
   const font = exportCfg.fontFamily === 'times' ? 'times' : exportCfg.fontFamily === 'courier' ? 'courier' : 'helvetica';
   const [hBgR, hBgG, hBgB] = hexToRgb(exportCfg.headerBgColor || '#1c1f22');
   const [hTxtR, hTxtG, hTxtB] = hexToRgb(exportCfg.headerTextColor || '#f5b700');
   const [hSubR, hSubG, hSubB] = hexToRgb(exportCfg.headerSubtitleColor || '#cbd5e1');
+  const [tblBgR, tblBgG, tblBgB] = hexToRgb(exportCfg.tableHeaderBgColor || '#2c3136');
+  const [tblTxtR, tblTxtG, tblTxtB] = hexToRgb(exportCfg.tableHeaderTextColor || '#f5b700');
   const [accR, accG, accB] = hexToRgb(exportCfg.accentColor || '#f5b700');
+
+  const showLogo = exportCfg.showLogo !== false && effectiveSetup.includeLogo !== false;
+  const showUrdu = effectiveSetup.includeUrduAmount !== false;
+  const showSignatures = effectiveSetup.includeSignatures !== false && exportCfg.showSignatureLine !== false;
+  const showStamp = exportCfg.showOfficialStamp !== false;
+  const showQr = effectiveSetup.includeQrCode !== false && exportCfg.showQrCode !== false;
+  const showTimestamp = effectiveSetup.includeTimestamp !== false;
+  const showPageNumbers = effectiveSetup.includePageNumbers !== false;
+  const showWatermark = Boolean(effectiveSetup.showWatermark);
+  const resolvedFooterNote =
+    exportCfg.customNote ||
+    effectiveSetup.footerNote ||
+    'FALCON ROD MAKER · COMPUTER GENERATED DISPATCH INVOICE · GUJRAT, PUNJAB';
 
   const relevantPayments = customerPayments.filter(p => p.txnId === transaction.id);
   const paymentsSum = relevantPayments.reduce((s, p) => s + p.amount, 0);
-  const totalPaid = transaction.paid ? Math.max(paymentsSum, transaction.total) : Math.min(paymentsSum, transaction.total);
+  const totalPaid = transaction.paid
+    ? Math.max(paymentsSum, transaction.total)
+    : Math.min(paymentsSum, transaction.total);
   const dueAmount = Math.max(0, transaction.total - totalPaid);
   const isPaid = dueAmount <= 0;
   const isPartial = totalPaid > 0 && dueAmount > 0;
-  const statusLabel = isPaid ? 'PAID / COMPLETED' : isPartial ? 'PARTIAL PAYMENT' : 'UNPAID / ON CREDIT';
+  const statusLabel = isPaid ? 'PAID / COMPLETED' : isPartial ? 'PARTIAL PAYMENT' : 'UNPAID / CREDIT';
 
   const items = parseTransactionItems(transaction);
+  const orderDetailsUrl = buildOrderDetailsUrl(transaction.id);
 
-  // 1. Top Industrial Accent Band (Hazard Bar)
-  if (exportCfg.showAccentBar !== false) {
-    doc.setFillColor(accR, accG, accB);
-    doc.rect(0, 0, pageWidth, 5, 'F');
-    doc.setFillColor(hBgR, hBgG, hBgB);
-    for (let x = 0; x < pageWidth; x += 12) {
-      doc.triangle(x, 0, x + 6, 0, x + 3, 5, 'F');
-    }
-  }
-
-  // 2. Main Header Block
-  doc.setFillColor(hBgR, hBgG, hBgB);
-  doc.rect(margin, 10, contentWidth, 26, 'F');
-
-  // Embed authentic logo image in header
-  if (exportCfg.showLogo !== false) {
-    try {
-      doc.addImage(FALCON_LOGO_WHITE_BG_PNG, 'PNG', margin + 3, 12, 21, 21);
-    } catch (_) {}
-  }
-
-  doc.setTextColor(hTxtR, hTxtG, hTxtB);
-  doc.setFontSize(15);
-  doc.setFont(font, 'bold');
-  doc.text((companyName || exportCfg.companyName || 'FALCON ROD MAKER').toUpperCase(), margin + 29, 19);
-
-  doc.setTextColor(hSubR, hSubG, hSubB);
-  doc.setFontSize(8.5);
-  doc.setFont(font, 'normal');
-  doc.text(companyTagline || exportCfg.subtitle || 'Industrial Fan Accessories & Workshop ERP · Gujrat, Pakistan', margin + 29, 25);
-  doc.text('Authorized Workshop POS & Goods Dispatch Ledger', margin + 29, 30);
-
-  // Invoice Number Badge in Header
-  doc.setFillColor(44, 49, 54);
-  doc.roundedRect(pageWidth - margin - 52, 14, 46, 18, 2, 2, 'F');
-  doc.setTextColor(245, 183, 0);
-  doc.setFontSize(11);
-  doc.setFont('helvetica', 'bold');
-  doc.text(`INVOICE #${transaction.id}`, pageWidth - margin - 49, 21);
-  doc.setTextColor(233, 231, 226);
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'normal');
-  doc.text(`DATE: ${transaction.date}`, pageWidth - margin - 49, 28);
-
-  // 3. Metadata Grid
-  let y = 43;
-  doc.setFillColor(245, 245, 247);
-  doc.roundedRect(margin, y, contentWidth, 25, 2, 2, 'F');
-  doc.setDrawColor(220, 223, 227);
-  doc.roundedRect(margin, y, contentWidth, 25, 2, 2, 'S');
-
-  // Customer column
-  doc.setFontSize(7.5);
-  doc.setTextColor(107, 114, 120);
-  doc.setFont('helvetica', 'bold');
-  doc.text('BILLED CUSTOMER / FACTORY:', margin + 4, y + 6);
-  doc.setFontSize(10);
-  doc.setTextColor(34, 38, 42);
-  doc.text(transaction.factory || 'Walk-in Counter Customer', margin + 4, y + 13);
-
-  doc.setFontSize(7.5);
-  doc.setTextColor(107, 114, 120);
-  doc.text(`Time: ${transaction.time || '--:--'}  |  Order Status: ${transaction.confirmed ? 'Confirmed' : 'Pending'}`, margin + 4, y + 20);
-
-  // Status column
-  const statusX = pageWidth - margin - 60;
-  doc.setFontSize(7.5);
-  doc.text('PAYMENT STATUS:', statusX, y + 6);
-
-  if (isPaid) {
-    doc.setFillColor(76, 154, 90); // Green
-    doc.setTextColor(255, 255, 255);
-  } else if (isPartial) {
-    doc.setFillColor(245, 183, 0); // Yellow/Amber
-    doc.setTextColor(28, 31, 34);
-  } else {
-    doc.setFillColor(209, 67, 67); // Red
-    doc.setTextColor(255, 255, 255);
-  }
-  doc.roundedRect(statusX, y + 8, 54, 8, 1.5, 1.5, 'F');
-  doc.setFontSize(7.5);
-  doc.setFont('helvetica', 'bold');
-  doc.text(statusLabel, statusX + 4, y + 13.5);
-
-  doc.setTextColor(107, 114, 120);
-  doc.setFontSize(7.5);
-  doc.setFont('helvetica', 'normal');
-  doc.text(`Payment Method: ${transaction.method || 'Standard Account'}`, statusX, y + 21);
-
-  // 4. Line Items Table Header
-  y = 75;
-  doc.setFillColor(44, 49, 54);
-  doc.rect(margin, y, contentWidth, 8, 'F');
-  doc.setTextColor(245, 183, 0);
-  doc.setFontSize(8);
-  doc.setFont('helvetica', 'bold');
+  // Proportional responsive columns that cleanly scale on A4, A5, B5, Letter, Legal & Landscape
+  const colNumW = isCompactSheet ? 7 : 9;
+  const colSizeW = Math.max(14, contentWidth * 0.11);
+  const colColorW = Math.max(14, contentWidth * 0.11);
+  const colQtyW = Math.max(12, contentWidth * 0.09);
+  const colRateW = Math.max(18, contentWidth * 0.13);
+  const colTotW = Math.max(21, contentWidth * 0.15);
+  const colNameW = Math.max(30, contentWidth - colNumW - colSizeW - colColorW - colQtyW - colRateW - colTotW);
 
   const colX = {
-    num: margin + 4,
-    name: margin + 14,
-    size: margin + 85,
-    color: margin + 105,
-    qty: margin + 125,
-    rate: margin + 143,
-    total: margin + 163
+    num: margin + 2.5,
+    name: margin + colNumW + 1,
+    size: margin + colNumW + colNameW + 1.5,
+    color: margin + colNumW + colNameW + colSizeW + 1.5,
+    qtyRight: margin + colNumW + colNameW + colSizeW + colColorW + colQtyW - 2,
+    rateRight: margin + colNumW + colNameW + colSizeW + colColorW + colQtyW + colRateW - 2,
+    totalRight: margin + contentWidth - 2.5
   };
 
-  doc.text('#', colX.num, y + 5.5);
-  doc.text('PRODUCT SPECIFICATION', colX.name, y + 5.5);
-  doc.text('SIZE', colX.size, y + 5.5);
-  doc.text('COLOR', colX.color, y + 5.5);
-  doc.text('QTY', colX.qty, y + 5.5);
-  doc.text('RATE (RS)', colX.rate, y + 5.5);
-  doc.text('TOTAL (RS)', colX.total, y + 5.5);
+  let pageNumber = 1;
 
-  // 5. Line Items Rows
-  y += 8;
+  const drawPageChrome = (pageNum: number) => {
+    if (showWatermark) {
+      doc.saveGraphicsState();
+      doc.setTextColor(232, 235, 239);
+      doc.setFont(font, 'bold');
+      doc.setFontSize(isCompactSheet ? 24 : 34);
+      doc.text(
+        isPaid ? 'FALCON ROD MAKER · PAID' : 'FALCON ROD MAKER · OFFICIAL',
+        pageWidth / 2,
+        pageHeight * 0.56,
+        { align: 'center', angle: 32 }
+      );
+      doc.restoreGraphicsState();
+    }
+
+    if (exportCfg.showAccentBar !== false) {
+      doc.setFillColor(accR, accG, accB);
+      doc.rect(0, 0, pageWidth, 4.5, 'F');
+      doc.setFillColor(hBgR, hBgG, hBgB);
+      for (let x = 0; x < pageWidth; x += 12) {
+        doc.triangle(x, 0, x + 6, 0, x + 3, 4.5, 'F');
+      }
+    }
+
+    doc.setFillColor(hBgR, hBgG, hBgB);
+    doc.rect(0, pageHeight - 7, pageWidth, 7, 'F');
+    doc.setTextColor(hTxtR, hTxtG, hTxtB);
+    doc.setFontSize(6.5);
+    doc.setFont(font, 'bold');
+    const footerStr = showPageNumbers
+      ? `${resolvedFooterNote.slice(0, 82)} · PAGE ${pageNum}`
+      : resolvedFooterNote.slice(0, 96);
+    doc.text(footerStr, pageWidth / 2, pageHeight - 2.5, { align: 'center' });
+  };
+
+  const drawTableHeader = (yPos: number) => {
+    doc.setFillColor(tblBgR, tblBgG, tblBgB);
+    doc.rect(margin, yPos, contentWidth, 7.5, 'F');
+    doc.setTextColor(tblTxtR, tblTxtG, tblTxtB);
+    doc.setFontSize(isCompactSheet ? 6.8 : 7.8);
+    doc.setFont(font, 'bold');
+
+    doc.text('#', colX.num, yPos + 5);
+    doc.text('PRODUCT SPECIFICATION', colX.name, yPos + 5);
+    doc.text('SIZE', colX.size, yPos + 5);
+    doc.text('COLOR', colX.color, yPos + 5);
+    doc.text('QTY', colX.qtyRight, yPos + 5, { align: 'right' });
+    doc.text('RATE', colX.rateRight, yPos + 5, { align: 'right' });
+    doc.text('TOTAL (RS)', colX.totalRight, yPos + 5, { align: 'right' });
+    return yPos + 7.5;
+  };
+
+  const ensureSpace = (neededMm: number, yRef: number, repeatTableHeader: boolean = false): number => {
+    if (yRef + neededMm <= pageHeight - 13) return yRef;
+    doc.addPage();
+    pageNumber += 1;
+    drawPageChrome(pageNumber);
+    let nextY = 10;
+    if (repeatTableHeader) {
+      nextY = drawTableHeader(nextY);
+    }
+    return nextY;
+  };
+
+  drawPageChrome(pageNumber);
+
+  // 2. Main Header Block
+  const headerTop = exportCfg.showAccentBar !== false ? 8.5 : 6;
+  const headerHeight = isCompactSheet ? 23 : 26;
+  doc.setFillColor(hBgR, hBgG, hBgB);
+  doc.rect(margin, headerTop, contentWidth, headerHeight, 'F');
+
+  let titleStartX = margin + 4;
+  if (showLogo) {
+    const logoSize = isCompactSheet ? 17 : 20.5;
+    if (drawJsPdfFalconLogo(doc, margin + 3, headerTop + 2.5, logoSize, logoSize)) {
+      titleStartX = margin + logoSize + 6;
+    }
+  }
+
+  const badgeWidth = isCompactSheet ? 40 : 48;
+  const badgeX = pageWidth - margin - badgeWidth - 3;
+  doc.setFillColor(44, 49, 54);
+  doc.roundedRect(badgeX, headerTop + 3.5, badgeWidth, headerHeight - 7, 2, 2, 'F');
+  doc.setDrawColor(accR, accG, accB);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(badgeX, headerTop + 3.5, badgeWidth, headerHeight - 7, 2, 2, 'S');
+
+  doc.setTextColor(hTxtR, hTxtG, hTxtB);
+  doc.setFontSize(isCompactSheet ? 8.5 : 10.5);
+  doc.setFont('helvetica', 'bold');
+  doc.text(`INV #${transaction.id}`.slice(0, 18), badgeX + 3, headerTop + (isCompactSheet ? 9.5 : 10.5));
+  doc.setTextColor(233, 231, 226);
+  doc.setFontSize(isCompactSheet ? 6.8 : 7.8);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(34, 38, 42);
+  doc.text(`DATE: ${transaction.date}`, badgeX + 3, headerTop + (isCompactSheet ? 15.5 : 17));
 
+  const titleMaxW = Math.max(35, badgeX - titleStartX - 4);
+  doc.setTextColor(hTxtR, hTxtG, hTxtB);
+  doc.setFontSize(isCompactSheet ? 12 : 14.5);
+  doc.setFont(font, 'bold');
+  const resolvedBrand = (companyName || exportCfg.companyName || 'FALCON ROD MAKER').toUpperCase();
+  doc.text(doc.splitTextToSize(resolvedBrand, titleMaxW)[0], titleStartX, headerTop + 9.5);
+
+  doc.setTextColor(hSubR, hSubG, hSubB);
+  doc.setFontSize(isCompactSheet ? 7 : 8.2);
+  doc.setFont(font, 'normal');
+  const subText = companyTagline || exportCfg.subtitle || 'Industrial Fan Accessories & Workshop ERP · Gujrat, Pakistan';
+  doc.text(doc.splitTextToSize(subText, titleMaxW)[0], titleStartX, headerTop + 15);
+  doc.setFontSize(isCompactSheet ? 6.5 : 7.5);
+  doc.text('Authorized Workshop POS & Goods Dispatch Ledger', titleStartX, headerTop + 20);
+
+  // 3. Metadata Grid
+  let y = headerTop + headerHeight + 4;
+  const metaHeight = isCompactSheet ? 22 : 24;
+  doc.setFillColor(245, 246, 248);
+  doc.roundedRect(margin, y, contentWidth, metaHeight, 2, 2, 'F');
+  doc.setDrawColor(220, 223, 227);
+  doc.roundedRect(margin, y, contentWidth, metaHeight, 2, 2, 'S');
+
+  const statusColW = isCompactSheet ? 44 : 56;
+  const statusX = pageWidth - margin - statusColW - 3;
+  const customerMaxW = Math.max(40, statusX - (margin + 4) - 4);
+
+  doc.setFontSize(7);
+  doc.setTextColor(107, 114, 120);
+  doc.setFont(font, 'bold');
+  doc.text('BILLED CUSTOMER / FACTORY:', margin + 4, y + 5.5);
+  doc.setFontSize(isCompactSheet ? 9 : 10);
+  doc.setTextColor(34, 38, 42);
+  const customerLine = doc.splitTextToSize(transaction.factory || 'Walk-in Counter Customer', customerMaxW)[0];
+  doc.text(customerLine, margin + 4, y + 11.5);
+
+  doc.setFontSize(7);
+  doc.setFont(font, 'normal');
+  doc.setTextColor(107, 114, 120);
+  const metaParts = [
+    showTimestamp ? `Time: ${transaction.time || '--:--'}` : '',
+    `Status: ${transaction.confirmed ? 'Confirmed' : 'Pending'}`,
+    transaction.batchId ? `Batch: ${transaction.batchId}` : ''
+  ].filter(Boolean);
+  doc.text(doc.splitTextToSize(metaParts.join('  |  '), customerMaxW)[0], margin + 4, y + 18.5);
+
+  doc.setFontSize(7);
+  doc.setFont(font, 'bold');
+  doc.text('PAYMENT STATUS:', statusX, y + 5.5);
+
+  if (isPaid) {
+    doc.setFillColor(76, 154, 90);
+    doc.setTextColor(255, 255, 255);
+  } else if (isPartial) {
+    doc.setFillColor(245, 183, 0);
+    doc.setTextColor(28, 31, 34);
+  } else {
+    doc.setFillColor(209, 67, 67);
+    doc.setTextColor(255, 255, 255);
+  }
+  doc.roundedRect(statusX, y + 7.5, statusColW, 7.5, 1.5, 1.5, 'F');
+  doc.setFontSize(isCompactSheet ? 6.5 : 7.5);
+  doc.text(statusLabel, statusX + statusColW / 2, y + 12.5, { align: 'center' });
+
+  doc.setTextColor(107, 114, 120);
+  doc.setFontSize(7);
+  doc.setFont(font, 'normal');
+  doc.text(`Method: ${transaction.method || 'Cash'}`, statusX, y + 20);
+
+  // 4. Line Items Table Header & Rows with full pagination
+  y += metaHeight + 5;
+  y = drawTableHeader(y);
+
+  const rowH = isCompactSheet ? 6.6 : 7.4;
   items.forEach((item, index) => {
-    if (index % 2 === 1) {
+    y = ensureSpace(rowH, y, true);
+
+    if (exportCfg.showStripedRows !== false && index % 2 === 1) {
       doc.setFillColor(248, 249, 250);
-      doc.rect(margin, y, contentWidth, 7, 'F');
+      doc.rect(margin, y, contentWidth, rowH, 'F');
     }
     doc.setDrawColor(230, 233, 236);
-    doc.line(margin, y + 7, margin + contentWidth, y + 7);
+    doc.line(margin, y + rowH, margin + contentWidth, y + rowH);
 
-    doc.text(String(index + 1), colX.num, y + 5);
-    doc.text(String(item.name).slice(0, 36), colX.name, y + 5);
-    doc.text(String(item.size || '-').slice(0, 10), colX.size, y + 5);
-    doc.text(String(item.color || '-').slice(0, 10), colX.color, y + 5);
-    doc.text(String(item.qty), colX.qty, y + 5);
-    doc.text(fmt(item.rate), colX.rate, y + 5);
-    doc.setFont('helvetica', 'bold');
-    doc.text(fmt(item.total), colX.total, y + 5);
-    doc.setFont('helvetica', 'normal');
+    doc.setFont(font, 'normal');
+    doc.setFontSize(isCompactSheet ? 7 : 8);
+    doc.setTextColor(34, 38, 42);
 
-    y += 7.5;
+    const truncFit = (txt: string, maxMm: number) => {
+      let s = String(txt || '').trim();
+      while (s.length > 1 && doc.getTextWidth(s) > maxMm) {
+        s = s.slice(0, -1);
+      }
+      return s.length < String(txt || '').trim().length && s.length > 2 ? s.slice(0, -1) + '…' : s;
+    };
+
+    const baselineY = y + rowH - 2.3;
+    doc.text(String(index + 1), colX.num, baselineY);
+    doc.text(truncFit(item.name, colNameW - 3), colX.name, baselineY);
+    doc.text(truncFit(item.size || '-', colSizeW - 2.5), colX.size, baselineY);
+    doc.text(truncFit(item.color || '-', colColorW - 2.5), colX.color, baselineY);
+    doc.text(String(item.qty), colX.qtyRight, baselineY, { align: 'right' });
+    doc.text(fmt(item.rate), colX.rateRight, baselineY, { align: 'right' });
+    doc.setFont(font, 'bold');
+    doc.text(fmt(item.total), colX.totalRight, baselineY, { align: 'right' });
+
+    y += rowH;
   });
 
-  // 6. Summary & Financial Totals Box
+  // 6. Summary, Words & QR Block (ensure no page clipping)
   y += 4;
-  const summaryWidth = 75;
+  const summaryBoxH = showUrdu ? 36 : 26;
+  y = ensureSpace(summaryBoxH + 6, y, false);
+
+  const summaryWidth = isCompactSheet ? Math.min(62, contentWidth * 0.45) : 74;
   const summaryX = pageWidth - margin - summaryWidth;
+  const wordsWidth = summaryX - margin - 5;
 
-  doc.setFillColor(245, 245, 247);
-  doc.roundedRect(summaryX, y, summaryWidth, 34, 2, 2, 'F');
+  // Amount in words card (Left)
+  doc.setFillColor(252, 252, 253);
+  doc.roundedRect(margin, y, wordsWidth, summaryBoxH, 2, 2, 'F');
   doc.setDrawColor(220, 223, 227);
-  doc.roundedRect(summaryX, y, summaryWidth, 34, 2, 2, 'S');
+  doc.roundedRect(margin, y, wordsWidth, summaryBoxH, 2, 2, 'S');
 
-  doc.setFontSize(8);
+  doc.setFontSize(7);
   doc.setTextColor(107, 114, 120);
-  doc.text('Order Gross Total:', summaryX + 4, y + 7);
-  doc.setFont('helvetica', 'bold');
+  doc.setFont(font, 'bold');
+  doc.text('AMOUNT IN WORDS (ENGLISH):', margin + 3.5, y + 6);
+  doc.setFont(font, 'normal');
   doc.setTextColor(34, 38, 42);
-  doc.text(fmt(transaction.total), summaryX + summaryWidth - 4, y + 7, { align: 'right' });
+  doc.setFontSize(isCompactSheet ? 7 : 7.8);
+  const enWords = doc.splitTextToSize(amountInWordsEnglish(transaction.total), wordsWidth - 7);
+  doc.text(enWords.slice(0, 2), margin + 3.5, y + 11.5);
 
-  doc.setFont('helvetica', 'normal');
+  if (showUrdu) {
+    doc.setFontSize(6.8);
+    doc.setTextColor(107, 114, 120);
+    doc.setFont(font, 'bold');
+    doc.text('AMOUNT IN WORDS (URDU):', margin + 3.5, y + 21.5);
+    const urWordsText = amountInWordsUrdu(transaction.total);
+    const urduImg = renderUrduTextPngForPdf(urWordsText, Math.max(40, wordsWidth - 7), 22);
+    if (urduImg) {
+      try {
+        doc.addImage(urduImg.dataUrl, 'PNG', margin + 3.5, y + 23, urduImg.widthMm, Math.min(10.5, urduImg.heightMm));
+      } catch {
+        doc.setFont(font, 'normal');
+        doc.setFontSize(7);
+        doc.text(amountInWordsEnglish(transaction.total), margin + 3.5, y + 28);
+      }
+    }
+  }
+
+  // Totals Box (Right)
+  doc.setFillColor(245, 245, 247);
+  doc.roundedRect(summaryX, y, summaryWidth, summaryBoxH, 2, 2, 'F');
+  doc.setDrawColor(220, 223, 227);
+  doc.roundedRect(summaryX, y, summaryWidth, summaryBoxH, 2, 2, 'S');
+
+  doc.setFontSize(isCompactSheet ? 7.2 : 8);
+  doc.setFont(font, 'normal');
   doc.setTextColor(107, 114, 120);
-  doc.text('Amount Received:', summaryX + 4, y + 15);
-  doc.setFont('helvetica', 'bold');
+  doc.text('Order Gross Total:', summaryX + 3.5, y + 7.5);
+  doc.setFont(font, 'bold');
+  doc.setTextColor(34, 38, 42);
+  doc.text(fmt(transaction.total), summaryX + summaryWidth - 3.5, y + 7.5, { align: 'right' });
+
+  doc.setFont(font, 'normal');
+  doc.setTextColor(107, 114, 120);
+  doc.text('Amount Received:', summaryX + 3.5, y + 15);
+  doc.setFont(font, 'bold');
   doc.setTextColor(76, 154, 90);
-  doc.text(fmt(totalPaid), summaryX + summaryWidth - 4, y + 15, { align: 'right' });
+  doc.text(fmt(totalPaid), summaryX + summaryWidth - 3.5, y + 15, { align: 'right' });
 
   doc.setDrawColor(200, 203, 207);
-  doc.line(summaryX + 4, y + 19, summaryX + summaryWidth - 4, y + 19);
+  doc.line(summaryX + 3.5, y + 19, summaryX + summaryWidth - 3.5, y + 19);
 
-  doc.setFont('helvetica', 'bold');
+  doc.setFont(font, 'bold');
   doc.setTextColor(dueAmount > 0 ? 209 : 76, dueAmount > 0 ? 67 : 154, dueAmount > 0 ? 67 : 90);
-  doc.setFontSize(9);
-  doc.text('Balance Due:', summaryX + 4, y + 27);
-  doc.text(fmt(dueAmount), summaryX + summaryWidth - 4, y + 27, { align: 'right' });
+  doc.setFontSize(isCompactSheet ? 8.2 : 9);
+  doc.text('Balance Due:', summaryX + 3.5, y + 26.5);
+  doc.text(fmt(dueAmount), summaryX + summaryWidth - 3.5, y + 26.5, { align: 'right' });
 
-  // Amount in words (Left side of summary)
-  const wordsWidth = summaryX - margin - 6;
-  doc.setFillColor(252, 252, 253);
-  doc.roundedRect(margin, y, wordsWidth, 34, 2, 2, 'F');
-  doc.setDrawColor(220, 223, 227);
-  doc.roundedRect(margin, y, wordsWidth, 34, 2, 2, 'S');
-
-  doc.setFontSize(7.5);
-  doc.setTextColor(107, 114, 120);
-  doc.setFont('helvetica', 'bold');
-  doc.text('AMOUNT IN WORDS (ENGLISH):', margin + 4, y + 7);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(34, 38, 42);
-  doc.setFontSize(8);
-  const enWords = doc.splitTextToSize(amountInWordsEnglish(transaction.total), wordsWidth - 8);
-  doc.text(enWords, margin + 4, y + 13);
-
-  doc.setFontSize(7.5);
-  doc.setTextColor(107, 114, 120);
-  doc.setFont('helvetica', 'bold');
-  doc.text('AMOUNT IN WORDS (URDU):', margin + 4, y + 23);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text(amountInWordsUrdu(transaction.total), margin + 4, y + 29);
+  y += summaryBoxH + 5;
 
   // 7. Payment History Log (if any)
-  y += 40;
-  if (relevantPayments.length > 0 && y < pageHeight - 55) {
-    doc.setFontSize(8);
-    doc.setFont('helvetica', 'bold');
+  if (relevantPayments.length > 0) {
+    y = ensureSpace(16, y, false);
+    doc.setFontSize(7.8);
+    doc.setFont(font, 'bold');
     doc.setTextColor(34, 38, 42);
     doc.text('RECORDED CUSTOMER PAYMENTS:', margin, y);
     y += 4;
 
-    relevantPayments.slice(0, 3).forEach(p => {
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.5);
+    relevantPayments.slice(0, 5).forEach(p => {
+      y = ensureSpace(5.5, y, false);
+      doc.setFont(font, 'normal');
+      doc.setFontSize(7.2);
       doc.setTextColor(107, 114, 120);
-      doc.text(`• ${p.date} (${p.time}) - ${p.method}: ${fmt(p.amount)} [${p.detail || 'Received'}]`, margin + 2, y);
-      y += 5;
+      doc.text(
+        `• ${p.date} (${p.time}) - ${p.method}: ${fmt(p.amount)} [${p.detail || 'Received'}]`.slice(0, 95),
+        margin + 2,
+        y
+      );
+      y += 4.5;
     });
     y += 2;
   }
 
-  // 8. Signatures and Verification Footer
-  const footerY = pageHeight - 38;
-  doc.setDrawColor(220, 223, 227);
-  doc.line(margin, footerY, margin + contentWidth, footerY);
+  // 8. QR Verification + Authorized Signatures & Official Rubber Stamp Block
+  const hasFooterBlock = showQr || showSignatures || (showStamp && Boolean(effectiveStampUrl));
+  if (hasFooterBlock) {
+    const qrPanelHeight = showQr ? 26 : 0;
+    const sigPanelHeight = showSignatures || effectiveStampUrl ? 28 : 0;
+    const blockHeight = Math.max(qrPanelHeight, sigPanelHeight) + 4;
+    y = ensureSpace(blockHeight + 4, y, false);
 
-  doc.setFontSize(7.5);
-  doc.setTextColor(107, 114, 120);
-  doc.setFont('helvetica', 'normal');
+    // Anchor cleanly above bottom band if plenty of room remains
+    const minAnchorY = pageHeight - 10 - blockHeight;
+    if (y < minAnchorY && pageNumber === 1 && minAnchorY - y < 48) {
+      y = minAnchorY;
+    }
 
-  // Signature lines
-  const sigWidth = 45;
-  doc.line(margin + 6, footerY + 18, margin + 6 + sigWidth, footerY + 18);
-  doc.text('Prepared By (Operator)', margin + 10, footerY + 22);
+    doc.setDrawColor(220, 223, 227);
+    doc.line(margin, y, margin + contentWidth, y);
+    y += 3;
 
-  doc.line(pageWidth / 2 - sigWidth / 2, footerY + 18, pageWidth / 2 + sigWidth / 2, footerY + 18);
-  doc.text('Factory Quality & Dispatch', pageWidth / 2 - 20, footerY + 22);
+    let sigLeftOffset = margin;
+    if (showQr) {
+      const qrSizeMm = isCompactSheet ? 19 : 22;
+      drawQrOnJsPdf(doc, orderDetailsUrl, margin, y, qrSizeMm, 2);
 
-  doc.line(pageWidth - margin - 6 - sigWidth, footerY + 18, pageWidth - margin - 6, footerY + 18);
-  doc.text('Customer Receiver Signature', pageWidth - margin - 6 - sigWidth + 4, footerY + 22);
+      const qrMetaX = margin + qrSizeMm + 3;
+      const qrMetaW = isCompactSheet ? 32 : 44;
+      doc.setFont(font, 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(34, 38, 42);
+      doc.text('SCAN QR TO VERIFY', qrMetaX, y + 4.5);
+      doc.setFont(font, 'normal');
+      doc.setFontSize(6.5);
+      doc.setTextColor(107, 114, 120);
+      doc.text(`Order #${transaction.id}`, qrMetaX, y + 9);
+      const urlLines = doc.splitTextToSize(orderDetailsUrl, qrMetaW);
+      doc.setFontSize(5.5);
+      doc.text(urlLines.slice(0, 3), qrMetaX, y + 13.5);
 
-  // Bottom Notice
-  doc.setFillColor(28, 31, 34);
-  doc.rect(0, pageHeight - 7, pageWidth, 7, 'F');
-  doc.setTextColor(245, 183, 0);
-  doc.setFontSize(6.5);
-  doc.setFont('helvetica', 'bold');
-  doc.text('FALCON ROD MAKER · COMPUTER GENERATED DISPATCH INVOICE · GUJRAT, PUNJAB', pageWidth / 2, pageHeight - 2.5, { align: 'center' });
+      sigLeftOffset = qrMetaX + qrMetaW + 4;
+    }
+
+    if (showSignatures || (showStamp && effectiveStampUrl)) {
+      const sigAreaWidth = pageWidth - margin - sigLeftOffset;
+      const slotCount = showQr ? 2 : 3;
+      const slotGap = 5;
+      const slotW = (sigAreaWidth - slotGap * (slotCount - 1)) / slotCount;
+      const baselineY = y + 21;
+
+      const drawSlot = (slotIdx: number, label: string, drawMedia: 'none' | 'sig' | 'stamp' | 'customerSig') => {
+        const sx = sigLeftOffset + slotIdx * (slotW + slotGap);
+        if (drawMedia === 'sig') {
+          const sigReady = getPdfReadySignatureAsset(effectiveSignatureUrl);
+          if (sigReady) {
+            drawJsPdfImageContained(doc, sigReady.src, sigReady.fmt, sx + slotW * 0.1, y + 1, slotW * 0.8, 18);
+          }
+        }
+        if (drawMedia === 'customerSig' && transaction.customerSignature) {
+          const custSigReady = getPdfReadySignatureAsset(transaction.customerSignature);
+          if (custSigReady) {
+            drawJsPdfImageContained(doc, custSigReady.src, custSigReady.fmt, sx + slotW * 0.08, y + 1, slotW * 0.84, 18);
+          }
+        }
+        if (drawMedia === 'stamp' && showStamp) {
+          const stampReady = getPdfReadySignatureAsset(effectiveStampUrl);
+          if (stampReady) {
+            const stampW = Math.min(20, slotW * 0.56);
+            drawJsPdfImageContained(doc, stampReady.src, stampReady.fmt, sx + (slotW - stampW) / 2, y + 0.5, stampW, 19);
+          }
+        }
+        doc.setDrawColor(148, 163, 184);
+        doc.line(sx, baselineY, sx + slotW, baselineY);
+        doc.setFont(font, 'normal');
+        doc.setFontSize(6.8);
+        doc.setTextColor(107, 114, 120);
+        doc.text(label, sx + slotW / 2, baselineY + 4, { align: 'center' });
+      };
+
+      if (slotCount === 2) {
+        const hasSig0 = Boolean(effectiveSignatureUrl);
+        const hasStamp0 = Boolean(showStamp && effectiveStampUrl);
+        if (hasSig0 && hasStamp0) {
+          const sx = sigLeftOffset;
+          const sigReady = getPdfReadySignatureAsset(effectiveSignatureUrl);
+          const stampReady = getPdfReadySignatureAsset(effectiveStampUrl);
+          if (sigReady) {
+            drawJsPdfImageContained(doc, sigReady.src, sigReady.fmt, sx + 1, y + 2, slotW * 0.56, 16);
+          }
+          if (stampReady) {
+            const stampDim = Math.min(16, slotW * 0.36);
+            drawJsPdfImageContained(doc, stampReady.src, stampReady.fmt, sx + slotW - stampDim - 1, y + 1.5, stampDim, stampDim);
+          }
+          drawSlot(0, 'Authorized Signature & Official Seal', 'none');
+        } else {
+          drawSlot(
+            0,
+            'Authorized Signature & Official Seal',
+            hasSig0 ? 'sig' : hasStamp0 ? 'stamp' : 'none'
+          );
+        }
+        drawSlot(1, 'Customer Receiver Signature', transaction.customerSignature ? 'customerSig' : 'none');
+      } else {
+        drawSlot(0, 'Customer Receiver Signature', transaction.customerSignature ? 'customerSig' : 'none');
+        drawSlot(1, 'Official Stamp & Seal', 'stamp');
+        drawSlot(2, 'Authorized Signatory', 'sig');
+      }
+    }
+  }
 
   // Save the PDF
   const filename = `Invoice_${transaction.id}_${(transaction.factory || 'Order').replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
@@ -452,7 +682,7 @@ export function exportSingleTransactionPDF({
     category: 'invoice',
     format: 'pdf',
     fileName: filename,
-    fileSize: '~140 KB',
+    fileSize: `~${Math.max(45, Math.round(pdfBlob.size / 1024))} KB`,
     dataUrl: pdfDataUrl,
     description: `Official PDF invoice for ${transaction.factory || 'Walk-in customer'}. Total: ${fmt(transaction.total)}.`,
     recordCount: items.length,
@@ -468,22 +698,37 @@ export function exportSingleTransactionPDF({
 }
 
 /**
- * Renders the transaction using the exact CSS layout and triggers print / Save as PDF.
- * Leveraging current CSS styles, colors, typography, hazard bar, and print-media rules.
+ * Renders the transaction using crisp industrial layout CSS and triggers print / Save as PDF.
+ * Includes QR verification, uploaded digital signature & official stamp, responsive A5/B5 fit,
+ * optional diagonal watermark, and strict HTML escaping.
  */
 export function printStyledTransactionDocument({
   transaction,
   customerPayments,
   companyName = 'Falcon Rod Maker',
   companyTagline = 'Precision Fan Rod Manufacturing ERP · Gujrat, Pakistan',
+  signatureUrl,
+  stampUrl,
   pageSetup,
+  customExportConfig,
   autoPrint = false
 }: ExportTransactionPdfOptions) {
   const effectiveSetup = { ...getEffectivePageSetup(), ...pageSetup };
+  const exportCfg = { ...getSavedExportConfig(), ...customExportConfig };
   const styles = calculatePrintPageStyles(effectiveSetup);
   const spec = PAPER_SIZE_SPECS[effectiveSetup.paperSize] || PAPER_SIZE_SPECS.a4;
   const isLandscape = styles.effectiveOrientation === 'landscape';
+  const isCompactPaper = spec.widthMm > 0 && spec.widthMm <= 180;
   const copies = Math.max(1, Math.min(3, effectiveSetup.printCopies || 1));
+
+  const savedAssets = getSavedSignatureAssets();
+  const effectiveSignatureUrl = signatureUrl || savedAssets.signatureUrl;
+  const effectiveStampUrl = stampUrl || savedAssets.stampUrl;
+
+  const includeQr = effectiveSetup.includeQrCode !== false && exportCfg.showQrCode !== false;
+  const includeStamp = exportCfg.showOfficialStamp !== false;
+  const orderDetailsUrl = buildOrderDetailsUrl(transaction.id);
+  const qrSvgHtml = includeQr ? generateQrSvg(orderDetailsUrl, isCompactPaper ? 74 : 88, 2) : '';
 
   const relevantPayments = customerPayments.filter(p => p.txnId === transaction.id);
   const paymentsSum = relevantPayments.reduce((s, p) => s + p.amount, 0);
@@ -502,7 +747,7 @@ export function printStyledTransactionDocument({
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Invoice #${transaction.id} - ${transaction.factory || 'Order'} (${spec.name} ${styles.effectiveOrientation.toUpperCase()})</title>
+  <title>Invoice #${escHtml(transaction.id)} - ${escHtml(transaction.factory || 'Order')} (${escHtml(spec.name)} ${styles.effectiveOrientation.toUpperCase()})</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Nastaliq+Urdu:wght@400;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet">
@@ -515,223 +760,260 @@ export function printStyledTransactionDocument({
     }
     body {
       margin: 0 auto;
-      padding: ${styles.marginCss === '0' ? '4px' : '14px'};
+      padding: ${styles.marginCss === '0' ? '4px' : isCompactPaper ? '8px' : '14px'};
       width: ${styles.bodyWidthCss};
       max-width: 100%;
       font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
       color: #1C1F22;
       background: #FFFFFF;
-      font-size: ${isLandscape ? '11.5px' : '12px'};
+      font-size: ${isCompactPaper ? '10.5px' : isLandscape ? '11.5px' : '12px'};
       line-height: 1.4;
       ${effectiveSetup.scale && effectiveSetup.scale !== 100 ? `zoom: ${effectiveSetup.scale / 100};` : ''}
       ${effectiveSetup.colorMode === 'monochrome' ? 'filter: grayscale(100%) contrast(125%);' : ''}
     }
+    .copy-sheet {
+      position: relative;
+      z-index: 1;
+    }
+    ${effectiveSetup.showWatermark ? `
+    .watermark-layer {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0.065;
+      transform: rotate(-28deg);
+      font-family: 'Oswald', sans-serif;
+      font-size: ${isCompactPaper ? '40px' : '64px'};
+      font-weight: 700;
+      letter-spacing: 6px;
+      text-transform: uppercase;
+      color: #1C1F22;
+    }` : ''}
     .hazard-strip {
       height: 6px;
       width: 100%;
-      background: repeating-linear-gradient(135deg, #F5B700 0 14px, #1C1F22 14px 28px);
-      margin-bottom: 12px;
+      background: repeating-linear-gradient(135deg, ${exportCfg.accentColor || '#F5B700'} 0 14px, ${exportCfg.headerBgColor || '#1C1F22'} 14px 28px);
+      margin-bottom: 10px;
       border-radius: 2px;
     }
     .header-card {
-      background: #1C1F22;
+      background: ${exportCfg.headerBgColor || '#1C1F22'};
       color: #E9E7E2;
-      padding: ${isLandscape ? '14px 20px' : '18px 22px'};
+      padding: ${isCompactPaper ? '10px 14px' : isLandscape ? '14px 20px' : '16px 20px'};
       border-radius: 8px;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 14px;
+      gap: 12px;
+      margin-bottom: 12px;
     }
     .brand-title {
       font-family: 'Oswald', sans-serif;
-      font-size: ${isLandscape ? '22px' : '24px'};
+      font-size: ${isCompactPaper ? '18px' : isLandscape ? '22px' : '24px'};
       font-weight: 700;
-      letter-spacing: 1px;
-      color: #F5B700;
+      letter-spacing: 0.8px;
+      color: ${exportCfg.headerTextColor || '#F5B700'};
       margin: 0;
       text-transform: uppercase;
     }
     .brand-sub {
-      color: #9AA0A6;
-      font-size: 11px;
-      margin-top: 3px;
+      color: ${exportCfg.headerSubtitleColor || '#CBD5E1'};
+      font-size: ${isCompactPaper ? '9.5px' : '11px'};
+      margin-top: 2px;
       font-family: 'IBM Plex Mono', monospace;
     }
     .badge-invoice {
       background: #2C3136;
       border: 1px solid #4A5257;
-      padding: 8px 16px;
+      padding: ${isCompactPaper ? '6px 10px' : '8px 14px'};
       border-radius: 6px;
       text-align: right;
+      flex-shrink: 0;
     }
     .badge-invoice .inv-num {
       font-family: 'IBM Plex Mono', monospace;
-      font-size: 16px;
+      font-size: ${isCompactPaper ? '13px' : '15px'};
       font-weight: 700;
       color: #F5B700;
     }
     .badge-invoice .inv-date {
-      font-size: 10px;
-      color: #9AA0A6;
+      font-size: 9.5px;
+      color: #CBD5E1;
       margin-top: 2px;
       font-family: 'IBM Plex Mono', monospace;
     }
     .meta-grid {
       display: grid;
       grid-template-columns: ${isLandscape ? '1.4fr 1fr 1fr' : '1.5fr 1fr'};
-      gap: 12px;
-      margin-bottom: 14px;
+      gap: 10px;
+      margin-bottom: 12px;
     }
     .info-card {
       background: #F7F5F0;
       border: 1px solid #DCDFE3;
-      padding: ${isLandscape ? '10px 14px' : '12px 16px'};
+      padding: ${isCompactPaper ? '8px 10px' : isLandscape ? '10px 14px' : '11px 14px'};
       border-radius: 6px;
     }
     .info-label {
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 700;
       text-transform: uppercase;
       color: #6B7278;
       font-family: 'IBM Plex Mono', monospace;
       letter-spacing: 0.5px;
-      margin-bottom: 4px;
+      margin-bottom: 3px;
     }
     .info-val-strong {
-      font-size: 14px;
+      font-size: ${isCompactPaper ? '12.5px' : '14px'};
       font-weight: 700;
       color: #22262A;
+      word-break: break-word;
     }
     .status-pill {
       display: inline-block;
-      padding: 4px 10px;
+      padding: 3px 9px;
       border-radius: 4px;
       font-family: 'IBM Plex Mono', monospace;
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
       text-transform: uppercase;
-      margin-top: 4px;
+      margin-top: 3px;
     }
-    .status-paid {
-      background: #E8F5E9;
-      color: #2E7D32;
-      border: 1px solid #A5D6A7;
-    }
-    .status-partial {
-      background: #FFF8E1;
-      color: #F57F17;
-      border: 1px solid #FFE082;
-    }
-    .status-unpaid {
-      background: #FFEBEE;
-      color: #C62828;
-      border: 1px solid #FFCDD2;
-    }
+    .status-paid { background: #E8F5E9; color: #2E7D32; border: 1px solid #A5D6A7; }
+    .status-partial { background: #FFF8E1; color: #F57F17; border: 1px solid #FFE082; }
+    .status-unpaid { background: #FFEBEE; color: #C62828; border: 1px solid #FFCDD2; }
     table.items-table {
       width: 100%;
       border-collapse: collapse;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
       font-family: 'IBM Plex Mono', monospace;
-      font-size: ${isLandscape ? '11px' : '11.5px'};
+      font-size: ${isCompactPaper ? '9.5px' : isLandscape ? '11px' : '11.5px'};
+      table-layout: fixed;
     }
     table.items-table th {
-      background: #2C3136;
-      color: #F5B700;
+      background: ${exportCfg.tableHeaderBgColor || '#2C3136'};
+      color: ${exportCfg.tableHeaderTextColor || '#F5B700'};
       text-align: left;
-      padding: ${isLandscape ? '7px 10px' : '9px 10px'};
-      font-size: 10px;
+      padding: ${isCompactPaper ? '6px 6px' : '8px 9px'};
+      font-size: ${isCompactPaper ? '8.5px' : '10px'};
       text-transform: uppercase;
       border: 1px solid #3A4045;
     }
     table.items-table td {
-      padding: ${isLandscape ? '7px 10px' : '9px 10px'};
+      padding: ${isCompactPaper ? '5px 6px' : '7px 9px'};
       border: 1px solid #DCDFE3;
       color: #22262A;
+      word-break: break-word;
+      vertical-align: top;
     }
-    table.items-table tr:nth-child(even) td {
-      background: #FAF9F6;
-    }
-    .num-col {
-      text-align: right;
-    }
-    .tag-pill {
-      display: inline-block;
-      padding: 2px 6px;
-      background: #ECEFF1;
-      border-radius: 3px;
-      font-size: 10px;
-      color: #455A64;
-      margin-left: 4px;
-    }
+    table.items-table tr:nth-child(even) td { background: #FAF9F6; }
+    .num-col { text-align: right; font-variant-numeric: tabular-nums; }
     .bottom-section {
       display: grid;
-      grid-template-columns: ${isLandscape ? '1.2fr 1fr' : '1.4fr 1fr'};
-      gap: 12px;
-      margin-bottom: 16px;
+      grid-template-columns: ${isLandscape ? '1.25fr 1fr' : '1.35fr 1fr'};
+      gap: 10px;
+      margin-bottom: 12px;
     }
     .totals-table {
       width: 100%;
       border-collapse: collapse;
       font-family: 'IBM Plex Mono', monospace;
-      font-size: 12px;
+      font-size: ${isCompactPaper ? '10.5px' : '11.5px'};
     }
-    .totals-table td {
-      padding: ${isLandscape ? '5px 8px' : '6px 10px'};
-    }
+    .totals-table td { padding: 4.5px 6px; }
     .totals-table tr.grand-total td {
       border-top: 2px solid #1C1F22;
-      font-size: 14px;
+      font-size: ${isCompactPaper ? '12px' : '13.5px'};
       font-weight: 700;
-      color: #DFA000;
-      padding-top: 8px;
+      padding-top: 7px;
     }
     .urdu-text {
       font-family: 'Noto Nastaliq Urdu', serif;
-      font-size: 13px;
-      line-height: 1.8;
+      font-size: ${isCompactPaper ? '11.5px' : '13px'};
+      line-height: 1.85;
       direction: rtl;
       color: #22262A;
       margin-top: 4px;
     }
+    .verification-footer-grid {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 14px;
+      margin-top: 14px;
+      padding-top: 10px;
+      border-top: 1px solid #DCDFE3;
+    }
+    .qr-verify-card {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 10px;
+      border: 1px solid #DCDFE3;
+      background: #FAF9F6;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+    .qr-verify-card svg {
+      display: block;
+      border: 1px solid #e2e8f0;
+      border-radius: 3px;
+    }
     .signatures-block {
+      flex: 1 1 240px;
       display: grid;
-      grid-template-columns: 1fr 1fr 1fr;
-      gap: 20px;
-      margin-top: ${isLandscape ? '20px' : '36px'};
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: ${isCompactPaper ? '10px' : '18px'};
       text-align: center;
       font-family: 'IBM Plex Mono', monospace;
-      font-size: 10px;
+      font-size: ${isCompactPaper ? '8.5px' : '9.5px'};
       color: #6B7278;
+      align-items: end;
+    }
+    .sig-slot-media {
+      height: ${isCompactPaper ? '36px' : '46px'};
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding-bottom: 3px;
+    }
+    .sig-slot-media img {
+      max-height: ${isCompactPaper ? '34px' : '44px'};
+      max-width: 100%;
+      object-fit: contain;
     }
     .sig-line {
       border-top: 1px dashed #9AA0A6;
-      padding-top: 6px;
-      margin-top: ${isLandscape ? '24px' : '40px'};
+      padding-top: 5px;
       font-weight: 600;
     }
     .footer-bar {
-      margin-top: 18px;
-      padding: 6px;
-      background: #1C1F22;
-      color: #F5B700;
+      margin-top: 12px;
+      padding: 6px 10px;
+      background: ${exportCfg.headerBgColor || '#1C1F22'};
+      color: ${exportCfg.headerTextColor || '#F5B700'};
       text-align: center;
       font-family: 'IBM Plex Mono', monospace;
-      font-size: 10px;
-      letter-spacing: 0.5px;
+      font-size: ${isCompactPaper ? '8.5px' : '9.5px'};
+      letter-spacing: 0.4px;
       border-radius: 4px;
     }
     .page-setup-stamp {
       display: flex;
       justify-content: space-between;
-      font-size: 8.5px;
+      font-size: 8px;
       color: #777;
-      margin-bottom: 6px;
+      margin-bottom: 5px;
       font-family: 'IBM Plex Mono', monospace;
     }
     .copy-block-break {
-      margin-top: 28px;
-      padding-top: 20px;
+      margin-top: 24px;
+      padding-top: 16px;
       border-top: 2px dashed #cbd5e1;
     }
     @media print {
@@ -742,182 +1024,199 @@ export function printStyledTransactionDocument({
         page-break-before: always;
         break-before: page;
       }
+      .verification-footer-grid {
+        break-inside: avoid;
+      }
     }
   </style>
 </head>
 <body>
+  ${effectiveSetup.showWatermark ? `<div class="watermark-layer">${isPaid ? 'FALCON PAID' : 'FALCON OFFICIAL'}</div>` : ''}
   ${Array.from({ length: copies }, (_, copyIndex) => `
-  <div class="${copyIndex > 0 ? 'copy-block-break' : ''}">
-  <!-- Header Page Setup Stamp -->
-  <div class="page-setup-stamp">
-    <span>FORMAT: ${spec.name.toUpperCase()} · ${styles.effectiveOrientation.toUpperCase()} · MARGINS: ${effectiveSetup.margins.toUpperCase()}${copies > 1 ? ` · COPY ${copyIndex + 1}/${copies}` : ''}</span>
-    ${effectiveSetup.includeTimestamp ? `<span>PRINTED: ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString()}</span>` : ''}
-    ${effectiveSetup.includePageNumbers ? `<span>PAGE ${copyIndex + 1} OF ${copies}</span>` : ''}
-  </div>
+  <div class="copy-sheet ${copyIndex > 0 ? 'copy-block-break' : ''}">
+    <div class="page-setup-stamp">
+      <span>FORMAT: ${escHtml(spec.name.toUpperCase())} · ${styles.effectiveOrientation.toUpperCase()}${copies > 1 ? ` · COPY ${copyIndex + 1}/${copies}` : ''}</span>
+      ${effectiveSetup.includeTimestamp !== false ? `<span>PRINTED: ${escHtml(new Date().toLocaleDateString('en-GB'))} ${escHtml(new Date().toLocaleTimeString())}</span>` : ''}
+      ${effectiveSetup.includePageNumbers !== false ? `<span>PAGE ${copyIndex + 1} OF ${copies}</span>` : ''}
+    </div>
 
-  <div class="hazard-strip"></div>
+    ${exportCfg.showAccentBar !== false ? '<div class="hazard-strip"></div>' : ''}
 
-  <!-- Header -->
-  <div class="header-card">
-    <div style="display: flex; align-items: center; gap: 14px;">
-      ${effectiveSetup.includeLogo ? `
-      <img src="/falcon-theme-rod-logo.svg" alt="Falcon Logo" style="height: ${isLandscape ? '44px' : '52px'}; width: auto; object-fit: contain;" />
+    <div class="header-card">
+      <div style="display: flex; align-items: center; gap: 12px; min-width: 0;">
+        ${effectiveSetup.includeLogo !== false && exportCfg.showLogo !== false ? `
+        <img src="/falcon-theme-rod-logo.svg" alt="Falcon Logo" style="height: ${isCompactPaper ? '38px' : isLandscape ? '44px' : '50px'}; width: auto; object-fit: contain; flex-shrink: 0;" />
+        ` : ''}
+        <div style="min-width: 0;">
+          <h1 class="brand-title">${escHtml(companyName)}</h1>
+          <div class="brand-sub">${escHtml(companyTagline)}</div>
+        </div>
+      </div>
+      <div class="badge-invoice">
+        <div class="inv-num">INVOICE #${escHtml(transaction.id)}</div>
+        <div class="inv-date">DATE: ${escHtml(transaction.date)}</div>
+      </div>
+    </div>
+
+    <div class="meta-grid">
+      <div class="info-card">
+        <div class="info-label">Customer / Factory Account</div>
+        <div class="info-val-strong">${escHtml(transaction.factory || 'Walk-in Cash Customer')}</div>
+        <div style="color: #6B7278; margin-top: 3px; font-size: 10.5px;">
+          Industrial Buyer · Gujrat Division${transaction.batchId ? ` · Batch: ${escHtml(transaction.batchId)}` : ''}
+        </div>
+      </div>
+      <div class="info-card">
+        <div class="info-label">Payment Status</div>
+        <div>
+          <span class="status-pill ${isPaid ? 'status-paid' : isPartial ? 'status-partial' : 'status-unpaid'}">
+            ${statusLabel}
+          </span>
+        </div>
+        <div style="color: #6B7278; margin-top: 5px; font-size: 9.5px; font-family: 'IBM Plex Mono', monospace;">
+          Method: ${escHtml(transaction.method || 'CASH')}
+        </div>
+      </div>
+      ${isLandscape ? `
+      <div class="info-card">
+        <div class="info-label">Order Summary</div>
+        <div class="info-val-strong">${items.length} Product Line(s)</div>
+        <div style="color: #6B7278; margin-top: 3px; font-size: 9.5px; font-family: 'IBM Plex Mono', monospace;">
+          Total Quantity: ${items.reduce((s, i) => s + (i.qty || 1), 0)} Pieces
+        </div>
+      </div>
       ` : ''}
-      <div>
-        <h1 class="brand-title">${companyName}</h1>
-        <div class="brand-sub">${companyTagline}</div>
-      </div>
     </div>
-    <div class="badge-invoice">
-      <div class="inv-num">INVOICE #${transaction.id}</div>
-      <div class="inv-date">DATE: ${transaction.date}</div>
-    </div>
-  </div>
 
-  <!-- Meta Information -->
-  <div class="meta-grid">
-    <div class="info-card">
-      <div class="info-label">Customer / Factory Account</div>
-      <div class="info-val-strong">${transaction.factory || 'Walk-in Cash Customer'}</div>
-      <div style="color: #6B7278; margin-top: 4px; font-size: 11px;">
-        Account Type: Industrial Buyer · Gujrat Division
+    <table class="items-table">
+      <thead>
+        <tr>
+          <th style="width: 30px;">#</th>
+          <th style="width: 34%;">Product Description</th>
+          <th style="width: 13%;">Size</th>
+          <th style="width: 13%;">Color</th>
+          <th class="num-col" style="width: 48px;">Qty</th>
+          <th class="num-col" style="width: 78px;">Rate</th>
+          <th class="num-col" style="width: 88px;">Amount</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items
+          .map(
+            (item, i) => `
+          <tr>
+            <td>${i + 1}</td>
+            <td>
+              <strong>${escHtml(item.name)}</strong>
+              ${item.batchId || item.trackingNumber ? `
+                <div style="font-size: 8.5px; color: #B45309; font-family: 'IBM Plex Mono', monospace; margin-top: 2px;">
+                  ${item.batchId ? `Batch: ${escHtml(item.batchId)}` : ''} ${item.trackingNumber ? `· Trk: ${escHtml(item.trackingNumber)}` : ''}
+                </div>
+              ` : ''}
+            </td>
+            <td>${escHtml(item.size || '-')}</td>
+            <td>${escHtml(item.color || '-')}</td>
+            <td class="num-col"><strong>${item.qty}</strong></td>
+            <td class="num-col">${escHtml(fmt(item.rate))}</td>
+            <td class="num-col"><strong>${escHtml(fmt(item.total))}</strong></td>
+          </tr>
+        `
+          )
+          .join('')}
+      </tbody>
+    </table>
+
+    <div class="bottom-section">
+      <div class="info-card">
+        <div class="info-label">Amount in Words</div>
+        <div style="font-weight: 600; color: #22262A; margin-top: 3px; font-size: 10.5px;">
+          ${escHtml(enWords)}
+        </div>
+        ${effectiveSetup.includeUrduAmount !== false ? `
+        <div class="urdu-text">${escHtml(urWords)}</div>
+        ` : ''}
+
+        ${
+          relevantPayments.length > 0
+            ? `
+          <div style="margin-top: 8px; border-top: 1px solid #DCDFE3; padding-top: 6px;">
+            <div class="info-label">Payment Record</div>
+            ${relevantPayments
+              .map(
+                p => `
+              <div style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: #4A5257;">
+                • ${escHtml(p.date)} (${escHtml(p.time)}) : <strong>${escHtml(fmt(p.amount))}</strong> via ${escHtml(p.method)}
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+        `
+            : ''
+        }
+      </div>
+
+      <div class="info-card">
+        <table class="totals-table">
+          <tr>
+            <td style="color: #6B7278;">Subtotal Amount:</td>
+            <td class="num-col"><strong>${escHtml(fmt(transaction.total))}</strong></td>
+          </tr>
+          <tr>
+            <td style="color: #6B7278;">Total Paid:</td>
+            <td class="num-col" style="color: #2E7D32;"><strong>${escHtml(fmt(totalPaid))}</strong></td>
+          </tr>
+          <tr class="grand-total">
+            <td>Balance Due:</td>
+            <td class="num-col" style="color: ${dueAmount > 0 ? '#C62828' : '#2E7D32'};">
+              ${escHtml(fmt(dueAmount))}
+            </td>
+          </tr>
+        </table>
       </div>
     </div>
-    <div class="info-card">
-      <div class="info-label">Payment Status</div>
-      <div>
-        <span class="status-pill ${
-          isPaid ? 'status-paid' : isPartial ? 'status-partial' : 'status-unpaid'
-        }">
-          ${statusLabel}
-        </span>
+
+    ${(includeQr || effectiveSetup.includeSignatures !== false || (includeStamp && effectiveStampUrl)) ? `
+    <div class="verification-footer-grid">
+      ${includeQr && qrSvgHtml ? `
+      <div class="qr-verify-card">
+        <div>${qrSvgHtml}</div>
+        <div style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; color: #334155; max-width: ${isCompactPaper ? '125px' : '165px'};">
+          <div style="font-weight: 700; color: #0f172a;">SCAN ORDER QR</div>
+          <div style="margin-top: 2px;">TXN #${escHtml(transaction.id)}</div>
+          <div style="font-size: 7.5px; color: #64748b; word-break: break-all; margin-top: 2px;">${escHtml(orderDetailsUrl)}</div>
+        </div>
       </div>
-      <div style="color: #6B7278; margin-top: 6px; font-size: 10px; font-family: 'IBM Plex Mono', monospace;">
-        Method: ${transaction.method || 'CASH'}
+      ` : ''}
+
+      ${effectiveSetup.includeSignatures !== false ? `
+      <div class="signatures-block">
+        <div>
+          <div class="sig-slot-media">
+            ${effectiveSignatureUrl ? `<img src="${escHtml(effectiveSignatureUrl)}" alt="Authorized Signature" />` : ''}
+          </div>
+          <div class="sig-line">Authorized Signature</div>
+        </div>
+        <div>
+          <div class="sig-slot-media">
+            ${includeStamp && effectiveStampUrl ? `<img src="${escHtml(effectiveStampUrl)}" alt="Official Stamp" />` : ''}
+          </div>
+          <div class="sig-line">Dispatch &amp; Official Seal</div>
+        </div>
+        <div>
+          <div class="sig-slot-media">
+            ${transaction.customerSignature ? `<img src="${escHtml(transaction.customerSignature)}" alt="Customer Signature" />` : ''}
+          </div>
+          <div class="sig-line">Customer / Receiver</div>
+        </div>
       </div>
-    </div>
-    ${isLandscape ? `
-    <div class="info-card">
-      <div class="info-label">Order Items Overview</div>
-      <div class="info-val-strong">${items.length} Product Line(s)</div>
-      <div style="color: #6B7278; margin-top: 4px; font-size: 10px; font-family: 'IBM Plex Mono', monospace;">
-        Total Quantity: ${items.reduce((s, i) => s + (i.qty || 1), 0)} Pieces
-      </div>
+      ` : ''}
     </div>
     ` : ''}
-  </div>
 
-  <!-- Items Table -->
-  <table class="items-table">
-    <thead>
-      <tr>
-        <th style="width: 35px;">#</th>
-        <th>Product Description</th>
-        <th>Size</th>
-        <th>Color</th>
-        <th class="num-col" style="width: 60px;">Qty</th>
-        <th class="num-col" style="width: 90px;">Rate (Rs)</th>
-        <th class="num-col" style="width: 100px;">Amount (Rs)</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${items
-        .map(
-          (item, i) => `
-        <tr>
-          <td>${i + 1}</td>
-          <td>
-            <strong>${item.name}</strong>
-            ${item.batchId || item.trackingNumber ? `
-              <div style="font-size: 8.5px; color: #DFA000; font-family: 'IBM Plex Mono', monospace; margin-top: 2px;">
-                ${item.batchId ? `Batch: ${item.batchId}` : ''} ${item.trackingNumber ? `· Trk: ${item.trackingNumber}` : ''}
-              </div>
-            ` : ''}
-          </td>
-          <td>${item.size || '-'}</td>
-          <td>${item.color || '-'}</td>
-          <td class="num-col"><strong>${item.qty}</strong></td>
-          <td class="num-col">${fmt(item.rate)}</td>
-          <td class="num-col"><strong>${fmt(item.total)}</strong></td>
-        </tr>
-      `
-        )
-        .join('')}
-    </tbody>
-  </table>
-
-  <!-- Bottom Section: Words & Totals -->
-  <div class="bottom-section">
-    <div class="info-card">
-      <div class="info-label">Amount in Words</div>
-      <div style="font-weight: 600; color: #22262A; margin-top: 4px; font-size: 11px;">
-        ${enWords}
-      </div>
-      ${effectiveSetup.includeUrduAmount ? `
-      <div class="urdu-text">
-        ${urWords}
-      </div>
-      ` : ''}
-
-      ${
-        relevantPayments.length > 0
-          ? `
-        <div style="margin-top: 10px; border-top: 1px solid #DCDFE3; padding-top: 8px;">
-          <div class="info-label">Payment Record</div>
-          ${relevantPayments
-            .map(
-              p => `
-            <div style="font-family: 'IBM Plex Mono', monospace; font-size: 10px; color: #4A5257;">
-              • ${p.date} (${p.time}) : <strong>${fmt(p.amount)}</strong> via ${p.method}
-            </div>
-          `
-            )
-            .join('')}
-        </div>
-      `
-          : ''
-      }
+    <div class="footer-bar">
+      ${escHtml(exportCfg.customNote || effectiveSetup.footerNote || 'FALCON ROD MAKER · POS & ERP SYSTEM · INDUSTRIAL GRADE FAN ACCESSORIES · GUJRAT, PUNJAB')}
     </div>
-
-    <div class="info-card">
-      <table class="totals-table">
-        <tr>
-          <td style="color: #6B7278;">Subtotal Amount:</td>
-          <td class="num-col"><strong>${fmt(transaction.total)}</strong></td>
-        </tr>
-        <tr>
-          <td style="color: #6B7278;">Total Paid:</td>
-          <td class="num-col" style="color: #2E7D32;"><strong>${fmt(totalPaid)}</strong></td>
-        </tr>
-        <tr class="grand-total">
-          <td>Balance Due:</td>
-          <td class="num-col" style="color: ${dueAmount > 0 ? '#C62828' : '#2E7D32'};">
-            ${fmt(dueAmount)}
-          </td>
-        </tr>
-      </table>
-    </div>
-  </div>
-
-  <!-- Signatures -->
-  ${effectiveSetup.includeSignatures ? `
-  <div class="signatures-block">
-    <div>
-      <div class="sig-line">Prepared By (Counter Terminal)</div>
-    </div>
-    <div>
-      <div class="sig-line">Dispatch Officer & Quality Seal</div>
-    </div>
-    <div>
-      <div class="sig-line">Customer Signature / Receiver</div>
-    </div>
-  </div>
-  ` : ''}
-
-  <!-- Footer Bar -->
-  <div class="footer-bar">
-    ${effectiveSetup.footerNote || 'FALCON ROD MAKER · POS &amp; ERP SYSTEM · INDUSTRIAL GRADE FAN ACCESSORIES · GUJRAT, PUNJAB'}
-  </div>
   </div>
   `).join('\n')}
 </body>
@@ -943,22 +1242,43 @@ interface BuiltThermalReceiptPayload {
   styleCss: string;
 }
 
+export function generateThermalQrSvg(payload: string, sizePx: number = 96): string {
+  return generateQrSvg(payload, sizePx, 2);
+}
+
 function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): BuiltThermalReceiptPayload {
   const {
     transaction,
     customerPayments,
     companyName = 'Falcon Rod Maker',
     companyTagline = 'Precision Fan Rod Manufacturing · Gujrat',
+    signatureUrl,
+    stampUrl,
     pageSetup
   } = options;
 
-  const effectiveSetup = { ...getEffectivePageSetup(), ...pageSetup };
+  const printerConf = getPrinterSettings();
+  const baseSetup = getEffectivePageSetup();
+  const effectiveSetup = { ...baseSetup, ...pageSetup };
+  const savedAssets = getSavedSignatureAssets();
+  const effectiveSignatureUrl = signatureUrl || savedAssets.signatureUrl;
+  const effectiveStampUrl = stampUrl || savedAssets.stampUrl;
+
+  const includeQrCode =
+    pageSetup?.includeQrCode !== undefined
+      ? pageSetup.includeQrCode
+      : printerConf.includeQrCode !== undefined
+      ? printerConf.includeQrCode
+      : baseSetup.includeQrCode !== false;
+  const orderDetailsUrl = buildOrderDetailsUrl(transaction.id);
   const is58mm = effectiveSetup.paperSize === '58mm';
   const rollWidth = is58mm ? '58mm' : '80mm';
   const bodyWidth = is58mm ? '54mm' : '76mm';
   const lineCols = is58mm ? 32 : 42;
   const copies = Math.max(1, Math.min(3, effectiveSetup.printCopies || 1));
   const sep = '-'.repeat(lineCols);
+  const qrSizePx = is58mm ? 72 : 76;
+  const qrSvgHtml = includeQrCode ? generateThermalQrSvg(orderDetailsUrl, qrSizePx) : '';
 
   const relevantPayments = customerPayments.filter((p: CustomerPayment) => p.txnId === transaction.id);
   const paymentsSum = relevantPayments.reduce((s: number, p: CustomerPayment) => s + p.amount, 0);
@@ -971,6 +1291,7 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
   const totalQty = items.reduce((acc: number, i) => acc + (i.qty || 1), 0);
   const amountWordsEn = amountInWordsEnglish(transaction.total);
   const amountWordsUr = amountInWordsUrdu(transaction.total);
+  const gatePassCode = transaction.gateSequenceNo || transaction.gatePass?.gatePassNo;
 
   const escPosLines: string[] = [
     companyName.toUpperCase(),
@@ -980,6 +1301,7 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
     sep,
     `INV #: ${transaction.id}   DATE: ${transaction.date}`,
     `TIME : ${transaction.time || '00:00'}   TERM: ${transaction.device || 'Counter 1'}`,
+    ...(transaction.batchId ? [`BATCH: ${transaction.batchId}${gatePassCode ? `   GP: ${gatePassCode}` : ''}`] : []),
     `CLIENT: ${transaction.factory || 'Walk-in Cash Order'}`,
     `STATUS: ${isPaid ? 'PAID IN FULL' : isPartial ? 'PARTIAL PAID' : 'UNPAID / CREDIT'}`,
     sep,
@@ -1003,19 +1325,23 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
   escPosLines.push(`BALANCE DUE : ${dueAmount > 0 ? fmt(dueAmount) + ' (DUE)' : 'Rs 0 (NIL)'}`);
   escPosLines.push(sep);
   escPosLines.push(`Words: ${amountWordsEn}`);
+  if (includeQrCode) {
+    escPosLines.push(sep);
+    escPosLines.push(`QR TXN ID   : #${transaction.id}`);
+    escPosLines.push(`ORDER LINK  : ${orderDetailsUrl}`);
+  }
   escPosLines.push(effectiveSetup.footerNote || 'THANK YOU FOR YOUR BUSINESS!');
 
   const escPosText = escPosLines.join('\n');
 
   const receiptCopyHtml = (copyIndex: number) => `
   <div class="receipt-copy ${copyIndex > 0 ? 'page-break-before' : ''}">
-    <!-- Thermal Header -->
     <div class="text-center">
       ${effectiveSetup.includeLogo !== false ? `
-      <img src="/falcon-theme-rod-logo.svg" alt="Falcon Rod Maker" style="max-height: 46px; max-width: 136px; margin: 0 auto 5px auto; display: block;" />
+      <img src="/falcon-theme-rod-logo.svg" alt="Falcon Rod Maker" style="max-height: 42px; max-width: 128px; margin: 0 auto 4px auto; display: block;" />
       ` : ''}
-      <div class="title-large">${companyName}</div>
-      <div class="sub-title">${companyTagline}</div>
+      <div class="title-large">${escHtml(companyName)}</div>
+      <div class="sub-title">${escHtml(companyTagline)}</div>
       <div class="sub-title">Small Industrial Estate, Gujrat</div>
       <div class="sub-title">Ph: 0300-6268884 · 0321-7299990</div>
       <div class="badge-bar">
@@ -1023,21 +1349,26 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
       </div>
     </div>
 
-    <!-- Meta Info -->
     <table class="meta-table">
       <tr>
-        <td class="bold" style="width: 50%;">INV #: ${transaction.id}</td>
-        <td class="text-right bold" style="width: 50%;">DATE: ${transaction.date}</td>
+        <td class="bold" style="width: 52%;">INV #: ${escHtml(transaction.id)}</td>
+        <td class="text-right bold" style="width: 48%;">DATE: ${escHtml(transaction.date)}</td>
       </tr>
       ${effectiveSetup.includeTimestamp !== false ? `
       <tr>
-        <td>TIME: ${transaction.time || '00:00'}</td>
-        <td class="text-right">TERM: ${transaction.device || 'Counter 1'}</td>
+        <td>TIME: ${escHtml(transaction.time || '00:00')}</td>
+        <td class="text-right">TERM: ${escHtml(transaction.device || 'Counter 1')}</td>
+      </tr>
+      ` : ''}
+      ${(transaction.batchId || gatePassCode) ? `
+      <tr>
+        <td>${transaction.batchId ? `BATCH: ${escHtml(transaction.batchId)}` : ''}</td>
+        <td class="text-right">${gatePassCode ? `GP: ${escHtml(gatePassCode)}` : ''}</td>
       </tr>
       ` : ''}
       <tr>
-        <td colspan="2" class="bold" style="padding-top: 3px;">
-          CLIENT: ${transaction.factory || 'Walk-in Cash Order'}
+        <td colspan="2" class="bold" style="padding-top: 2px;">
+          CLIENT: ${escHtml(transaction.factory || 'Walk-in Cash Order')}
         </td>
       </tr>
       <tr>
@@ -1047,7 +1378,6 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
       </tr>
     </table>
 
-    <!-- Items Table Header -->
     <table class="items-table">
       <thead>
         <tr>
@@ -1060,15 +1390,15 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
       <tbody>
         ${items.map((it, idx) => `
           <tr>
-            <td colspan="4" class="item-desc">${idx + 1}. ${it.name}</td>
+            <td colspan="4" class="item-desc">${idx + 1}. ${escHtml(it.name)}</td>
           </tr>
           <tr>
             <td class="item-sub">
-              ${[it.size ? 'Sz: ' + it.size : '', it.color ? 'Clr: ' + it.color : ''].filter(Boolean).join(' | ') || '-'}
+              ${escHtml([it.size ? 'Sz: ' + it.size : '', it.color ? 'Clr: ' + it.color : ''].filter(Boolean).join(' | ') || '-')}
             </td>
             <td class="text-center bold">${it.qty}</td>
-            <td class="text-right">${fmt(it.rate)}</td>
-            <td class="text-right bold">${fmt(it.total)}</td>
+            <td class="text-right">${escHtml(fmt(it.rate))}</td>
+            <td class="text-right bold">${escHtml(fmt(it.total))}</td>
           </tr>
         `).join('')}
       </tbody>
@@ -1076,7 +1406,6 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
 
     <div class="divider-dash"></div>
 
-    <!-- Summary Totals -->
     <table class="summary-table">
       <tr>
         <td>TOTAL ITEMS / QTY:</td>
@@ -1084,29 +1413,28 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
       </tr>
       <tr>
         <td>SUBTOTAL AMOUNT:</td>
-        <td class="text-right bold">${fmt(transaction.total)}</td>
+        <td class="text-right bold">${escHtml(fmt(transaction.total))}</td>
       </tr>
       <tr class="grand-row">
         <td class="bold">NET PAYABLE:</td>
-        <td class="text-right bold">${fmt(transaction.total)}</td>
+        <td class="text-right bold">${escHtml(fmt(transaction.total))}</td>
       </tr>
       <tr>
         <td>AMOUNT RECEIVED:</td>
-        <td class="text-right bold">${fmt(totalPaid)}</td>
+        <td class="text-right bold">${escHtml(fmt(totalPaid))}</td>
       </tr>
-      <tr style="font-size: 11.5px; font-weight: bold;">
+      <tr style="font-size: 11px; font-weight: bold;">
         <td>BALANCE DUE:</td>
         <td class="text-right">
-          ${dueAmount > 0 ? fmt(dueAmount) + ' (DUE)' : 'Rs 0 (NIL)'}
+          ${dueAmount > 0 ? escHtml(fmt(dueAmount)) + ' (DUE)' : 'Rs 0 (NIL)'}
         </td>
       </tr>
     </table>
 
-    <!-- Amount in Words -->
     <div class="words-box">
-      <div><strong>In Words:</strong> ${amountWordsEn}</div>
+      <div><strong>In Words:</strong> ${escHtml(amountWordsEn)}</div>
       ${effectiveSetup.includeUrduAmount !== false ? `
-      <div style="direction: rtl; text-align: right; margin-top: 2px;"><strong>حساب:</strong> ${amountWordsUr}</div>
+      <div style="direction: rtl; text-align: right; margin-top: 2px;"><strong>حساب:</strong> ${escHtml(amountWordsUr)}</div>
       ` : ''}
     </div>
 
@@ -1115,10 +1443,10 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
       <div class="bold" style="margin-bottom: 2px;">PAYMENT RECEIPTS LOG:</div>
       ${relevantPayments.map((p: CustomerPayment) => `
         <div style="display: flex; justify-content: space-between;">
-          <span>• ${p.date} (${p.method}):</span>
-          <span class="bold">${fmt(p.amount)}</span>
+          <span>• ${escHtml(p.date)} (${escHtml(p.method)}):</span>
+          <span class="bold">${escHtml(fmt(p.amount))}</span>
         </div>
-        ${p.detail ? `<div style="font-size: 8.5px; padding-left: 8px; color: #333;">Ref: ${p.detail}</div>` : ''}
+        ${p.detail ? `<div style="font-size: 8.5px; padding-left: 8px; color: #333;">Ref: ${escHtml(p.detail)}</div>` : ''}
       `).join('')}
     </div>
     ` : ''}
@@ -1126,22 +1454,38 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
     <div class="divider-dash"></div>
 
     ${effectiveSetup.includeSignatures !== false ? `
-    <div style="margin-top: 10px; display: flex; justify-content: space-between; font-size: 9px;">
-      <div style="border-top: 1px dashed #000; width: 45%; text-align: center; padding-top: 2px;">
-        Operator Sign
+    <div style="margin-top: 6px; display: flex; justify-content: space-between; align-items: flex-end; font-size: 8.5px; gap: 6px;">
+      <div style="width: 47%; text-align: center;">
+        <div style="height: ${effectiveSignatureUrl || effectiveStampUrl ? '26px' : '8px'}; display: flex; align-items: flex-end; justify-content: center; gap: 3px; padding-bottom: 2px;">
+          ${effectiveSignatureUrl ? `<img src="${escHtml(effectiveSignatureUrl)}" alt="Sign" style="max-height: 24px; max-width: 72px; object-fit: contain; filter: grayscale(100%) contrast(150%);" />` : ''}
+          ${effectiveStampUrl ? `<img src="${escHtml(effectiveStampUrl)}" alt="Stamp" style="max-height: 24px; max-width: 36px; object-fit: contain; filter: grayscale(100%) contrast(150%);" />` : ''}
+        </div>
+        <div style="border-top: 1px dashed #000; padding-top: 2px;">Operator &amp; Seal</div>
       </div>
-      <div style="border-top: 1px dashed #000; width: 45%; text-align: center; padding-top: 2px;">
-        Customer Sign
+      <div style="width: 47%; text-align: center;">
+        <div style="height: ${effectiveSignatureUrl || effectiveStampUrl || transaction.customerSignature ? '26px' : '8px'}; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 2px;">
+          ${transaction.customerSignature ? `<img src="${escHtml(transaction.customerSignature)}" alt="Customer Sign" style="max-height: 24px; max-width: 96px; object-fit: contain; filter: grayscale(100%) contrast(150%);" />` : ''}
+        </div>
+        <div style="border-top: 1px dashed #000; padding-top: 2px;">Customer Sign</div>
       </div>
     </div>
     ` : ''}
 
-    <div class="text-center" style="margin-top: 10px;">
-      <div class="barcode-mock">*FALCON-${transaction.id}*</div>
+    <div class="text-center" style="margin-top: 6px;">
+      ${includeQrCode && qrSvgHtml ? `
+      <div class="qr-verification-box ${is58mm ? 'qr-stack' : 'qr-row'}">
+        <div class="qr-svg-wrap">${qrSvgHtml}</div>
+        <div class="qr-meta">
+          <div class="qr-caption">TXN ID: #${escHtml(transaction.id)}</div>
+          <div class="qr-subcaption">Scan QR for Order Details</div>
+          <div class="qr-link-text">${escHtml(orderDetailsUrl)}</div>
+        </div>
+      </div>
+      ` : ''}
       <div class="footer-note">
         THANK YOU FOR YOUR BUSINESS!<br/>
         Goods once sold cannot be returned without verified gate pass.<br/>
-        ${effectiveSetup.footerNote || 'FALCON POS &amp; INDUSTRIAL ERP · GUJRAT'}
+        ${escHtml(effectiveSetup.footerNote || 'FALCON POS & INDUSTRIAL ERP · GUJRAT')}
       </div>
     </div>
 
@@ -1165,10 +1509,10 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
       width: ${bodyWidth};
       max-width: ${rollWidth};
       margin: 0 auto;
-      padding: 6px 4px 18px 4px;
+      padding: 5px 4px 10px 4px;
       font-family: 'Courier New', Courier, monospace;
-      font-size: ${is58mm ? '10px' : '11px'};
-      line-height: 1.25;
+      font-size: ${is58mm ? '9.8px' : '10.8px'};
+      line-height: 1.24;
       color: #000;
       background: #FFF;
       font-variant-numeric: tabular-nums;
@@ -1182,23 +1526,23 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
     .text-left { text-align: left; }
     .bold { font-weight: bold; }
     .title-large {
-      font-size: ${is58mm ? '13px' : '15px'};
+      font-size: ${is58mm ? '13px' : '14.5px'};
       font-weight: 900;
       text-transform: uppercase;
-      letter-spacing: 0.5px;
-      margin-bottom: 2px;
+      letter-spacing: 0.4px;
+      margin-bottom: 1px;
     }
     .sub-title {
-      font-size: 9px;
+      font-size: 8.5px;
       font-weight: bold;
-      margin-bottom: 2px;
+      margin-bottom: 1px;
     }
     .badge-bar {
-      font-size: ${is58mm ? '9px' : '10px'};
+      font-size: ${is58mm ? '8.5px' : '9.5px'};
       font-weight: 900;
       border-top: 1px solid #000;
       border-bottom: 1px solid #000;
-      padding: 3px 0;
+      padding: 2.5px 0;
       margin: 4px 0;
     }
     .meta-table, .items-table, .summary-table {
@@ -1207,8 +1551,8 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
       font-variant-numeric: tabular-nums;
     }
     .meta-table {
-      margin-bottom: 5px;
-      font-size: 10px;
+      margin-bottom: 4px;
+      font-size: ${is58mm ? '9.2px' : '10px'};
     }
     .meta-table td {
       padding: 1px 0;
@@ -1216,21 +1560,21 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
     }
     .divider-dash {
       border-bottom: 1px dashed #000;
-      margin: 4px 0;
+      margin: 3.5px 0;
     }
     .items-table {
-      font-size: ${is58mm ? '9.5px' : '10.5px'};
-      margin: 4px 0;
+      font-size: ${is58mm ? '9.2px' : '10.2px'};
+      margin: 3px 0;
     }
     .items-table th {
       border-top: 1px dashed #000;
       border-bottom: 1px dashed #000;
-      padding: 3px 0;
+      padding: 2.5px 0;
       font-weight: bold;
-      font-size: ${is58mm ? '9px' : '10px'};
+      font-size: ${is58mm ? '8.8px' : '9.5px'};
     }
     .items-table td {
-      padding: 2.5px 0;
+      padding: 2px 0;
       vertical-align: top;
     }
     .item-desc {
@@ -1238,68 +1582,108 @@ function buildThermalReceiptPayload(options: ExportTransactionPdfOptions): Built
       padding-top: 2px;
     }
     .item-sub {
-      font-size: 9px;
+      font-size: 8.5px;
       color: #222;
       padding-left: 2px;
     }
     .summary-table {
-      font-size: 11px;
-      margin-top: 4px;
+      font-size: ${is58mm ? '10px' : '10.8px'};
+      margin-top: 3px;
     }
-    .summary-table td {
-      padding: 2px 0;
-    }
+    .summary-table td { padding: 1.5px 0; }
     .grand-row {
-      font-size: 13px;
+      font-size: ${is58mm ? '11.5px' : '12.5px'};
       font-weight: 900;
       border-top: 1px dashed #000;
       border-bottom: 1px dashed #000;
-      padding: 4px 0;
+      padding: 3px 0;
     }
     .words-box {
       border: 1px dashed #000;
-      padding: 4px;
-      margin: 6px 0;
-      font-size: 9px;
-      line-height: 1.3;
+      padding: 3.5px;
+      margin: 5px 0;
+      font-size: 8.5px;
+      line-height: 1.25;
     }
     .payments-box {
-      font-size: 9.5px;
+      font-size: 9px;
       margin-top: 4px;
       border-top: 1px dotted #000;
-      padding-top: 4px;
+      padding-top: 3px;
     }
-    .barcode-mock {
-      letter-spacing: 3px;
-      font-size: 11px;
+    .qr-verification-box {
+      border: 1px dashed #000;
+      padding: 5px;
+      margin: 5px auto;
+      background: #fff;
+    }
+    .qr-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      text-align: left;
+    }
+    .qr-stack {
+      text-align: center;
+    }
+    .qr-svg-wrap {
+      display: inline-block;
+      padding: 1px;
+      background: #fff;
+      line-height: 0;
+      flex-shrink: 0;
+    }
+    .qr-svg-wrap svg {
+      display: block;
+      margin: 0 auto;
+    }
+    .qr-meta {
+      min-width: 0;
+      flex: 1;
+    }
+    .qr-caption {
+      font-size: ${is58mm ? '9px' : '9.5px'};
       font-weight: bold;
-      margin: 6px 0 2px 0;
+      margin-top: ${is58mm ? '3px' : '0'};
+      letter-spacing: 0.3px;
+    }
+    .qr-subcaption {
+      font-size: 8px;
+      margin-top: 1px;
+      font-weight: bold;
+    }
+    .qr-link-text {
+      font-size: 6.5px;
+      color: #222;
+      margin-top: 2px;
+      word-break: break-all;
+      line-height: 1.15;
     }
     .footer-note {
-      font-size: 8.5px;
-      margin-top: 8px;
+      font-size: 8px;
+      margin-top: 5px;
       line-height: 1.25;
     }
     .cut-line {
-      margin-top: 12px;
+      margin-top: 7px;
       border-top: 1px dashed #777;
       text-align: center;
-      font-size: 8px;
+      font-size: 7.5px;
       padding-top: 2px;
     }
     .page-break-before {
-      margin-top: 14px;
+      margin-top: 12px;
     }
     .batch-queue-break {
-      margin-top: 20px;
-      padding-top: 10px;
+      margin-top: 16px;
+      padding-top: 8px;
       border-top: 2px solid #000;
     }
     @media print {
       body {
         width: 100%;
         margin: 0;
-        padding: 2mm 1mm 8mm 1mm;
+        padding: 1.5mm 1mm 5mm 1mm;
       }
       .page-break-before,
       .batch-queue-break {
@@ -1740,9 +2124,7 @@ export function exportBatchConsolidatedTransactionsPDF({
   doc.rect(margin, 8.5, contentWidth, 24, 'F');
 
   if (exportCfg.showLogo !== false) {
-    try {
-      doc.addImage(FALCON_LOGO_WHITE_BG_PNG, 'PNG', margin + 3, 10.5, 19.5, 19.5);
-    } catch (_) {}
+    drawJsPdfFalconLogo(doc, margin + 3, 10.5, 19.5, 19.5);
   }
 
   doc.setTextColor(hTxtR, hTxtG, hTxtB);
@@ -1931,32 +2313,36 @@ export function exportBatchConsolidatedTransactionsPDF({
     y += 5;
   }
 
-  // Grand Totals & Amount in Words Footer Box
-  y = ensureSpace(32, y);
+  // Grand Totals, QR Verification & Signature/Stamp Block
+  y = ensureSpace(52, y);
   const summaryWidth = 76;
   const summaryX = pageWidth - margin - summaryWidth;
   const wordsWidth = summaryX - margin - 5;
 
   doc.setFillColor(250, 250, 252);
-  doc.roundedRect(margin, y, wordsWidth, 26, 2, 2, 'F');
+  doc.roundedRect(margin, y, wordsWidth, 28, 2, 2, 'F');
   doc.setDrawColor(220, 223, 227);
-  doc.roundedRect(margin, y, wordsWidth, 26, 2, 2, 'S');
+  doc.roundedRect(margin, y, wordsWidth, 28, 2, 2, 'S');
   doc.setFontSize(7);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(107, 114, 120);
   doc.text('CONSOLIDATED AMOUNT IN WORDS:', margin + 3.5, y + 5.5);
-  doc.setFontSize(7.8);
+  doc.setFontSize(7.6);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(34, 38, 42);
   const wrappedEn = doc.splitTextToSize(amountInWordsEnglish(grossTotal), wordsWidth - 7);
-  doc.text(wrappedEn, margin + 3.5, y + 11);
-  doc.setFontSize(7.5);
-  doc.text(amountInWordsUrdu(grossTotal), margin + 3.5, y + 21.5);
+  doc.text(wrappedEn.slice(0, 2), margin + 3.5, y + 10.5);
+  const batchUrduImg = renderUrduTextPngForPdf(amountInWordsUrdu(grossTotal), Math.max(40, wordsWidth - 7), 18);
+  if (batchUrduImg) {
+    try {
+      doc.addImage(batchUrduImg.dataUrl, 'PNG', margin + 3.5, y + 18, batchUrduImg.widthMm, Math.min(8.5, batchUrduImg.heightMm));
+    } catch (_) {}
+  }
 
   doc.setFillColor(245, 245, 247);
-  doc.roundedRect(summaryX, y, summaryWidth, 26, 2, 2, 'F');
+  doc.roundedRect(summaryX, y, summaryWidth, 28, 2, 2, 'F');
   doc.setDrawColor(220, 223, 227);
-  doc.roundedRect(summaryX, y, summaryWidth, 26, 2, 2, 'S');
+  doc.roundedRect(summaryX, y, summaryWidth, 28, 2, 2, 'S');
 
   doc.setFontSize(7.5);
   doc.setTextColor(107, 114, 120);
@@ -1968,22 +2354,57 @@ export function exportBatchConsolidatedTransactionsPDF({
 
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(107, 114, 120);
-  doc.text('Gross Batch Total:', summaryX + 3.5, y + 12);
+  doc.text('Gross Batch Total:', summaryX + 3.5, y + 12.5);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(34, 38, 42);
-  doc.text(fmt(grossTotal), summaryX + summaryWidth - 3.5, y + 12, { align: 'right' });
+  doc.text(fmt(grossTotal), summaryX + summaryWidth - 3.5, y + 12.5, { align: 'right' });
 
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(107, 114, 120);
-  doc.text('Collected / Paid:', summaryX + 3.5, y + 18);
+  doc.text('Collected / Paid:', summaryX + 3.5, y + 18.5);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(46, 125, 50);
-  doc.text(fmt(totalPaid), summaryX + summaryWidth - 3.5, y + 18, { align: 'right' });
+  doc.text(fmt(totalPaid), summaryX + summaryWidth - 3.5, y + 18.5, { align: 'right' });
 
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(balanceDue > 0 ? 198 : 46, balanceDue > 0 ? 40 : 125, balanceDue > 0 ? 40 : 50);
-  doc.text('Balance Due:', summaryX + 3.5, y + 23.5);
-  doc.text(fmt(balanceDue), summaryX + summaryWidth - 3.5, y + 23.5, { align: 'right' });
+  doc.text('Balance Due:', summaryX + 3.5, y + 24.5);
+  doc.text(fmt(balanceDue), summaryX + summaryWidth - 3.5, y + 24.5, { align: 'right' });
+
+  y += 31;
+  y = ensureSpace(24, y);
+  const savedBatchAssets = getSavedSignatureAssets();
+  const batchPrimaryOrderId = matchedTxns[0]?.id || normBatchId;
+  const batchVerifyUrl = buildOrderDetailsUrl(batchPrimaryOrderId);
+
+  if (exportCfg.showQrCode !== false) {
+    drawQrOnJsPdf(doc, batchVerifyUrl, margin, y, 16, 2);
+    doc.setFontSize(6.5);
+    doc.setTextColor(107, 114, 120);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`BATCH QR: ${normBatchId}`, margin + 18.5, y + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.text(`Primary Ref #${batchPrimaryOrderId}`, margin + 18.5, y + 10);
+  }
+
+  if (savedBatchAssets.signatureUrl || savedBatchAssets.stampUrl || exportCfg.showSignatureLine !== false) {
+    const authRightX = pageWidth - margin;
+    if (exportCfg.showOfficialStamp !== false) {
+      const stampReady = getPdfReadySignatureAsset(savedBatchAssets.stampUrl);
+      if (stampReady) {
+        drawJsPdfImageContained(doc, stampReady.src, stampReady.fmt, authRightX - 72, y - 1, 16, 16);
+      }
+    }
+    const sigReady = getPdfReadySignatureAsset(savedBatchAssets.signatureUrl);
+    if (sigReady) {
+      drawJsPdfImageContained(doc, sigReady.src, sigReady.fmt, authRightX - 50, y, 44, 14);
+    }
+    doc.setDrawColor(148, 163, 184);
+    doc.line(authRightX - 52, y + 15, authRightX, y + 15);
+    doc.setFontSize(6.5);
+    doc.setTextColor(107, 114, 120);
+    doc.text('Authorized Signature & Official Stamp', authRightX - 26, y + 18.5, { align: 'center' });
+  }
 
   const safeBatchSlug = normBatchId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const fileName = `Batch_Report_${safeBatchSlug}.pdf`;
@@ -2131,13 +2552,23 @@ export function exportBatchConsolidatedTransactionsPDF({
   <div class="totals-box">
     <div>
       <div style="font-size:9px;font-weight:700;color:#6B7278;">AMOUNT IN WORDS</div>
-      <div style="font-weight:600;margin-top:3px;">${amountInWordsEnglish(grossTotal)}</div>
-      <div style="direction:rtl;margin-top:3px;">${amountInWordsUrdu(grossTotal)}</div>
+      <div style="font-weight:600;margin-top:3px;">${escHtml(amountInWordsEnglish(grossTotal))}</div>
+      <div style="direction:rtl;margin-top:3px;">${escHtml(amountInWordsUrdu(grossTotal))}</div>
     </div>
     <div style="text-align:right;font-variant-numeric:tabular-nums;">
-      <div>Gross Total: <strong>${fmt(grossTotal)}</strong></div>
-      <div style="color:#2E7D32;">Collected: <strong>${fmt(totalPaid)}</strong></div>
-      <div style="color:${balanceDue > 0 ? '#C62828' : '#2E7D32'};font-size:13px;">Balance Due: <strong>${fmt(balanceDue)}</strong></div>
+      <div>Gross Total: <strong>${escHtml(fmt(grossTotal))}</strong></div>
+      <div style="color:#2E7D32;">Collected: <strong>${escHtml(fmt(totalPaid))}</strong></div>
+      <div style="color:${balanceDue > 0 ? '#C62828' : '#2E7D32'};font-size:13px;">Balance Due: <strong>${escHtml(fmt(balanceDue))}</strong></div>
+    </div>
+  </div>
+  <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:14px;padding-top:10px;border-top:1px solid #DCDFE3;">
+    <div>${exportCfg.showQrCode !== false ? generateQrSvg(batchVerifyUrl, 64, 2) : ''}</div>
+    <div style="text-align:center;min-width:190px;">
+      <div style="height:40px;display:flex;align-items:flex-end;justify-content:center;gap:8px;padding-bottom:3px;">
+        ${savedBatchAssets.signatureUrl ? `<img src="${escHtml(savedBatchAssets.signatureUrl)}" alt="Signature" style="max-height:38px;object-fit:contain;" />` : ''}
+        ${savedBatchAssets.stampUrl ? `<img src="${escHtml(savedBatchAssets.stampUrl)}" alt="Stamp" style="max-height:38px;object-fit:contain;" />` : ''}
+      </div>
+      <div style="border-top:1px dashed #9AA0A6;padding-top:4px;font-size:10px;color:#6B7278;">Authorized Signature &amp; Official Seal</div>
     </div>
   </div>
 </body>

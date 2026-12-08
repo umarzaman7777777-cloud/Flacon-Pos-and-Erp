@@ -237,6 +237,12 @@ export function useFirestoreSync(
                       ...localParsed.visualSettings
                     };
                   }
+                  if (!parsed.signatureUrl && localParsed?.signatureUrl) {
+                    parsed.signatureUrl = localParsed.signatureUrl;
+                  }
+                  if (!parsed.stampUrl && localParsed?.stampUrl) {
+                    parsed.stampUrl = localParsed.stampUrl;
+                  }
                 } catch (e) {
                   // ignore
                 }
@@ -553,6 +559,12 @@ export function useFirestoreSync(
                       ...(parsed.visualSettings || {}),
                       ...localParsed.visualSettings
                     };
+                  }
+                  if (!parsed.signatureUrl && localParsed?.signatureUrl) {
+                    parsed.signatureUrl = localParsed.signatureUrl;
+                  }
+                  if (!parsed.stampUrl && localParsed?.stampUrl) {
+                    parsed.stampUrl = localParsed.stampUrl;
                   }
                 } catch (_) {}
               }

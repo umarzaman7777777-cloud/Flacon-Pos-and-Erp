@@ -1,8 +1,23 @@
 import {
   ExportDocumentConfig,
+  ExportMediaPlacement,
   ExportThemePreset,
   ExportTablePayload
 } from '../types';
+
+export const DEFAULT_SIGNATURE_PLACEMENT: ExportMediaPlacement = {
+  xPct: 54,
+  yPct: 10,
+  wPct: 24,
+  hPct: 56
+};
+
+export const DEFAULT_STAMP_PLACEMENT: ExportMediaPlacement = {
+  xPct: 81,
+  yPct: 4,
+  wPct: 16,
+  hPct: 68
+};
 
 export const EXPORT_THEME_PRESETS: ExportThemePreset[] = [
   {
@@ -84,7 +99,10 @@ export const EXPORT_THEME_PRESETS: ExportThemePreset[] = [
   }
 ];
 
+export const CURRENT_EXPORT_CONFIG_VERSION = 2;
+
 export const DEFAULT_EXPORT_CONFIG: ExportDocumentConfig = {
+  configVersion: CURRENT_EXPORT_CONFIG_VERSION,
   presetId: 'midnight',
   headerBgColor: '#1c1f22',
   headerTextColor: '#f5b700',
@@ -100,8 +118,14 @@ export const DEFAULT_EXPORT_CONFIG: ExportDocumentConfig = {
   showDate: true,
   showStripedRows: true,
   showBorders: true,
-  showSignatureLine: false,
+  showSignatureLine: true,
   showAccentBar: true,
+  showQrCode: true,
+  showOfficialSignature: true,
+  showOfficialStamp: true,
+  certificationLabel: 'Authorized Signature & Official Stamp',
+  signaturePlacement: { ...DEFAULT_SIGNATURE_PLACEMENT },
+  stampPlacement: { ...DEFAULT_STAMP_PLACEMENT },
   companyName: 'Falcon Rod Maker',
   subtitle: 'Fan Accessories · Gujrat'
 };
@@ -110,21 +134,71 @@ const STORAGE_KEY = 'falcon_export_doc_config_v1';
 const MODAL_EVENT = 'falcon-open-export-modal';
 const CONFIG_UPDATE_EVENT = 'falcon-export-config-updated';
 
+function normalizePlacement(
+  raw: Partial<ExportMediaPlacement> | undefined,
+  fallback: ExportMediaPlacement
+): ExportMediaPlacement {
+  if (!raw || typeof raw !== 'object') return { ...fallback };
+  const wPct = Math.max(8, Math.min(68, Number.isFinite(Number(raw.wPct)) ? Number(raw.wPct) : fallback.wPct));
+  const hPct = Math.max(18, Math.min(92, Number.isFinite(Number(raw.hPct)) ? Number(raw.hPct) : fallback.hPct));
+  const xPct = Math.max(0, Math.min(100 - wPct, Number.isFinite(Number(raw.xPct)) ? Number(raw.xPct) : fallback.xPct));
+  const yPct = Math.max(0, Math.min(100 - hPct, Number.isFinite(Number(raw.yPct)) ? Number(raw.yPct) : fallback.yPct));
+  return {
+    xPct: Math.round(xPct * 10) / 10,
+    yPct: Math.round(yPct * 10) / 10,
+    wPct: Math.round(wPct * 10) / 10,
+    hPct: Math.round(hPct * 10) / 10
+  };
+}
+
 /**
- * Retrieve saved export styling preferences from localStorage
+ * Retrieve saved export styling preferences from localStorage.
+ * Migrates legacy pre-v2 configs once so QR verification, signature line, logo, and stamp
+ * are enabled cleanly out of the box without overriding deliberate v2+ user preferences.
  */
 export function getSavedExportConfig(): ExportDocumentConfig {
-  if (typeof window === 'undefined') return { ...DEFAULT_EXPORT_CONFIG };
+  if (typeof window === 'undefined') {
+    return {
+      ...DEFAULT_EXPORT_CONFIG,
+      signaturePlacement: { ...DEFAULT_SIGNATURE_PLACEMENT },
+      stampPlacement: { ...DEFAULT_STAMP_PLACEMENT }
+    };
+  }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      return { ...DEFAULT_EXPORT_CONFIG, ...parsed };
+      const savedVersion = Number(parsed?.configVersion) || 1;
+      const merged: ExportDocumentConfig = {
+        ...DEFAULT_EXPORT_CONFIG,
+        ...parsed,
+        configVersion: CURRENT_EXPORT_CONFIG_VERSION,
+        signaturePlacement: normalizePlacement(parsed?.signaturePlacement, DEFAULT_SIGNATURE_PLACEMENT),
+        stampPlacement: normalizePlacement(parsed?.stampPlacement, DEFAULT_STAMP_PLACEMENT)
+      };
+
+      if (savedVersion < CURRENT_EXPORT_CONFIG_VERSION) {
+        merged.showLogo = true;
+        merged.showSignatureLine = true;
+        merged.showQrCode = true;
+        merged.showOfficialSignature = true;
+        merged.showOfficialStamp = true;
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        } catch {
+          // Ignore storage write failure during migration
+        }
+      }
+      return merged;
     }
   } catch (err) {
     console.warn('Failed to parse saved export config', err);
   }
-  return { ...DEFAULT_EXPORT_CONFIG };
+  return {
+    ...DEFAULT_EXPORT_CONFIG,
+    signaturePlacement: { ...DEFAULT_SIGNATURE_PLACEMENT },
+    stampPlacement: { ...DEFAULT_STAMP_PLACEMENT }
+  };
 }
 
 /**
@@ -132,7 +206,11 @@ export function getSavedExportConfig(): ExportDocumentConfig {
  */
 export function saveExportConfig(patch: Partial<ExportDocumentConfig>): ExportDocumentConfig {
   const current = getSavedExportConfig();
-  const updated: ExportDocumentConfig = { ...current, ...patch };
+  const updated: ExportDocumentConfig = {
+    ...current,
+    ...patch,
+    configVersion: CURRENT_EXPORT_CONFIG_VERSION
+  };
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));

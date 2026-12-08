@@ -10,11 +10,17 @@ import {
   Eye,
   X,
 } from 'lucide-react';
-import { LedgerColumnConfig, ExportDocumentConfig } from '../types';
+import {
+  LedgerColumnConfig,
+  ExportDocumentConfig,
+  ExportPaperSize,
+  ExportOrientation
+} from '../types';
 import {
   EXPORT_THEME_PRESETS,
   getSavedExportConfig,
-  saveExportConfig
+  saveExportConfig,
+  subscribeToExportConfig
 } from '../utils/exportSettingsHelper';
 import { hapticTransactionComplete } from '../utils/haptics';
 
@@ -91,6 +97,15 @@ export const LedgerStudioModal: React.FC<LedgerStudioModalProps> = ({
   const [customSubtitle, setCustomSubtitle] = useState(ledgerSubtitle);
   const [customNote, setCustomNote] = useState('');
   const [savedBadge, setSavedBadge] = useState(false);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setDocConfig(getSavedExportConfig());
+      setCustomTitle(`${ledgerName} — Ledger`);
+      setCustomSubtitle(ledgerSubtitle);
+    }
+    return subscribeToExportConfig(nextCfg => setDocConfig(nextCfg));
+  }, [isOpen, ledgerName, ledgerSubtitle]);
 
   if (!isOpen) return null;
 
@@ -455,7 +470,7 @@ export const LedgerStudioModal: React.FC<LedgerStudioModalProps> = ({
                 <div className="text-[11px] font-bold text-[var(--text)] uppercase tracking-wider">
                   Visual Features & Accents
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -492,6 +507,24 @@ export const LedgerStudioModal: React.FC<LedgerStudioModalProps> = ({
                     />
                     <span>Signature Line</span>
                   </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={docConfig.showOfficialStamp !== false}
+                      onChange={e => setDocConfig(prev => ({ ...prev, showOfficialStamp: e.target.checked }))}
+                      className="accent-[var(--yellow)]"
+                    />
+                    <span>Official Stamp</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={docConfig.showQrCode !== false}
+                      onChange={e => setDocConfig(prev => ({ ...prev, showQrCode: e.target.checked }))}
+                      className="accent-[var(--yellow)]"
+                    />
+                    <span>QR Verification</span>
+                  </label>
                 </div>
               </div>
             </div>
@@ -507,16 +540,18 @@ export const LedgerStudioModal: React.FC<LedgerStudioModalProps> = ({
                     Paper Size
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    {[
-                      { id: 'a4', label: 'A4 Standard' },
-                      { id: 'letter', label: 'US Letter' },
-                      { id: '80mm', label: '80mm Thermal Slip' },
-                      { id: '58mm', label: '58mm Mini POS' }
-                    ].map(p => (
+                    {(
+                      [
+                        { id: 'a4', label: 'A4 Standard' },
+                        { id: 'letter', label: 'US Letter' },
+                        { id: '80mm', label: '80mm Thermal Slip' },
+                        { id: '58mm', label: '58mm Mini POS' }
+                      ] as { id: ExportPaperSize; label: string }[]
+                    ).map(p => (
                       <button
                         key={p.id}
                         type="button"
-                        onClick={() => setDocConfig(prev => ({ ...prev, paperSize: p.id as any }))}
+                        onClick={() => setDocConfig(prev => ({ ...prev, paperSize: p.id }))}
                         className={`p-2.5 rounded-lg border text-left cursor-pointer transition ${
                           docConfig.paperSize === p.id
                             ? 'bg-[var(--yellow)] text-black font-bold border-[var(--yellow)]'
@@ -535,14 +570,16 @@ export const LedgerStudioModal: React.FC<LedgerStudioModalProps> = ({
                     Page Orientation
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    {[
-                      { id: 'landscape', label: 'Landscape (Wide · Recommended)' },
-                      { id: 'portrait', label: 'Portrait (Tall)' }
-                    ].map(o => (
+                    {(
+                      [
+                        { id: 'landscape', label: 'Landscape (Wide · Recommended)' },
+                        { id: 'portrait', label: 'Portrait (Tall)' }
+                      ] as { id: ExportOrientation; label: string }[]
+                    ).map(o => (
                       <button
                         key={o.id}
                         type="button"
-                        onClick={() => setDocConfig(prev => ({ ...prev, orientation: o.id as any }))}
+                        onClick={() => setDocConfig(prev => ({ ...prev, orientation: o.id }))}
                         className={`p-2.5 rounded-lg border text-left cursor-pointer transition ${
                           docConfig.orientation === o.id
                             ? 'bg-[var(--yellow)] text-black font-bold border-[var(--yellow)]'

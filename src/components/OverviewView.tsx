@@ -152,6 +152,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   });
   const [activeChartBar, setActiveChartBar] = useState<number | null>(null);
+  const [overheadWindow, setOverheadWindow] = useState<'6m' | '12m' | 'all'>('6m');
+  const [selectedOverheadCategory, setSelectedOverheadCategory] = useState<string | null>(null);
+  const [selectedOverheadMonthKey, setSelectedOverheadMonthKey] = useState<string | null>(null);
 
   // Interactive Overview enhancements state
   const [activityFilter, setActivityFilter] = useState<'all' | 'sale' | 'payment' | 'expense'>('all');
@@ -335,6 +338,84 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       expensesToday
     };
   }, [state.transactions, state.customerPayments, state.expenses]);
+
+  // Real-time analytics summary card data: Total Orders Today, Total Revenue This Week, Low Stock Alerts
+  const realtimeAnalytics = useMemo(() => {
+    const todayDate = new Date();
+    const weekStart = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate());
+    const daysSinceMonday = (todayDate.getDay() + 6) % 7;
+    weekStart.setDate(weekStart.getDate() - daysSinceMonday);
+    weekStart.setHours(0, 0, 0, 0);
+
+    const todayEnd = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate(), 23, 59, 59, 999);
+
+    let ordersTodayCount = 0;
+    let unitsToday = 0;
+    let revenueToday = 0;
+    let pendingTodayCount = 0;
+
+    let ordersThisWeekCount = 0;
+    let revenueThisWeek = 0;
+    let collectedThisWeek = 0;
+
+    for (const txn of state.transactions || []) {
+      const parsedDate = parseDateRobust(txn.date);
+      if (!parsedDate) continue;
+
+      if (isSameCalendarDay(parsedDate, todayDate)) {
+        ordersTodayCount += 1;
+        unitsToday += extractTxnUnits(txn);
+        revenueToday += Number(txn.total) || 0;
+        if (!txn.confirmed) pendingTodayCount += 1;
+      }
+
+      if (parsedDate >= weekStart && parsedDate <= todayEnd) {
+        ordersThisWeekCount += 1;
+        const txnTotal = Number(txn.total) || 0;
+        revenueThisWeek += txnTotal;
+        const txnPaid = txn.paid ? txnTotal : Math.min(txnTotal, paidByTxnMap.get(txn.id) || 0);
+        collectedThisWeek += txnPaid;
+      }
+    }
+
+    const lowStockProducts = (state.products || [])
+      .map(p => {
+        const stock = Number(p.stock ?? 0);
+        const reorderLevel = Number(p.reorderLevel ?? 5);
+        return {
+          id: p.id,
+          name: p.name,
+          size: p.size || (Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes[0] : ''),
+          stock,
+          reorderLevel,
+          isOutOfStock: stock <= 0
+        };
+      })
+      .filter(p => p.stock <= p.reorderLevel)
+      .sort((a, b) => a.stock - b.stock || a.name.localeCompare(b.name));
+
+    const outOfStockCount = lowStockProducts.filter(p => p.isOutOfStock).length;
+    const lowOnlyCount = lowStockProducts.length - outOfStockCount;
+
+    const fmtShortDate = (d: Date) =>
+      d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+
+    return {
+      ordersTodayCount,
+      unitsToday,
+      revenueToday,
+      pendingTodayCount,
+      ordersThisWeekCount,
+      revenueThisWeek,
+      collectedThisWeek,
+      weekRangeLabel: `${fmtShortDate(weekStart)} – ${fmtShortDate(todayDate)}`,
+      todayLabel: fmtShortDate(todayDate),
+      totalCatalogProducts: (state.products || []).length,
+      lowStockProducts,
+      outOfStockCount,
+      lowOnlyCount
+    };
+  }, [state.transactions, state.products, paidByTxnMap]);
 
   // Selected Calendar Day Breakdown (for Interactive Day Drill-Down)
   const selectedDayStats = useMemo(() => {
@@ -731,6 +812,193 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     };
   }, [state.transactions, state.expenses, dateRangeBounds]);
 
+  // Monthly Overhead Expenses vs Sales Income & High-Spending Categories
+  const overheadAnalytics = useMemo(() => {
+    const engMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const nowRef = new Date();
+    const txns = state.transactions || [];
+    const exps = state.expenses || [];
+
+    // Determine start & end calendar months based on chosen window
+    let endMonthDate = new Date(nowRef.getFullYear(), nowRef.getMonth(), 1);
+    let earliestMonthDate = new Date(endMonthDate.getFullYear(), endMonthDate.getMonth() - 5, 1);
+
+    if (overheadWindow === '12m') {
+      earliestMonthDate = new Date(endMonthDate.getFullYear(), endMonthDate.getMonth() - 11, 1);
+    } else if (overheadWindow === 'all') {
+      const allDates: Date[] = [];
+      txns.forEach(t => {
+        const d = parseDateRobust(t.date);
+        if (d) allDates.push(new Date(d.getFullYear(), d.getMonth(), 1));
+      });
+      exps.forEach(e => {
+        const d = parseDateRobust(e.date);
+        if (d) allDates.push(new Date(d.getFullYear(), d.getMonth(), 1));
+      });
+      if (allDates.length > 0) {
+        allDates.sort((a, b) => a.getTime() - b.getTime());
+        earliestMonthDate = allDates[0];
+        const maxRecordMonth = allDates[allDates.length - 1];
+        if (maxRecordMonth > endMonthDate) endMonthDate = maxRecordMonth;
+      }
+      // Cap at 18 months max so bars remain crisp & legible
+      const spanMonths =
+        (endMonthDate.getFullYear() - earliestMonthDate.getFullYear()) * 12 +
+        (endMonthDate.getMonth() - earliestMonthDate.getMonth()) +
+        1;
+      if (spanMonths > 18) {
+        earliestMonthDate = new Date(endMonthDate.getFullYear(), endMonthDate.getMonth() - 17, 1);
+      }
+    }
+
+    const monthlyMap = new Map<
+      string,
+      {
+        key: string;
+        monthLabel: string;
+        salesIncome: number;
+        overheadTotal: number;
+        netIncome: number;
+        overheadRatioPct: number;
+        orderCount: number;
+        expenseCount: number;
+        byCategory: Map<string, number>;
+      }
+    >();
+
+    for (
+      let cursor = new Date(earliestMonthDate.getFullYear(), earliestMonthDate.getMonth(), 1);
+      cursor <= endMonthDate;
+      cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1)
+    ) {
+      const y = cursor.getFullYear();
+      const m = cursor.getMonth();
+      const key = `${y}-${String(m + 1).padStart(2, '0')}`;
+      monthlyMap.set(key, {
+        key,
+        monthLabel: `${engMonths[m]} '${String(y).slice(2)}`,
+        salesIncome: 0,
+        overheadTotal: 0,
+        netIncome: 0,
+        overheadRatioPct: 0,
+        orderCount: 0,
+        expenseCount: 0,
+        byCategory: new Map<string, number>()
+      });
+    }
+
+    txns.forEach(t => {
+      const d = parseDateRobust(t.date);
+      if (!d) return;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const bucket = monthlyMap.get(key);
+      if (!bucket) return;
+      bucket.salesIncome += Number(t.total) || 0;
+      bucket.orderCount += 1;
+    });
+
+    exps.forEach(e => {
+      const d = parseDateRobust(e.date);
+      if (!d) return;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const bucket = monthlyMap.get(key);
+      if (!bucket) return;
+      const amt = Number(e.amount) || 0;
+      const cat = (e.category || 'Other').trim() || 'Other';
+      bucket.overheadTotal += amt;
+      bucket.expenseCount += 1;
+      bucket.byCategory.set(cat, (bucket.byCategory.get(cat) || 0) + amt);
+    });
+
+    const months = Array.from(monthlyMap.values()).map(m => {
+      const netIncome = m.salesIncome - m.overheadTotal;
+      const overheadRatioPct = m.salesIncome > 0 ? Math.round((m.overheadTotal / m.salesIncome) * 100) : m.overheadTotal > 0 ? 100 : 0;
+      const selectedCatAmount = selectedOverheadCategory ? m.byCategory.get(selectedOverheadCategory) || 0 : 0;
+      return {
+        ...m,
+        netIncome,
+        overheadRatioPct,
+        selectedCatAmount
+      };
+    });
+
+    // Aggregate category breakdown (filtered to a specific clicked month if active, else full window)
+    const activeMonthBucket = selectedOverheadMonthKey
+      ? months.find(m => m.key === selectedOverheadMonthKey) || null
+      : null;
+
+    const categoryAgg = new Map<
+      string,
+      { category: string; amount: number; count: number; peakMonth: string; peakAmount: number }
+    >();
+
+    const sourceMonths = activeMonthBucket ? [activeMonthBucket] : months;
+    const periodSalesTotal = sourceMonths.reduce((s, m) => s + m.salesIncome, 0);
+    const periodOverheadTotal = sourceMonths.reduce((s, m) => s + m.overheadTotal, 0);
+
+    exps.forEach(e => {
+      const d = parseDateRobust(e.date);
+      if (!d) return;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      if (activeMonthBucket) {
+        if (key !== activeMonthBucket.key) return;
+      } else if (!monthlyMap.has(key)) {
+        return;
+      }
+      const amt = Number(e.amount) || 0;
+      const cat = (e.category || 'Other').trim() || 'Other';
+      const monthLabel = monthlyMap.get(key)?.monthLabel || key;
+      const existing = categoryAgg.get(cat) || {
+        category: cat,
+        amount: 0,
+        count: 0,
+        peakMonth: monthLabel,
+        peakAmount: 0
+      };
+      existing.amount += amt;
+      existing.count += 1;
+      const monthCatSpend = monthlyMap.get(key)?.byCategory.get(cat) || 0;
+      if (monthCatSpend >= existing.peakAmount) {
+        existing.peakAmount = monthCatSpend;
+        existing.peakMonth = monthLabel;
+      }
+      categoryAgg.set(cat, existing);
+    });
+
+    const rankedCategories = Array.from(categoryAgg.values())
+      .sort((a, b) => b.amount - a.amount)
+      .map((item, idx) => ({
+        ...item,
+        rank: idx + 1,
+        shortName: item.category.length > 18 ? `${item.category.slice(0, 16)}…` : item.category,
+        shareOfOverheadPct: periodOverheadTotal > 0 ? Math.round((item.amount / periodOverheadTotal) * 100) : 0,
+        shareOfSalesPct: periodSalesTotal > 0 ? Number(((item.amount / periodSalesTotal) * 100).toFixed(1)) : 0
+      }));
+
+    const totalSalesWindow = months.reduce((s, m) => s + m.salesIncome, 0);
+    const totalOverheadWindow = months.reduce((s, m) => s + m.overheadTotal, 0);
+    const overallRatioPct =
+      totalSalesWindow > 0 ? Number(((totalOverheadWindow / totalSalesWindow) * 100).toFixed(1)) : 0;
+    const peakOverheadMonth =
+      [...months].sort((a, b) => b.overheadTotal - a.overheadTotal)[0] || null;
+    const topCategory = rankedCategories[0] || null;
+
+    return {
+      months,
+      rankedCategories,
+      chartCategories: rankedCategories.slice(0, 7),
+      totalSalesWindow,
+      totalOverheadWindow,
+      netAfterOverheadWindow: totalSalesWindow - totalOverheadWindow,
+      overallRatioPct,
+      peakOverheadMonth,
+      topCategory,
+      activeMonthBucket,
+      periodSalesTotal,
+      periodOverheadTotal
+    };
+  }, [state.transactions, state.expenses, overheadWindow, selectedOverheadCategory, selectedOverheadMonthKey]);
+
   // Product mix
   const productMix = useMemo(() => {
     let ceilingStock = 0;
@@ -1054,6 +1322,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           Jump to:
         </span>
         {[
+          { id: 'overview-realtime-analytics', label: 'Live Analytics' },
           { id: 'overview-kpi-strip', label: 'Key Metrics' },
           { id: 'overview-charts-section', label: 'Sales & Profit Charts' },
           { id: 'overview-batch-pulse', label: 'Batch Profit Pulse' },
@@ -1517,6 +1786,167 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* ========================================================================= */}
+      {/* SECTION: REAL-TIME ANALYTICS SUMMARY CARD                                 */}
+      {/* ========================================================================= */}
+      <section
+        id="overview-realtime-analytics"
+        className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl shadow-xs overflow-hidden"
+      >
+        <div className="px-4 py-3 border-b border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-2 bg-[var(--panel-raised)]/50">
+          <div className="flex items-center gap-2 min-w-0">
+            <Activity size={15} className="text-[var(--yellow)] shrink-0" />
+            <h3 className="font-sans font-bold text-sm text-[var(--text)] truncate">
+              {language === 'ur' ? 'براہِ راست کاروباری خلاصہ' : 'Real-Time Analytics Summary'}
+            </h3>
+          </div>
+          <div className="text-[11px] font-mono text-[var(--text-dim)] tabular-nums">
+            <span>{realtimeAnalytics.todayLabel}</span>
+            <span aria-hidden="true"> · </span>
+            <span>Week: {realtimeAnalytics.weekRangeLabel}</span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[var(--steel-line)]/80">
+          {/* Metric 1: Total Orders Today */}
+          <div className="p-4 flex flex-col justify-between gap-3 min-w-0">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-dim)]">
+                <span className="font-semibold text-[var(--text)]">Total Orders Today</span>
+                <span className="font-serif text-[11px] opacity-85 shrink-0">آج کے آرڈرز</span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-mono font-bold text-[var(--text)] tabular-nums leading-tight">
+                {realtimeAnalytics.ordersTodayCount}
+              </div>
+              <div className="text-[11px] font-mono text-[var(--text-dim)] tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span>{realtimeAnalytics.unitsToday.toLocaleString()} pcs</span>
+                <span aria-hidden="true">·</span>
+                <span>{fmt(realtimeAnalytics.revenueToday)} billed</span>
+                {realtimeAnalytics.pendingTodayCount > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                      {realtimeAnalytics.pendingTodayCount} pending
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => onNavigate('transactions')}
+                className="inline-flex items-center gap-1 text-xs font-mono font-bold text-amber-700 dark:text-[var(--yellow)] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>Open Orders</span>
+                <ArrowRight size={12} />
+              </button>
+            </div>
+          </div>
+
+          {/* Metric 2: Total Revenue This Week */}
+          <div className="p-4 flex flex-col justify-between gap-3 min-w-0">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-dim)]">
+                <span className="font-semibold text-[var(--text)]">Total Revenue This Week</span>
+                <span className="font-serif text-[11px] opacity-85 shrink-0">اس ہفتے کی آمدنی</span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-mono font-bold text-emerald-700 dark:text-emerald-400 tabular-nums leading-tight truncate">
+                {fmt(realtimeAnalytics.revenueThisWeek)}
+              </div>
+              <div className="text-[11px] font-mono text-[var(--text-dim)] tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span>
+                  {realtimeAnalytics.ordersThisWeekCount}{' '}
+                  {realtimeAnalytics.ordersThisWeekCount === 1 ? 'order' : 'orders'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                  {fmt(realtimeAnalytics.collectedThisWeek)} collected
+                </span>
+              </div>
+            </div>
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => scrollToSection('overview-charts-section')}
+                className="inline-flex items-center gap-1 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>Revenue Breakdown</span>
+                <ArrowRight size={12} />
+              </button>
+            </div>
+          </div>
+
+          {/* Metric 3: Low Stock Alerts */}
+          <div className="p-4 flex flex-col justify-between gap-3 min-w-0">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-dim)]">
+                <span className="font-semibold text-[var(--text)]">Low Stock Alerts</span>
+                <span className="font-serif text-[11px] opacity-85 shrink-0">کم اسٹاک الرٹ</span>
+              </div>
+              <div
+                className={`text-2xl sm:text-3xl font-mono font-bold tabular-nums leading-tight ${
+                  realtimeAnalytics.outOfStockCount > 0
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : realtimeAnalytics.lowStockProducts.length > 0
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                {realtimeAnalytics.lowStockProducts.length}
+              </div>
+
+              {realtimeAnalytics.lowStockProducts.length === 0 ? (
+                <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  All {realtimeAnalytics.totalCatalogProducts} catalog products above reorder level
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-mono text-[var(--text-dim)] tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    {realtimeAnalytics.outOfStockCount > 0 && (
+                      <span className="text-rose-700 dark:text-rose-400 font-semibold">
+                        {realtimeAnalytics.outOfStockCount} out of stock
+                      </span>
+                    )}
+                    {realtimeAnalytics.outOfStockCount > 0 && realtimeAnalytics.lowOnlyCount > 0 && (
+                      <span aria-hidden="true">·</span>
+                    )}
+                    {realtimeAnalytics.lowOnlyCount > 0 && (
+                      <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                        {realtimeAnalytics.lowOnlyCount} low stock
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--text-dim)] truncate tabular-nums">
+                    {realtimeAnalytics.lowStockProducts
+                      .slice(0, 2)
+                      .map(item => `${item.name} (${item.stock}/${item.reorderLevel})`)
+                      .join(' · ')}
+                    {realtimeAnalytics.lowStockProducts.length > 2
+                      ? ` · +${realtimeAnalytics.lowStockProducts.length - 2} more`
+                      : ''}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => onNavigate('products')}
+                className={`inline-flex items-center gap-1 text-xs font-mono font-bold hover:underline cursor-pointer whitespace-nowrap shrink-0 ${
+                  realtimeAnalytics.lowStockProducts.length > 0
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                }`}
+              >
+                <span>{realtimeAnalytics.lowStockProducts.length > 0 ? 'Inspect Low Stock' : 'View Products'}</span>
+                <ArrowRight size={12} />
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* ========================================================================= */}
       {/* SECTION: 5-PILLAR EXECUTIVE HEARTBEAT STRIP                               */}
@@ -2461,6 +2891,467 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             >
               Raw Pipes →
             </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ========================================================================= */}
+      {/* SECTION: MONTHLY OVERHEAD EXPENSES VS SALES INCOME & HIGH-SPEND CATEGORIES */}
+      {/* ========================================================================= */}
+      <div
+        id="overview-overhead-vs-income"
+        className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-4 sm:p-5 space-y-4"
+      >
+        {/* Header & Controls */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-[var(--steel-line)]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <BarChart3 size={17} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-baseline gap-2 flex-wrap">
+                <h3 className="font-serif font-bold text-base text-[var(--text)]">
+                  Monthly Overhead Expenses vs Sales Income
+                </h3>
+                <span className="font-serif text-sm font-semibold text-rose-600 dark:text-rose-400">
+                  ماہانہ اخراجات بمقابلہ سیلز آمدنی
+                </span>
+              </div>
+              <p className="text-[11px] font-mono text-[var(--text-dim)]">
+                Track workshop overhead burden against sales turnover &amp; spotlight highest-spending cost categories
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <div className="flex items-center gap-1 p-1 bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg font-mono text-xs">
+              {(
+                [
+                  { id: '6m', label: '6 Months' },
+                  { id: '12m', label: '12 Months' },
+                  { id: 'all', label: 'All History' }
+                ] as const
+              ).map(opt => {
+                const active = overheadWindow === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setOverheadWindow(opt.id);
+                      setSelectedOverheadMonthKey(null);
+                    }}
+                    className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-[var(--yellow)] text-black'
+                        : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('expenses')}
+              className="px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-mono font-semibold text-[var(--text)] flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition"
+            >
+              <span>Expenses Ledger</span>
+              <ArrowRight size={12} />
+            </button>
+          </div>
+        </div>
+
+        {/* Summary KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
+          <div className="p-3 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+              Period Sales Income
+            </div>
+            <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+              {fmt(overheadAnalytics.totalSalesWindow)}
+            </div>
+            <div className="text-[10px] text-[var(--text-dim)] mt-0.5">
+              Across {overheadAnalytics.months.length} months
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+              Total Overhead Spend
+            </div>
+            <div className="text-base font-bold text-rose-600 dark:text-rose-400 mt-0.5">
+              {fmt(overheadAnalytics.totalOverheadWindow)}
+            </div>
+            <div className="text-[10px] text-[var(--text-dim)] mt-0.5">
+              {overheadAnalytics.overallRatioPct}% of sales income
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+              Highest Spend Category
+            </div>
+            <div className="text-sm font-bold text-amber-700 dark:text-amber-400 mt-0.5 truncate">
+              {overheadAnalytics.topCategory ? overheadAnalytics.topCategory.category : 'None logged'}
+            </div>
+            <div className="text-[10px] text-[var(--text-dim)] mt-0.5">
+              {overheadAnalytics.topCategory
+                ? `${fmt(overheadAnalytics.topCategory.amount)} (${overheadAnalytics.topCategory.shareOfOverheadPct}% share)`
+                : 'Log workshop bills to track'}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+              Net Operating Surplus
+            </div>
+            <div
+              className={`text-base font-bold mt-0.5 ${
+                overheadAnalytics.netAfterOverheadWindow >= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {overheadAnalytics.netAfterOverheadWindow >= 0 ? '+' : '-'}
+              {fmt(Math.abs(overheadAnalytics.netAfterOverheadWindow))}
+            </div>
+            <div className="text-[10px] text-[var(--text-dim)] mt-0.5">
+              {overheadAnalytics.peakOverheadMonth && overheadAnalytics.peakOverheadMonth.overheadTotal > 0
+                ? `Peak spend: ${overheadAnalytics.peakOverheadMonth.monthLabel}`
+                : 'Income minus overhead'}
+            </div>
+          </div>
+        </div>
+
+        {/* Interactive Dual Charts Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          {/* Left: Monthly Sales Income vs Overhead Expenses BarChart */}
+          <div className="lg:col-span-7 bg-[var(--panel-raised)]/40 border border-[var(--steel-line)] rounded-xl p-3.5 flex flex-col justify-between min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <div className="text-xs font-bold text-[var(--text)] font-sans">
+                  Monthly Income vs Overhead Comparison
+                </div>
+                <div className="text-[10px] font-mono text-[var(--text-dim)]">
+                  Click any month bar to isolate its category spending on the right
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 text-[11px] font-mono flex-wrap">
+                <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 font-semibold">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500 shrink-0" />
+                  Sales Income
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-rose-700 dark:text-rose-300 font-semibold">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-rose-500 shrink-0" />
+                  Overhead
+                </span>
+                {selectedOverheadCategory && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedOverheadCategory(null)}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-800 dark:text-amber-300 font-semibold cursor-pointer"
+                    title="Clear category overlay"
+                  >
+                    <span className="w-2 h-2 rounded-xs bg-amber-500 shrink-0" />
+                    <span className="truncate max-w-[120px]">{selectedOverheadCategory}</span>
+                    <X size={10} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="w-full min-h-[260px]">
+              <ResponsiveContainer
+                key={`overhead-income-chart-${overheadWindow}-${selectedOverheadCategory || 'all'}`}
+                width="100%"
+                height={260}
+              >
+                <BarChart
+                  data={overheadAnalytics.months}
+                  margin={{ top: 10, right: 10, left: -12, bottom: 8 }}
+                  barGap={4}
+                  onClick={(st: any) => {
+                    const idx = st?.activeTooltipIndex;
+                    if (typeof idx === 'number' && overheadAnalytics.months[idx]) {
+                      const clickedKey = overheadAnalytics.months[idx].key;
+                      setSelectedOverheadMonthKey(prev => (prev === clickedKey ? null : clickedKey));
+                    }
+                  }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--steel-line)" vertical={false} opacity={0.35} />
+                  <XAxis
+                    dataKey="monthLabel"
+                    stroke="var(--steel-line)"
+                    tick={{ fill: 'var(--text-dim)', fontSize: 10, fontFamily: 'monospace' }}
+                    interval={overheadAnalytics.months.length > 10 ? 1 : 0}
+                  />
+                  <YAxis
+                    stroke="var(--steel-line)"
+                    tick={{ fill: 'var(--text-dim)', fontSize: 10, fontFamily: 'monospace' }}
+                    tickFormatter={(val: number) => {
+                      if (Math.abs(val) >= 1000000) return `${(val / 1000000).toFixed(1)}M`;
+                      if (Math.abs(val) >= 1000) return `${Math.round(val / 1000)}k`;
+                      return `${val}`;
+                    }}
+                  />
+                  <Tooltip
+                    cursor={{ fill: 'rgba(245, 183, 0, 0.08)' }}
+                    content={({ active, payload }: any) => {
+                      if (!active || !payload || !payload.length) return null;
+                      const d = payload[0].payload;
+                      return (
+                        <div className="bg-slate-950/95 backdrop-blur-xl text-white rounded-xl p-3 shadow-2xl border border-slate-700 text-xs font-mono min-w-52 tabular-nums">
+                          <div className="font-bold text-amber-300 border-b border-slate-800 pb-1.5 mb-2 flex items-center justify-between">
+                            <span>{d.monthLabel}</span>
+                            <span className="text-[10px] text-slate-400">
+                              {d.orderCount} orders · {d.expenseCount} bills
+                            </span>
+                          </div>
+                          <div className="space-y-1">
+                            <div className="flex justify-between text-emerald-400 font-bold">
+                              <span>Sales Income:</span>
+                              <span>{fmt(d.salesIncome)}</span>
+                            </div>
+                            <div className="flex justify-between text-rose-400 font-bold">
+                              <span>Overhead ({d.overheadRatioPct}%):</span>
+                              <span>{fmt(d.overheadTotal)}</span>
+                            </div>
+                            {selectedOverheadCategory && (
+                              <div className="flex justify-between text-amber-300 font-semibold">
+                                <span className="truncate max-w-[125px]">{selectedOverheadCategory}:</span>
+                                <span>{fmt(d.selectedCatAmount)}</span>
+                              </div>
+                            )}
+                            <div
+                              className={`flex justify-between border-t border-slate-800 pt-1.5 font-bold ${
+                                d.netIncome >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                              }`}
+                            >
+                              <span>Net Surplus:</span>
+                              <span>
+                                {d.netIncome >= 0 ? '+' : ''}
+                                {fmt(d.netIncome)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Bar
+                    dataKey="salesIncome"
+                    name="Sales Income"
+                    fill="#16A34A"
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={26}
+                    className="cursor-pointer"
+                  >
+                    {overheadAnalytics.months.map(entry => (
+                      <Cell
+                        key={`inc-${entry.key}`}
+                        fill="#16A34A"
+                        fillOpacity={!selectedOverheadMonthKey || selectedOverheadMonthKey === entry.key ? 0.95 : 0.35}
+                      />
+                    ))}
+                  </Bar>
+                  <Bar
+                    dataKey="overheadTotal"
+                    name="Overhead Expenses"
+                    fill="#DC2626"
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={26}
+                    className="cursor-pointer"
+                  >
+                    {overheadAnalytics.months.map(entry => (
+                      <Cell
+                        key={`ovh-${entry.key}`}
+                        fill="#DC2626"
+                        fillOpacity={!selectedOverheadMonthKey || selectedOverheadMonthKey === entry.key ? 0.92 : 0.35}
+                      />
+                    ))}
+                  </Bar>
+                  {selectedOverheadCategory && (
+                    <Bar
+                      dataKey="selectedCatAmount"
+                      name={selectedOverheadCategory}
+                      fill="#D97706"
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={22}
+                    />
+                  )}
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Right: High-Spending Overhead Categories Breakdown (Recharts Horizontal BarChart + Ranked List) */}
+          <div className="lg:col-span-5 bg-[var(--panel-raised)]/40 border border-[var(--steel-line)] rounded-xl p-3.5 flex flex-col justify-between min-w-0">
+            <div className="flex items-start justify-between gap-2 mb-2">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[var(--text)] font-sans truncate">
+                  {overheadAnalytics.activeMonthBucket
+                    ? `Category Spend — ${overheadAnalytics.activeMonthBucket.monthLabel}`
+                    : 'High-Spending Overhead Categories'}
+                </div>
+                <div className="text-[10px] font-mono text-[var(--text-dim)]">
+                  Click any category to overlay monthly spend on left chart
+                </div>
+              </div>
+
+              {overheadAnalytics.activeMonthBucket && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedOverheadMonthKey(null)}
+                  className="px-2 py-0.5 rounded bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[10px] font-mono text-[var(--text)] flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <X size={10} />
+                  <span>All Months</span>
+                </button>
+              )}
+            </div>
+
+            {overheadAnalytics.rankedCategories.length === 0 ? (
+              <div className="flex-1 min-h-[240px] flex flex-col items-center justify-center text-center p-4 space-y-2.5 border border-dashed border-[var(--steel-line)] rounded-lg">
+                <Receipt size={22} className="text-[var(--text-dim)]" />
+                <div className="text-xs font-mono text-[var(--text-dim)]">
+                  No overhead expenses recorded for{' '}
+                  {overheadAnalytics.activeMonthBucket
+                    ? overheadAnalytics.activeMonthBucket.monthLabel
+                    : 'this time period'}.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setExpenseModalOpen(true)}
+                  className="px-3 py-1.5 rounded-lg bg-[var(--yellow)] text-black text-xs font-mono font-bold uppercase cursor-pointer"
+                >
+                  + Log Expense
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3 flex-1 flex flex-col justify-between">
+                <div className="w-full min-h-[175px]">
+                  <ResponsiveContainer
+                    key={`cat-spend-chart-${overheadWindow}-${selectedOverheadMonthKey || 'all'}`}
+                    width="100%"
+                    height={Math.max(175, Math.min(240, overheadAnalytics.chartCategories.length * 34))}
+                  >
+                    <BarChart
+                      layout="vertical"
+                      data={overheadAnalytics.chartCategories}
+                      margin={{ top: 4, right: 16, left: 4, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--steel-line)" horizontal={false} opacity={0.3} />
+                      <XAxis
+                        type="number"
+                        stroke="var(--steel-line)"
+                        tick={{ fill: 'var(--text-dim)', fontSize: 10, fontFamily: 'monospace' }}
+                        tickFormatter={(val: number) =>
+                          val >= 1000 ? `${Math.round(val / 1000)}k` : `${val}`
+                        }
+                      />
+                      <YAxis
+                        type="category"
+                        dataKey="shortName"
+                        width={118}
+                        stroke="var(--steel-line)"
+                        tick={{ fill: 'var(--text)', fontSize: 10.5, fontFamily: 'monospace' }}
+                      />
+                      <Tooltip
+                        cursor={{ fill: 'rgba(244, 63, 94, 0.08)' }}
+                        content={({ active, payload }: any) => {
+                          if (!active || !payload || !payload.length) return null;
+                          const item = payload[0].payload;
+                          return (
+                            <div className="bg-slate-950/95 text-white rounded-lg p-2.5 shadow-xl border border-slate-700 text-xs font-mono tabular-nums">
+                              <div className="font-bold text-rose-300">{item.category}</div>
+                              <div className="mt-1">
+                                Spend: <strong>{fmt(item.amount)}</strong> ({item.shareOfOverheadPct}% of overhead)
+                              </div>
+                              <div className="text-[10px] text-slate-300">
+                                {item.count} entries · {item.shareOfSalesPct}% of sales · Peak: {item.peakMonth}
+                              </div>
+                            </div>
+                          );
+                        }}
+                      />
+                      <Bar dataKey="amount" name="Category Spend" radius={[0, 4, 4, 0]} maxBarSize={20}>
+                        {overheadAnalytics.chartCategories.map((entry, idx) => {
+                          const isSelected = selectedOverheadCategory === entry.category;
+                          const fill = isSelected
+                            ? '#D97706'
+                            : idx === 0
+                            ? '#DC2626'
+                            : idx === 1
+                            ? '#EA580C'
+                            : idx === 2
+                            ? '#F59E0B'
+                            : '#64748B';
+                          return (
+                            <Cell
+                              key={`cat-cell-${entry.category}`}
+                              fill={fill}
+                              fillOpacity={!selectedOverheadCategory || isSelected ? 0.95 : 0.35}
+                              className="cursor-pointer"
+                              onClick={() =>
+                                setSelectedOverheadCategory(prev =>
+                                  prev === entry.category ? null : entry.category
+                                )
+                              }
+                            />
+                          );
+                        })}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                {/* Top Category Breakdown Compact List */}
+                <div className="divide-y divide-[var(--steel-line)]/50 border-t border-[var(--steel-line)]/60 pt-1 text-[11px] font-mono tabular-nums max-h-36 overflow-y-auto">
+                  {overheadAnalytics.rankedCategories.slice(0, 5).map(cat => {
+                    const isSelected = selectedOverheadCategory === cat.category;
+                    return (
+                      <button
+                        key={cat.category}
+                        type="button"
+                        onClick={() =>
+                          setSelectedOverheadCategory(prev => (prev === cat.category ? null : cat.category))
+                        }
+                        className={`w-full py-1.5 px-2 flex items-center justify-between gap-2 text-left transition cursor-pointer rounded ${
+                          isSelected
+                            ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold'
+                            : 'hover:bg-[var(--panel)] text-[var(--text)]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`text-[10px] font-bold w-4 shrink-0 ${
+                              cat.rank === 1
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : cat.rank === 2
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-[var(--text-dim)]'
+                            }`}
+                          >
+                            #{cat.rank}
+                          </span>
+                          <span className="truncate">{cat.category}</span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[10px] text-[var(--text-dim)]">
+                            {cat.shareOfOverheadPct}%
+                          </span>
+                          <span className="font-bold">{fmt(cat.amount)}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

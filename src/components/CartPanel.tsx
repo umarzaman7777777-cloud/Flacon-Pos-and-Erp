@@ -31,6 +31,7 @@ import { parseTransactionItems } from '../utils/transactionPdf';
 import { deriveMaterialUnitRates } from '../utils/batchProfitability';
 import { computeCartSuggestions, PosRecommendation } from '../utils/posRecommendations';
 import { TouchRangeSlider } from './TouchRangeSlider';
+import { CustomerSignaturePad } from './CustomerSignaturePad';
 import { hapticTap, hapticAddToCart, hapticTransactionComplete } from '../utils/haptics';
 
 export interface PosCheckoutOptions {
@@ -42,6 +43,7 @@ export interface PosCheckoutOptions {
   confirmed?: boolean;
   stayInPos?: boolean;
   printReceipt?: boolean;
+  customerSignature?: string;
 }
 
 interface HeldPosOrder {
@@ -174,6 +176,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Bank' | 'Online' | 'Cheque'>('Cash');
   const [dispatchNote, setDispatchNote] = useState('');
   const [showNoteInput, setShowNoteInput] = useState(false);
+  const [customerSignature, setCustomerSignature] = useState<string | undefined>(undefined);
   const [stayInPos, setStayInPos] = useState<boolean>(() => {
     try {
       return localStorage.getItem(STAY_POS_STORAGE_KEY) === 'true';
@@ -399,13 +402,15 @@ export const CartPanel: React.FC<CartPanelProps> = ({
       notes: dispatchNote.trim() || undefined,
       confirmed: paymentMode !== 'unpaid',
       stayInPos,
-      printReceipt
+      printReceipt,
+      customerSignature
     });
     // Reset order-specific settlement fields cleanly for next order
     setPaymentMode('unpaid');
     setPartialPaidInput('');
     setDispatchNote('');
     setShowNoteInput(false);
+    setCustomerSignature(undefined);
   };
 
   const handleHoldCurrentBill = () => {
@@ -425,6 +430,7 @@ export const CartPanel: React.FC<CartPanelProps> = ({
     setHeldOrders(prev => [parked, ...prev].slice(0, 12));
     setShowHeldDrawer(true);
     setDispatchNote('');
+    setCustomerSignature(undefined);
     onReplaceCart ? onReplaceCart([]) : onClearCart();
   };
 
@@ -1308,6 +1314,18 @@ export const CartPanel: React.FC<CartPanelProps> = ({
           </div>
         )}
 
+        {/* Digital Customer Signature Pad (when cart has items) */}
+        {cart.length > 0 && (
+          <div className="bg-[var(--panel-raised)]/60 border border-[var(--steel-line)] rounded-xl p-2.5">
+            <CustomerSignaturePad
+              value={customerSignature}
+              onChange={setCustomerSignature}
+              signerLabel={selectedFactory}
+              height={116}
+            />
+          </div>
+        )}
+
         {/* Sums, Weight, Est Margin & Projected Closing Khata */}
         <div className="space-y-1.5 tabular-nums">
           <div className="flex justify-between items-center text-[var(--text-dim)]">
@@ -1412,7 +1430,10 @@ export const CartPanel: React.FC<CartPanelProps> = ({
           {cart.length > 0 && (
             <button
               type="button"
-              onClick={onClearCart}
+              onClick={() => {
+                setCustomerSignature(undefined);
+                onClearCart();
+              }}
               className="w-full py-2 rounded-xl border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--red)] hover:border-[var(--red)] transition cursor-pointer"
             >
               Clear Invoice

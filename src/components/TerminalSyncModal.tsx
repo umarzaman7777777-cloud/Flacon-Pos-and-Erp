@@ -13,9 +13,11 @@ import {
   ArrowRight,
   RotateCcw,
   Trash2,
-  Clock
+  Clock,
+  Info
 } from 'lucide-react';
 import { AppLanguage } from '../types';
+import { ConnectedTerminal } from '../firebase/useFirestoreSync';
 import { TRANSLATIONS } from '../utils/i18n';
 import { testConnection } from '../firebase/config';
 import {
@@ -39,7 +41,9 @@ interface TerminalSyncModalProps {
   syncErrorMsg?: string | null;
   pendingQueueCount?: number;
   isOnline?: boolean;
+  activeTerminals?: ConnectedTerminal[];
   onOpenWorkspaceSync?: () => void;
+  onOpenSyncInfo?: () => void;
 }
 
 const formatTaskLabel = (type: SyncTask['type']): string => {
@@ -61,7 +65,9 @@ export const TerminalSyncModal: React.FC<TerminalSyncModalProps> = ({
   syncErrorMsg,
   pendingQueueCount = 0,
   isOnline = true,
-  onOpenWorkspaceSync
+  activeTerminals = [],
+  onOpenWorkspaceSync,
+  onOpenSyncInfo
 }) => {
   const [editingName, setEditingName] = useState(terminalName);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -170,13 +176,27 @@ export const TerminalSyncModal: React.FC<TerminalSyncModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-[var(--panel)] text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
-          >
-            <X size={18} />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenSyncInfo && (
+              <button
+                type="button"
+                onClick={onOpenSyncInfo}
+                title="How multi-terminal sync & write conflicts work"
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-sky-400 text-sky-700 dark:text-sky-300 text-[11px] font-sans font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Info size={13} />
+                <span className="hidden sm:inline">Sync Guide</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close modal"
+              className="p-1.5 rounded-lg hover:bg-[var(--panel)] text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
+            >
+              <X size={18} />
+            </button>
+          </div>
         </div>
 
         {/* Content */}
@@ -431,14 +451,31 @@ export const TerminalSyncModal: React.FC<TerminalSyncModalProps> = ({
           )}
 
           {/* Multi-Device Synchronization Guide */}
-          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-1.5">
-            <div className="text-[11px] font-bold text-amber-800 dark:text-[var(--yellow)] flex items-center gap-1.5">
-              <Laptop size={14} />
-              <span>Multi-Terminal Setup</span>
+          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] font-bold text-amber-800 dark:text-[var(--yellow)] flex items-center gap-1.5">
+                <Laptop size={14} />
+                <span>Multi-Terminal Setup</span>
+                {activeTerminals.length > 0 && (
+                  <span className="font-mono text-[10px] text-[var(--text-dim)] tabular-nums">
+                    · {activeTerminals.length} registered
+                  </span>
+                )}
+              </div>
+              {onOpenSyncInfo && (
+                <button
+                  type="button"
+                  onClick={onOpenSyncInfo}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--panel)] border border-amber-500/40 hover:border-[var(--yellow)] text-amber-900 dark:text-[var(--yellow)] text-[10px] font-sans font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Info size={12} />
+                  <span>How Sync &amp; Conflicts Work</span>
+                </button>
+              )}
             </div>
             <p className="text-[11px] text-[var(--text-dim)] leading-relaxed">
               Open this application URL on your other shop counter tablet, warehouse laptop, or dispatch mobile terminal.
-              All invoices, inventory changes, factory debit entries, and workshop ledgers update seamlessly in real time across all terminals.
+              All invoices, inventory changes, factory debit entries, and workshop ledgers update in real time across connected terminals.
             </p>
           </div>
         </div>

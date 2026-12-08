@@ -1,9 +1,20 @@
 import jsPDF from 'jspdf';
-import { FALCON_LOGO_WHITE_BG_PNG } from './logoData';
+import { FALCON_LOGO_WHITE_BG_PNG, drawJsPdfFalconLogo } from './logoData';
 import { recordExport, exportTableJPG } from './exportManager';
 import { ExportDocumentConfig } from '../types';
-import { getSavedExportConfig, hexToRgb } from './exportSettingsHelper';
+import {
+  getSavedExportConfig,
+  hexToRgb,
+  DEFAULT_SIGNATURE_PLACEMENT,
+  DEFAULT_STAMP_PLACEMENT
+} from './exportSettingsHelper';
 import { triggerUniversalDownload } from './universalDownloader';
+import { drawQrOnJsPdf, getAppBaseOrigin } from './qrCodeHelper';
+import {
+  getSavedSignatureAssets,
+  getPdfReadySignatureAsset,
+  drawJsPdfImageContained
+} from './signatureStore';
 
 export { exportTableJPG };
 
@@ -307,12 +318,11 @@ export function exportTablePDF(
     // Logo image
     let textStartX = margin;
     if (cfg.showLogo && isFirstPage) {
-      try {
-        const logoW = isThermal ? 13 : 18;
-        const logoH = isThermal ? 13 : 18;
-        doc.addImage(FALCON_LOGO_WHITE_BG_PNG, 'PNG', margin, currentY + 5, logoW, logoH);
+      const logoW = isThermal ? 13 : 18;
+      const logoH = isThermal ? 13 : 18;
+      if (drawJsPdfFalconLogo(doc, margin, currentY + 5, logoW, logoH)) {
         textStartX = margin + logoW + 4;
-      } catch (_) {}
+      }
     }
 
     // Title / Company
@@ -425,9 +435,16 @@ export function exportTablePDF(
   doc.setFont(font, 'normal');
   doc.setFontSize(isThermal ? 6.5 : 7.5);
 
+  const savedAssets = getSavedSignatureAssets();
+  const showFooterQr = cfg.showQrCode !== false;
+  const includeOfficialSig = cfg.showOfficialSignature !== false && Boolean(savedAssets.signatureUrl);
+  const includeOfficialStamp = cfg.showOfficialStamp !== false && Boolean(savedAssets.stampUrl);
+  const showFooterSig = Boolean(cfg.showSignatureLine || includeOfficialSig || includeOfficialStamp);
+  const reservedBottom = (showFooterSig || showFooterQr) ? (isThermal ? 28 : 34) : 15;
+
   rows.forEach((row, rowIndex) => {
     // Check page overflow
-    if (y + rowHeight > pageHeight - (cfg.showSignatureLine ? 30 : 15)) {
+    if (y + rowHeight > pageHeight - reservedBottom) {
       doc.addPage(effectiveFormat, effectiveOrientation);
       y = renderHeader(false);
       renderTableHeader();
@@ -452,36 +469,102 @@ export function exportTablePDF(
     y += rowHeight;
   });
 
-  // Balance / Custom Note Footer
+  // Balance / Custom Note Footer (multi-line wrapped so nothing clips right)
   const noteToRender = cfg.customNote || balanceFooterText;
   if (noteToRender) {
-    if (y + 12 > pageHeight - 15) {
+    doc.setFont(font, 'bold');
+    doc.setFontSize(isThermal ? 7.2 : 8.8);
+    const wrappedNoteLines: string[] = doc.splitTextToSize(noteToRender, contentWidth - 6);
+    const noteLineMm = isThermal ? 3.8 : 4.6;
+    const noteBoxHeight = Math.max(8, wrappedNoteLines.length * noteLineMm + 4);
+
+    if (y + noteBoxHeight + 8 > pageHeight - 12) {
       doc.addPage(effectiveFormat, effectiveOrientation);
       y = 15;
     }
     y += isThermal ? 4 : 6;
-    doc.setFont(font, 'bold');
-    doc.setFontSize(isThermal ? 7.5 : 9);
-    doc.setTextColor(hBgR, hBgG, hBgB);
     doc.setFillColor(241, 245, 249);
-    doc.rect(margin, y - 4.5, contentWidth, 8, 'F');
-    doc.text(noteToRender, margin + 3, y);
-    y += 8;
+    doc.rect(margin, y - 4.5, contentWidth, noteBoxHeight, 'F');
+    doc.setTextColor(hBgR, hBgG, hBgB);
+    doc.text(wrappedNoteLines, margin + 3, y);
+    y += noteBoxHeight;
   }
 
-  // Optional Authorized Signature Line
-  if (cfg.showSignatureLine) {
-    if (y + 22 > pageHeight - 10) {
+  // Optional Verification QR & Authorized Signature + Official Stamp
+  if (showFooterSig || showFooterQr) {
+    const footerStageH = isThermal ? 20 : 24;
+    const neededFooterMm = footerStageH + 6;
+    if (y + neededFooterMm > pageHeight - 10) {
       doc.addPage(effectiveFormat, effectiveOrientation);
       y = 15;
     }
-    y += 10;
-    doc.setDrawColor(148, 163, 184);
-    doc.line(pageWidth - margin - 50, y, pageWidth - margin, y);
-    doc.setFont(font, 'normal');
-    doc.setFontSize(7);
-    doc.setTextColor(100, 116, 139);
-    doc.text('Authorized Signature & Stamp', pageWidth - margin - 48, y + 4);
+    y += 4;
+
+    if (showFooterQr) {
+      const qrMm = isThermal ? 12 : 16;
+      drawQrOnJsPdf(doc, getAppBaseOrigin(), margin, y + 1.5, qrMm, 2);
+      if (!isThermal) {
+        doc.setFont(font, 'bold');
+        doc.setFontSize(6.5);
+        doc.setTextColor(71, 85, 105);
+        doc.text('VERIFIED LEDGER EXPORT', margin + qrMm + 2.5, y + 7.5);
+        doc.setFont(font, 'normal');
+        doc.setFontSize(6);
+        doc.setTextColor(100, 116, 139);
+        doc.text(title.slice(0, 36), margin + qrMm + 2.5, y + 12);
+      }
+    }
+
+    if (showFooterSig) {
+      const sigW = isThermal ? Math.min(30, contentWidth * 0.56) : Math.min(contentWidth * 0.44, contentWidth - (showFooterQr ? 68 : 10));
+      const sigX = pageWidth - margin - sigW;
+      const lineY = y + footerStageH * 0.72;
+      const certLabel = (cfg.certificationLabel || 'Authorized Signature & Official Stamp').trim();
+
+      if (cfg.showSignatureLine !== false) {
+        doc.setDrawColor(148, 163, 184);
+        doc.line(sigX, lineY, pageWidth - margin, lineY);
+      }
+      if (certLabel) {
+        doc.setFont(font, 'normal');
+        doc.setFontSize(isThermal ? 5.5 : 6.8);
+        doc.setTextColor(100, 116, 139);
+        doc.text(certLabel, sigX + sigW / 2, lineY + 3.8, { align: 'center' });
+      }
+
+      const sigP = cfg.signaturePlacement || DEFAULT_SIGNATURE_PLACEMENT;
+      const stampP = cfg.stampPlacement || DEFAULT_STAMP_PLACEMENT;
+
+      if (cfg.showOfficialSignature !== false) {
+        const sigReady = getPdfReadySignatureAsset(savedAssets.signatureUrl);
+        if (sigReady) {
+          drawJsPdfImageContained(
+            doc,
+            sigReady.src,
+            sigReady.fmt,
+            margin + (sigP.xPct / 100) * contentWidth,
+            y + (sigP.yPct / 100) * footerStageH,
+            (sigP.wPct / 100) * contentWidth,
+            (sigP.hPct / 100) * footerStageH
+          );
+        }
+      }
+
+      if (cfg.showOfficialStamp !== false) {
+        const stampReady = getPdfReadySignatureAsset(savedAssets.stampUrl);
+        if (stampReady) {
+          drawJsPdfImageContained(
+            doc,
+            stampReady.src,
+            stampReady.fmt,
+            margin + (stampP.xPct / 100) * contentWidth,
+            y + (stampP.yPct / 100) * footerStageH,
+            (stampP.wPct / 100) * contentWidth,
+            (stampP.hPct / 100) * footerStageH
+          );
+        }
+      }
+    }
   }
 
   const cleanPdfName = filename.endsWith('.pdf') ? filename : filename + '.pdf';

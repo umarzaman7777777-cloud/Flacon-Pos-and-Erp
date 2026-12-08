@@ -43,7 +43,8 @@ export const DEFAULT_PRINTER_SETTINGS: PrinterSettings = {
   colorMode: 'color',
   includeSignatures: true,
   includeTimestamp: true,
-  includePageNumbers: true
+  includePageNumbers: true,
+  includeQrCode: true
 };
 
 /**
@@ -90,6 +91,7 @@ export function savePrinterSettings(updated: Partial<PrinterSettings>): PrinterS
       includeSignatures: next.includeSignatures ?? true,
       includeTimestamp: next.includeTimestamp ?? true,
       includePageNumbers: next.includePageNumbers ?? true,
+      includeQrCode: next.includeQrCode ?? true,
       showWatermark: next.showWatermark ?? false,
       customWidthMm: next.customWidthMm ?? currentPage.customWidthMm,
       customHeightMm: next.customHeightMm ?? currentPage.customHeightMm,

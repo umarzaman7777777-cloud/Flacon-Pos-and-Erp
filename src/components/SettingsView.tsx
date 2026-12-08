@@ -53,8 +53,12 @@ import {
   Boxes,
   Receipt,
   Layers,
-  Users
+  Users,
+  Info,
+  PenTool,
+  Stamp
 } from 'lucide-react';
+import { OfficialCertificationStudio } from './OfficialCertificationStudio';
 import { OAuthDebugLogsSection } from './OAuthDebugLogsSection';
 import { getOAuthDebugLogs, OAUTH_LOG_EVENT } from '../utils/oauthDebugLogger';
 import {
@@ -112,6 +116,12 @@ import {
   triggerHaptic
 } from '../utils/haptics';
 import { MobilePermissionsCard } from './MobilePermissionsCard';
+import {
+  getSavedSignatureAssets,
+  saveSignatureAssets,
+  SignatureAssets,
+  subscribeToSignatureAssets
+} from '../utils/signatureStore';
 
 export const LOGO_THEME_OPTIONS: { id: LogoTheme; name: string; color: string }[] = [
   { id: 'amber', name: 'Imperial Gold', color: '#f59e0b' },
@@ -131,6 +141,7 @@ type SettingsSectionId =
   | 'logo'
   | 'printer'
   | 'export_studio'
+  | 'certification'
   | 'security'
   | 'permissions'
   | 'sync'
@@ -147,6 +158,7 @@ interface SettingsViewProps {
   printerTabTrigger?: number;
   onUpdateVisualSettings: (settings: Partial<VisualSettings>) => void;
   onUpdateBranding: (name: string, tagline: string) => void;
+  onUpdateSignatures?: (signatureUrl: string | undefined, stampUrl: string | undefined) => void;
   onUpdatePin: (newPin: string) => void;
   onUpdateRecoveryAnswer?: (newAnswer: string) => void;
   onUpdateAutolock?: (seconds: number, lockOnMinimize?: boolean) => void;
@@ -163,6 +175,7 @@ interface SettingsViewProps {
   onNavigateToBackup?: (
     tab?: 'cloud_status' | 'google_drive' | 'google_sheets' | 'sql_export' | 'json_backup' | 'signatures'
   ) => void;
+  onOpenSyncInfo?: () => void;
 }
 
 const SECTION_SEARCH_INDEX: Record<Exclude<SettingsSectionId, 'all'>, string> = {
@@ -170,8 +183,9 @@ const SECTION_SEARCH_INDEX: Record<Exclude<SettingsSectionId, 'all'>, string> = 
   branding: 'branding business identity company name tagline address invoice header workshop title',
   visual_studio: 'theme visual studio palette dark light blueprint foundry amber grid density font size haptic vibration audio appearance',
   logo: 'logo lock screen move resize height inline stacked frame badge emblem vector alignment',
-  printer: 'printer hardware bluetooth thermal esc pos wifi usb direct paper 58mm 80mm a4 orientation margins scale monochrome test print',
-  export_studio: 'export pdf jpg studio invoice paper a4 a5 orientation margins watermark signature zebra font theme',
+  printer: 'printer hardware bluetooth thermal esc pos wifi usb direct paper 58mm 80mm a4 orientation margins scale monochrome test print qr code order link receipt',
+  export_studio: 'export pdf jpg studio invoice paper a4 a5 orientation margins watermark signature stamp zebra font theme',
+  certification: 'company stamp official signature seal draw pad upload transparent rubber certify authorize pdf overlay',
   security: 'security pin lock password autolock biometric fingerprint timeout screen minimize google account recovery',
   permissions: 'permissions mobile push notification camera microphone storage sensor hardware',
   sync: 'sync backup cloud database sql json export latency ping offline online diagnostic restore drive sheets',
@@ -189,6 +203,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   printerTabTrigger,
   onUpdateVisualSettings,
   onUpdateBranding,
+  onUpdateSignatures,
   onUpdatePin,
   onUpdateRecoveryAnswer,
   onUpdateAutolock,
@@ -202,7 +217,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   isOnline = true,
   syncErrorMsg,
   onForceSyncNow,
-  onNavigateToBackup
+  onNavigateToBackup,
+  onOpenSyncInfo
 }) => {
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialTab || 'all');
   const [settingsSearch, setSettingsSearch] = useState('');
@@ -283,12 +299,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [btScanMsg, setBtScanMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [testPrintSuccess, setTestPrintSuccess] = useState(false);
   const [isAdvancedPageSetupOpen, setIsAdvancedPageSetupOpen] = useState(false);
+  const [sigAssets, setSigAssets] = useState<SignatureAssets>(() => ({
+    signatureUrl: appState?.signatureUrl || getSavedSignatureAssets().signatureUrl,
+    stampUrl: appState?.stampUrl || getSavedSignatureAssets().stampUrl
+  }));
 
   useEffect(() => {
-    const unsub = subscribeToPrinterSettings(settings => {
+    setSigAssets({
+      signatureUrl: appState?.signatureUrl || getSavedSignatureAssets().signatureUrl,
+      stampUrl: appState?.stampUrl || getSavedSignatureAssets().stampUrl
+    });
+  }, [appState?.signatureUrl, appState?.stampUrl]);
+
+  useEffect(() => {
+    const unsubPrinter = subscribeToPrinterSettings(settings => {
       setPrinterConf(settings);
     });
-    return () => unsub();
+    const unsubSig = subscribeToSignatureAssets(assets => {
+      setSigAssets(assets);
+    });
+    return () => {
+      unsubPrinter();
+      unsubSig();
+    };
   }, []);
 
   // Sync & Ping State
@@ -448,6 +481,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const next = saveExportConfig({ ...exportConf, ...updates });
     setExportConf(next);
     showSavedBanner('Export layout defaults updated.');
+  };
+
+  const handleSaveCertificationAssets = (
+    nextSig: string | undefined,
+    nextStamp: string | undefined,
+    notice?: string
+  ) => {
+    saveSignatureAssets(nextSig, nextStamp);
+    setSigAssets({ signatureUrl: nextSig, stampUrl: nextStamp });
+    onUpdateSignatures?.(nextSig, nextStamp);
+    if (notice) {
+      showSavedBanner(notice);
+    }
   };
 
   const handleLaunchExportStudioPreview = () => {
@@ -843,6 +889,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { id: 'logo', label: 'Lock Screen Logo', group: 'workspace', icon: MoveHorizontal },
     { id: 'printer', label: 'Thermal & Network Printer', group: 'hardware', icon: Printer },
     { id: 'export_studio', label: 'PDF & JPG Export Studio', group: 'hardware', icon: FileDown },
+    {
+      id: 'certification',
+      label: 'Stamp & Signature Studio',
+      group: 'hardware',
+      icon: Stamp,
+      badge: sigAssets.signatureUrl && sigAssets.stampUrl ? 'Ready' : undefined
+    },
     { id: 'security', label: 'Security, PIN & Biometrics', group: 'system', icon: ShieldCheck, dirty: isSecurityDirty },
     { id: 'permissions', label: 'Mobile Permissions', group: 'system', icon: Smartphone },
     { id: 'sync', label: 'Cloud Sync & Backup', group: 'system', icon: Database },
@@ -1259,6 +1312,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     summary: `${exportConf.presetId} theme · ${exportConf.paperSize.toUpperCase()} · ${exportConf.orientation}`,
                     icon: FileDown,
                     color: 'text-amber-400'
+                  },
+                  {
+                    id: 'certification' as const,
+                    title: 'Company Stamp & Official Signature',
+                    summary: `${sigAssets.signatureUrl ? 'Signature ready' : 'No signature'} · ${sigAssets.stampUrl ? 'Stamp ready' : 'No stamp'}`,
+                    icon: Stamp,
+                    color: 'text-emerald-400'
                   },
                   {
                     id: 'security' as const,
@@ -2749,24 +2809,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="w-4 h-4 accent-amber-400"
                     />
                   </label>
-                  <label className="flex items-center justify-between p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] cursor-pointer text-xs text-[var(--text)]">
-                    <span>Auto-Print Receipt on Confirmed Sale</span>
+                  <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] cursor-pointer text-xs text-[var(--text)]">
+                    <span className="truncate">Auto-Print Receipt on Confirmed Sale</span>
                     <input
                       type="checkbox"
                       checked={printerConf.autoPrintOnSale ?? false}
                       onChange={e => handleUpdatePrinter({ autoPrintOnSale: e.target.checked })}
-                      className="w-4 h-4 accent-amber-400"
+                      className="w-4 h-4 accent-amber-400 shrink-0"
                     />
                   </label>
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs text-[var(--text)]">
+                  <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] cursor-pointer text-xs text-[var(--text)]">
+                    <span className="truncate">Print Order QR Code (ID &amp; Link)</span>
+                    <input
+                      type="checkbox"
+                      checked={printerConf.includeQrCode ?? true}
+                      onChange={e => handleUpdatePrinter({ includeQrCode: e.target.checked })}
+                      className="w-4 h-4 accent-amber-400 shrink-0"
+                    />
+                  </label>
+                  <div className="sm:col-span-2 flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs text-[var(--text)]">
                     <span>Default Copies</span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                       {[1, 2, 3].map(n => (
                         <button
                           key={n}
                           type="button"
                           onClick={() => handleUpdatePrinter({ printCopies: n })}
-                          className={`w-7 h-7 rounded-lg font-mono font-bold transition cursor-pointer ${
+                          className={`w-7 h-7 rounded-lg font-mono font-bold transition cursor-pointer tabular-nums ${
                             (printerConf.printCopies || 1) === n
                               ? 'bg-[var(--yellow)] text-black'
                               : 'bg-[var(--panel)] text-[var(--text-dim)]'
@@ -2981,9 +3050,96 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       />
                       <span>Accent Header Bar</span>
                     </label>
+                    <label className="flex items-center gap-2 cursor-pointer text-[var(--text)]">
+                      <input
+                        type="checkbox"
+                        checked={exportConf.showQrCode !== false}
+                        onChange={e => handleUpdateExportConfig({ showQrCode: e.target.checked })}
+                        className="accent-amber-400"
+                      />
+                      <span>QR Verification Code</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer text-[var(--text)]">
+                      <input
+                        type="checkbox"
+                        checked={exportConf.showOfficialSignature !== false}
+                        onChange={e => handleUpdateExportConfig({ showOfficialSignature: e.target.checked })}
+                        className="accent-amber-400"
+                      />
+                      <span>Official Signature Overlay</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer text-[var(--text)]">
+                      <input
+                        type="checkbox"
+                        checked={exportConf.showOfficialStamp !== false}
+                        onChange={e => handleUpdateExportConfig({ showOfficialStamp: e.target.checked })}
+                        className="accent-amber-400"
+                      />
+                      <span>Official Stamp Seal</span>
+                    </label>
                   </div>
                 </div>
               </div>
+
+              {/* Draw, Design or Upload Official Signature & Company Stamp */}
+              <div className="space-y-2.5 pt-2 border-t border-[var(--steel-line)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-[var(--text)] block">
+                      Authorized Signature &amp; Company Rubber Stamp
+                    </span>
+                    <span className="text-[11px] text-[var(--text-dim)]">
+                      Draw freehand, generate a custom company seal, or upload transparent PNG/JPG images.
+                    </span>
+                  </div>
+                </div>
+                <OfficialCertificationStudio
+                  signatureUrl={sigAssets.signatureUrl}
+                  stampUrl={sigAssets.stampUrl}
+                  companyName={draftCompanyName || companyName || 'Falcon Rod Maker'}
+                  companyTagline={draftCompanyTagline || companyTagline}
+                  onSaveAssets={handleSaveCertificationAssets}
+                />
+              </div>
+            </section>
+          )}
+
+          {/* ========================================================================= */}
+          {/* SECTION: COMPANY STAMP & OFFICIAL SIGNATURE STUDIO                        */}
+          {/* ========================================================================= */}
+          {shouldRenderSection('certification') && (
+            <section id="section-certification" className="rounded-2xl border border-[var(--steel-line)] bg-[var(--panel)] p-5 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--steel-line)] pb-4">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-xl bg-emerald-400/10 border border-emerald-400/30 text-emerald-400">
+                    <Stamp size={20} />
+                  </div>
+                  <div>
+                    <h2 className="text-base sm:text-lg font-bold text-[var(--text)]">
+                      Company Stamp &amp; Official Signature Studio
+                    </h2>
+                    <p className="text-xs text-[var(--text-dim)]">
+                      Draw or upload your official signature and rubber stamp to certify PDFs inside Export Studio.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLaunchExportStudioPreview}
+                  className="px-4 py-2 rounded-xl bg-[var(--yellow)] hover:opacity-90 text-black font-bold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <FileDown size={14} />
+                  <span>Preview PDF Overlay</span>
+                </button>
+              </div>
+
+              <OfficialCertificationStudio
+                signatureUrl={sigAssets.signatureUrl}
+                stampUrl={sigAssets.stampUrl}
+                companyName={draftCompanyName || companyName || 'Falcon Rod Maker'}
+                companyTagline={draftCompanyTagline || companyTagline}
+                onSaveAssets={handleSaveCertificationAssets}
+              />
             </section>
           )}
 
@@ -3342,6 +3498,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Copy size={13} className="text-emerald-400" />
                   <span>{copiedSettingsReport ? 'Copied Diagnostics' : 'Copy Diagnostic Report'}</span>
                 </button>
+                {onOpenSyncInfo && (
+                  <button
+                    type="button"
+                    onClick={onOpenSyncInfo}
+                    className="px-3.5 py-2 rounded-xl bg-[var(--panel-raised)] border border-sky-500/40 hover:border-sky-400 text-xs font-semibold text-sky-700 dark:text-sky-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Info size={13} />
+                    <span>How Sync &amp; Conflicts Work</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowSettingsRawReport(prev => !prev)}

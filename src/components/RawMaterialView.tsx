@@ -26,7 +26,9 @@ import {
   Building,
   AlertTriangle,
   Briefcase,
-  CreditCard
+  CreditCard,
+  Truck,
+  Clock
 } from 'lucide-react';
 import {
   RawSupplier,
@@ -59,6 +61,8 @@ import { GatePassViewerModal } from './GatePassViewerModal';
 import { UnifiedGateReceiptsModal } from './UnifiedGateReceiptsModal';
 import { RawMaterialConverterModal } from './RawMaterialConverterModal';
 import { ProjectCostingSection } from './ProjectCostingSection';
+import { SupplierPerformanceSection } from './SupplierPerformanceSection';
+import { calculateSupplierPerformance } from '../utils/supplierPerformance';
 
 interface RawMaterialViewProps {
   suppliers: RawSupplier[];
@@ -105,7 +109,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
   onDeleteProject,
   onNavigate
 }) => {
-  const [activeSectionTab, setActiveSectionTab] = useState<'suppliers' | 'project_costing'>('suppliers');
+  const [activeSectionTab, setActiveSectionTab] = useState<'suppliers' | 'supplier_performance' | 'project_costing'>('suppliers');
   const [selectedSupplierIdx, setSelectedSupplierIdx] = useState<number | null>(null);
   const [addSupplierModal, setAddSupplierModal] = useState(false);
   const [newSupplierName, setNewSupplierName] = useState('');
@@ -146,6 +150,10 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
     getStoredLedgerColumnConfig('raw', DEFAULT_LEDGER_COLUMNS)
   );
   const [showExtendedPaymentFields, setShowExtendedPaymentFields] = useState(false);
+  const [showDeliverySlaFields, setShowDeliverySlaFields] = useState(false);
+  const [orderDate, setOrderDate] = useState('');
+  const [expectedDeliveryDate, setExpectedDeliveryDate] = useState('');
+  const [gateReceivedAt, setGateReceivedAt] = useState('');
   const [entryPaidBy, setEntryPaidBy] = useState('');
   const [entryPaidTo, setEntryPaidTo] = useState('');
   const [entryBankName, setEntryBankName] = useState('');
@@ -425,7 +433,10 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
       accountNumber: entryAccountNumber.trim() || undefined,
       chequeNo: entryChequeNo.trim() || undefined,
       receivedBy: receivedBy.trim() || 'Gate Officer: M. Tariq',
-      gatePost: 'Raw Material Inward Gate'
+      gatePost: 'Raw Material Inward Gate',
+      orderDate: orderDate || undefined,
+      expectedDeliveryDate: expectedDeliveryDate || undefined,
+      gateReceivedAt: gateReceivedAt || undefined
     });
 
     setDesc('');
@@ -435,11 +446,26 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
     setDebit('');
     setCredit('');
     setIsReturn(false);
+    setOrderDate('');
+    setExpectedDeliveryDate('');
+    setGateReceivedAt('');
     setEntryPaidBy('');
     setEntryPaidTo('');
     setEntryBankName('');
     setEntryAccountNumber('');
     setEntryChequeNo('');
+  };
+
+  const supplierPerformanceSummary = React.useMemo(
+    () => calculateSupplierPerformance(suppliers, 5),
+    [suppliers]
+  );
+
+  const openSupplierByName = (supplierName: string) => {
+    const idx = suppliers.findIndex(s => s.name === supplierName);
+    if (idx !== -1) {
+      setSelectedSupplierIdx(idx);
+    }
   };
 
   const currentSupplier = selectedSupplierIdx !== null ? suppliers[selectedSupplierIdx] : null;
@@ -531,6 +557,31 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
 
         <button
           type="button"
+          id="raw-view-supplier-perf-tab-btn"
+          onClick={() => setActiveSectionTab('supplier_performance')}
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold uppercase transition cursor-pointer border ${
+            activeSectionTab === 'supplier_performance'
+              ? 'bg-[var(--yellow)] text-black border-[var(--yellow)] shadow-sm'
+              : 'bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-white border-[var(--steel-line)]'
+          }`}
+        >
+          <Truck size={14} />
+          <span>Supplier Performance</span>
+          {supplierPerformanceSummary.consistentlyLateCount > 0 && (
+            <span
+              className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold tabular-nums ${
+                activeSectionTab === 'supplier_performance'
+                  ? 'bg-black/20 text-black'
+                  : 'bg-red-500/20 text-red-400'
+              }`}
+            >
+              {supplierPerformanceSummary.consistentlyLateCount} Late
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           id="raw-view-project-costing-tab-btn"
           onClick={() => setActiveSectionTab('project_costing')}
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold uppercase transition cursor-pointer border ${
@@ -564,6 +615,11 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
           language={language}
           onSaveProject={onSaveProject || (() => {})}
           onDeleteProject={onDeleteProject || (() => {})}
+        />
+      ) : activeSectionTab === 'supplier_performance' ? (
+        <SupplierPerformanceSection
+          suppliers={suppliers}
+          onOpenSupplierLedger={openSupplierByName}
         />
       ) : (
         <>
@@ -746,6 +802,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
               const totalPaid = s.entries.reduce((sum, e) => sum + (e.debit || 0), 0);
               const totalReceived = s.entries.reduce((sum, e) => sum + (e.credit || 0), 0);
               const bal = totalReceived - totalPaid;
+              const perf = supplierPerformanceSummary.records.find(r => r.supplierName === s.name);
 
               return (
                 <div
@@ -772,8 +829,24 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
 
                   <div>
                     <h4 className="font-semibold text-sm text-[var(--text)]">{s.name}</h4>
-                    <div className="text-[11px] text-[var(--text-dim)] font-mono mt-0.5">
+                    <div className="text-[11px] text-[var(--text-dim)] font-mono mt-0.5 tabular-nums">
                       {s.entries.length} delivery/payment entries
+                      {perf && perf.avgDeliveryDays !== null && (
+                        <>
+                          {' · '}
+                          <span
+                            className={
+                              perf.status === 'consistently_late'
+                                ? 'text-red-400 font-semibold'
+                                : perf.status === 'watch'
+                                ? 'text-amber-400 font-semibold'
+                                : 'text-emerald-400 font-semibold'
+                            }
+                          >
+                            {perf.avgDeliveryDays.toFixed(1)}d avg ({perf.status === 'consistently_late' ? 'Late' : perf.status === 'watch' ? 'Watch' : 'On Time'})
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -799,6 +872,12 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
               );
             })}
           </div>
+
+          {/* Supplier Performance & Gate Pass Delivery SLA Section */}
+          <SupplierPerformanceSection
+            suppliers={suppliers}
+            onOpenSupplierLedger={openSupplierByName}
+          />
         </>
       )}
 
@@ -1676,14 +1755,63 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowExtendedPaymentFields(!showExtendedPaymentFields)}
-                    className="text-[10px] text-[var(--yellow)] hover:underline flex items-center gap-1 cursor-pointer font-bold"
-                  >
-                    {showExtendedPaymentFields ? 'Hide Payment Channels' : '+ Detailed Payment (By / To / A/C)'}
-                  </button>
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setShowDeliverySlaFields(!showDeliverySlaFields)}
+                      className="text-[10px] text-sky-400 hover:underline flex items-center gap-1 cursor-pointer font-bold"
+                    >
+                      <Clock size={11} />
+                      {showDeliverySlaFields ? 'Hide Delivery SLA Dates' : '+ Delivery SLA Dates (Order / Gate)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowExtendedPaymentFields(!showExtendedPaymentFields)}
+                      className="text-[10px] text-[var(--yellow)] hover:underline flex items-center gap-1 cursor-pointer font-bold"
+                    >
+                      {showExtendedPaymentFields ? 'Hide Payment Channels' : '+ Detailed Payment (By / To / A/C)'}
+                    </button>
+                  </div>
                 </div>
+
+                {/* Delivery Order / Expected / Gate Arrival Dates (optional for SLA tracking) */}
+                {showDeliverySlaFields && (
+                  <div className="p-2.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10px] font-bold text-[var(--text-dim)] uppercase tracking-wider">
+                        Order / Dispatch Date
+                      </label>
+                      <input
+                        type="date"
+                        value={orderDate}
+                        onChange={e => setOrderDate(e.target.value)}
+                        className="bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)] font-mono"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10px] font-bold text-[var(--text-dim)] uppercase tracking-wider">
+                        Expected Delivery Date
+                      </label>
+                      <input
+                        type="date"
+                        value={expectedDeliveryDate}
+                        onChange={e => setExpectedDeliveryDate(e.target.value)}
+                        className="bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)] font-mono"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10px] font-bold text-[var(--text-dim)] uppercase tracking-wider">
+                        Gate Pass Entry Date
+                      </label>
+                      <input
+                        type="date"
+                        value={gateReceivedAt}
+                        onChange={e => setGateReceivedAt(e.target.value)}
+                        className="bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1 text-xs text-[var(--text)] font-mono"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {/* Inline Converter Utility */}
                 {showInlineConverter && (

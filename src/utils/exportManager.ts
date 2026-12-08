@@ -2,7 +2,11 @@ import { ExportedItem, Transaction, CustomerPayment, ExportDocumentConfig } from
 import { fmt, amountInWordsEnglish, amountInWordsUrdu } from './helpers';
 import { FALCON_LOGO_WHITE_BG_PNG } from './logoData';
 import { parseTransactionItems } from './transactionPdf';
-import { getSavedExportConfig } from './exportSettingsHelper';
+import {
+  getSavedExportConfig,
+  DEFAULT_SIGNATURE_PLACEMENT,
+  DEFAULT_STAMP_PLACEMENT
+} from './exportSettingsHelper';
 import { triggerUniversalDownload } from './universalDownloader';
 import {
   saveExportToIndexedDb,
@@ -10,6 +14,15 @@ import {
   deleteExportFromIndexedDb,
   clearAllExportsFromIndexedDb
 } from './exportDb';
+import {
+  buildOrderDetailsUrl,
+  drawQrOnCanvas,
+  getAppBaseOrigin
+} from './qrCodeHelper';
+import {
+  getSavedSignatureAssets,
+  drawImageContained
+} from './signatureStore';
 
 // Polyfill CanvasRenderingContext2D.prototype.roundRect for cross-browser safety
 if (typeof window !== 'undefined' && typeof CanvasRenderingContext2D !== 'undefined') {
@@ -406,6 +419,8 @@ function estimateDataSize(dataUrl?: string): string {
 
 /**
  * EXPORT TRANSACTION AS CRISP HIGH-RESOLUTION JPG
+ * Dynamically sizes canvas height for item rows, payment receipts, QR verification,
+ * and saved digital signature + official rubber stamp without clipping or dead voids.
  */
 export async function exportSingleTransactionJPG(options: {
   transaction: Transaction;
@@ -422,81 +437,142 @@ export async function exportSingleTransactionJPG(options: {
     ...options.customConfig
   };
 
+  const savedAssets = getSavedSignatureAssets();
   const {
     transaction,
     customerPayments,
     companyName = cfg.companyName || 'Falcon Rod Maker',
     companyTagline = cfg.subtitle || 'Industrial Fan Accessories & Workshop ERP · Gujrat, Pakistan',
-    signatureUrl,
-    stampUrl
+    signatureUrl = savedAssets.signatureUrl,
+    stampUrl = savedAssets.stampUrl
   } = options;
 
   const relevantPayments = customerPayments.filter(p => p.txnId === transaction.id);
   const paymentsSum = relevantPayments.reduce((s, p) => s + p.amount, 0);
-  const totalPaid = paymentsSum + (transaction.paid ? transaction.total : 0);
+  const totalPaid = transaction.paid
+    ? Math.max(paymentsSum, transaction.total)
+    : Math.min(paymentsSum, transaction.total);
   const dueAmount = Math.max(0, transaction.total - totalPaid);
   const isPaid = dueAmount <= 0;
   const isPartial = totalPaid > 0 && dueAmount > 0;
   const statusLabel = isPaid ? 'PAID' : isPartial ? 'PARTIAL' : 'UNPAID';
 
   const items = parseTransactionItems(transaction);
+  const orderDetailsUrl = buildOrderDetailsUrl(transaction.id);
 
-  // Setup Canvas with standard A4-proportioned dimensions and safe margins
-  const canvas = document.createElement('canvas');
+  const showAccentBar = cfg.showAccentBar !== false;
+  const showLogo = cfg.showLogo !== false;
+  const showDate = cfg.showDate !== false;
+  const showQr = cfg.showQrCode !== false;
+  const showStamp = cfg.showOfficialStamp !== false;
+
+  const headerBg = cfg.headerBgColor || '#1c1f22';
+  const headerText = cfg.headerTextColor || '#f5b700';
+  const headerSub = cfg.headerSubtitleColor || '#cbd5e1';
+  const tblHeaderBg = cfg.tableHeaderBgColor || '#1e293b';
+  const tblHeaderText = cfg.tableHeaderTextColor || '#f8fafc';
+  const accentColor = cfg.accentColor || '#f5b700';
+
   const width = 1240;
   const margin = 48;
   const contentWidth = width - margin * 2;
-  const baseHeight = 1380;
-  const rowHeight = 44;
-  const height = Math.max(baseHeight, 1060 + items.length * rowHeight);
+  const rowHeight = 46;
+  const paymentsShown = relevantPayments.slice(0, 5);
+  const paymentsBlockH = paymentsShown.length > 0 ? 44 + paymentsShown.length * 24 : 0;
+
+  // Compute exact dynamic height with comfortable bottom margin
+  const headerY = showAccentBar ? 28 : 18;
+  const headerHeight = 130;
+  const infoBoxHeight = 104;
+  const thHeight = 40;
+  const summaryBoxHeight = 162;
+  const footerSigHeight = 148;
+  const height = Math.max(
+    940,
+    headerY +
+      headerHeight +
+      24 +
+      infoBoxHeight +
+      24 +
+      thHeight +
+      4 +
+      Math.max(1, items.length) * rowHeight +
+      22 +
+      summaryBoxHeight +
+      paymentsBlockH +
+      24 +
+      footerSigHeight +
+      58
+  );
+
+  const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
 
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context not available');
 
+  const wrapWords = (text: string, maxW: number): string[] => {
+    const words = String(text || '').split(/\s+/).filter(Boolean);
+    const lines: string[] = [];
+    let current = '';
+    for (const w of words) {
+      const candidate = current ? `${current} ${w}` : w;
+      if (ctx.measureText(candidate).width <= maxW) {
+        current = candidate;
+      } else {
+        if (current) lines.push(current);
+        current = w;
+      }
+    }
+    if (current) lines.push(current);
+    return lines;
+  };
+
   // Background
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, width, height);
 
   // Hazard Top Stripe
-  const hazardHeight = 14;
-  ctx.fillStyle = '#f5b700'; // Amber Yellow
-  ctx.fillRect(0, 0, width, hazardHeight);
-  ctx.fillStyle = '#1c1f22';
-  for (let x = 0; x < width; x += 28) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x + 14, 0);
-    ctx.lineTo(x + 7, hazardHeight);
-    ctx.closePath();
-    ctx.fill();
+  if (showAccentBar) {
+    const hazardHeight = 14;
+    ctx.fillStyle = accentColor;
+    ctx.fillRect(0, 0, width, hazardHeight);
+    ctx.fillStyle = headerBg;
+    for (let x = 0; x < width; x += 28) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + 14, 0);
+      ctx.lineTo(x + 7, hazardHeight);
+      ctx.closePath();
+      ctx.fill();
+    }
   }
 
   // Header Banner Container
-  const headerY = 28;
-  const headerHeight = 130;
-
-  ctx.fillStyle = '#1c1f22';
+  ctx.fillStyle = headerBg;
   ctx.beginPath();
   ctx.roundRect(margin, headerY, contentWidth, headerHeight, 12);
   ctx.fill();
 
-  // Try drawing Falcon Logo
-  try {
-    const logoImg = await loadImage(FALCON_LOGO_WHITE_BG_PNG);
-    ctx.save();
-    ctx.drawImage(logoImg, margin + 20, headerY + 16, 96, 96);
-    ctx.restore();
-  } catch (_) {
-    // Fallback logo graphic
-    ctx.fillStyle = '#f5b700';
-    ctx.font = 'bold 36px sans-serif';
-    ctx.fillText('FRM', margin + 30, headerY + 75);
+  let textLeft = margin + 24;
+  if (showLogo) {
+    try {
+      const logoImg = await loadImage(FALCON_LOGO_WHITE_BG_PNG);
+      ctx.save();
+      ctx.drawImage(logoImg, margin + 20, headerY + 17, 96, 96);
+      ctx.restore();
+      textLeft = margin + 132;
+    } catch (_) {
+      ctx.fillStyle = accentColor;
+      ctx.font = 'bold 36px sans-serif';
+      ctx.fillText('FRM', margin + 30, headerY + 75);
+      textLeft = margin + 130;
+    }
   }
 
   // Invoice Number Badge in Header Top Right
-  const badgeWidth = 240;
+  const badgeWidth = 250;
   const badgeHeight = 92;
   const badgeX = width - margin - badgeWidth - 18;
   const badgeY = headerY + 19;
@@ -505,34 +581,35 @@ export async function exportSingleTransactionJPG(options: {
   ctx.beginPath();
   ctx.roundRect(badgeX, badgeY, badgeWidth, badgeHeight, 10);
   ctx.fill();
-  ctx.strokeStyle = '#f5b700';
+  ctx.strokeStyle = accentColor;
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  ctx.fillStyle = '#f5b700';
+  ctx.fillStyle = accentColor;
   ctx.font = 'bold 19px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(`INVOICE #${transaction.id}`, badgeX + badgeWidth / 2, badgeY + 35);
+  ctx.fillText(`INVOICE #${transaction.id}`, badgeX + badgeWidth / 2, badgeY + 34, badgeWidth - 18);
 
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '13px monospace';
-  ctx.fillText(`DATE: ${transaction.date}`, badgeX + badgeWidth / 2, badgeY + 60);
-  if (transaction.time) {
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '11px monospace';
-    ctx.fillText(`TIME: ${transaction.time}`, badgeX + badgeWidth / 2, badgeY + 78);
+  if (showDate) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '13px monospace';
+    ctx.fillText(`DATE: ${transaction.date}`, badgeX + badgeWidth / 2, badgeY + 59);
+    if (transaction.time) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '11px monospace';
+      ctx.fillText(`TIME: ${transaction.time}`, badgeX + badgeWidth / 2, badgeY + 77);
+    }
   }
   ctx.textAlign = 'left';
 
-  // Header Company Info with auto-scaling to prevent badge collision
-  const textLeft = margin + 130;
-  const maxTitleWidth = badgeX - textLeft - 15;
+  // Header Company Info with auto-scaling
+  const maxTitleWidth = badgeX - textLeft - 18;
   const baseTitleFontSize = companyName.length > 24 ? 22 : companyName.length > 18 ? 26 : 30;
-  ctx.fillStyle = '#f5b700';
+  ctx.fillStyle = headerText;
   ctx.font = `bold ${baseTitleFontSize}px "Playfair Display", "Times New Roman", serif`;
   ctx.fillText(companyName.toUpperCase(), textLeft, headerY + 48, maxTitleWidth);
 
-  ctx.fillStyle = '#cbd5e1';
+  ctx.fillStyle = headerSub;
   ctx.font = '14px "IBM Plex Sans", sans-serif';
   ctx.fillText(companyTagline, textLeft, headerY + 76, maxTitleWidth);
 
@@ -540,10 +617,8 @@ export async function exportSingleTransactionJPG(options: {
   ctx.font = '12px monospace';
   ctx.fillText('Authorized Tax Invoice & Fan Accessories Dispatch Memo', textLeft, headerY + 98, maxTitleWidth);
 
-  // Details Info Box (Customer, Status, Reference)
-  let y = headerY + headerHeight + 25;
-  const infoBoxHeight = 100;
-
+  // Details Info Box
+  let y = headerY + headerHeight + 24;
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
   ctx.roundRect(margin, y, contentWidth, infoBoxHeight, 8);
@@ -552,16 +627,16 @@ export async function exportSingleTransactionJPG(options: {
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Customer column
   ctx.fillStyle = '#64748b';
   ctx.font = 'bold 12px monospace';
   ctx.fillText('BILLED TO / CUSTOMER FACTORY:', margin + 20, y + 28);
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 20px "IBM Plex Sans", sans-serif';
-  ctx.fillText(transaction.factory || 'Walk-in Workshop Customer', margin + 20, y + 56, contentWidth - 280);
+  ctx.fillText(transaction.factory || 'Walk-in Workshop Customer', margin + 20, y + 57, contentWidth - 280);
   ctx.fillStyle = '#64748b';
   ctx.font = '13px "IBM Plex Sans", sans-serif';
-  ctx.fillText('Industrial Fan Manufacturer & Distributor · Gujrat Region', margin + 20, y + 80, contentWidth - 280);
+  const batchLine = transaction.batchId ? ` · Batch: ${transaction.batchId}` : '';
+  ctx.fillText(`Industrial Fan Manufacturer & Distributor · Gujrat${batchLine}`, margin + 20, y + 83, contentWidth - 280);
 
   // Status column
   const statusX = width - margin - 220;
@@ -578,26 +653,29 @@ export async function exportSingleTransactionJPG(options: {
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 14px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(statusLabel, statusX + 95, y + 62);
+  ctx.fillText(statusLabel, statusX + 95, y + 61);
   ctx.textAlign = 'left';
 
+  ctx.fillStyle = '#64748b';
+  ctx.font = '11px monospace';
+  ctx.fillText(`Method: ${transaction.method || 'Cash'}`, statusX, y + 92);
+
   // Table Header
-  y += infoBoxHeight + 25;
-  const thHeight = 40;
-  ctx.fillStyle = '#1e293b';
+  y += infoBoxHeight + 24;
+  ctx.fillStyle = tblHeaderBg;
   ctx.beginPath();
   ctx.roundRect(margin, y, contentWidth, thHeight, 6);
   ctx.fill();
 
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = tblHeaderText;
   ctx.font = 'bold 13px monospace';
   ctx.fillText('#', margin + 16, y + 25);
   ctx.fillText('ITEM DESCRIPTION', margin + 55, y + 25);
-  ctx.fillText('SPECIFICATION / COLOR', margin + 460, y + 25);
-  
+  ctx.fillText('SPECIFICATION / COLOR', margin + 470, y + 25);
+
   ctx.textAlign = 'right';
-  ctx.fillText('QTY', margin + 780, y + 25);
-  ctx.fillText('RATE (PKR)', margin + 940, y + 25);
+  ctx.fillText('QTY', margin + 790, y + 25);
+  ctx.fillText('RATE (PKR)', margin + 945, y + 25);
   ctx.fillText('TOTAL (PKR)', margin + contentWidth - 20, y + 25);
   ctx.textAlign = 'left';
 
@@ -605,7 +683,7 @@ export async function exportSingleTransactionJPG(options: {
 
   // Table Rows
   items.forEach((item, idx) => {
-    const isAlt = idx % 2 === 1;
+    const isAlt = cfg.showStripedRows !== false && idx % 2 === 1;
     ctx.fillStyle = isAlt ? '#f8fafc' : '#ffffff';
     ctx.fillRect(margin, y, contentWidth, rowHeight);
     ctx.strokeStyle = '#e2e8f0';
@@ -614,44 +692,44 @@ export async function exportSingleTransactionJPG(options: {
 
     ctx.fillStyle = '#64748b';
     ctx.font = '13px monospace';
-    ctx.fillText(String(idx + 1).padStart(2, '0'), margin + 16, y + 27);
+    ctx.fillText(String(idx + 1).padStart(2, '0'), margin + 16, y + 28);
 
     ctx.fillStyle = '#0f172a';
     ctx.font = 'bold 14px "IBM Plex Sans", sans-serif';
-    ctx.fillText(item.name.slice(0, 38), margin + 55, y + 27, 390);
+    ctx.fillText(item.name.slice(0, 40), margin + 55, y + 28, 395);
 
     ctx.fillStyle = '#475569';
     ctx.font = '13px "IBM Plex Sans", sans-serif';
     const spec = [item.size, item.color].filter(Boolean).join(' • ') || 'Standard Fan Rod';
-    ctx.fillText(spec.slice(0, 26), margin + 460, y + 27, 260);
+    ctx.fillText(spec.slice(0, 26), margin + 470, y + 28, 250);
 
     ctx.fillStyle = '#0f172a';
     ctx.font = 'bold 14px monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(String(item.qty), margin + 780, y + 27);
+    ctx.fillText(String(item.qty), margin + 790, y + 28);
 
     ctx.fillStyle = '#334155';
     ctx.font = '13px monospace';
-    ctx.fillText(fmt(item.rate), margin + 940, y + 27);
+    ctx.fillText(fmt(item.rate), margin + 945, y + 28);
 
     ctx.fillStyle = '#0f172a';
     ctx.font = 'bold 14px monospace';
-    ctx.fillText(fmt(item.total), margin + contentWidth - 20, y + 27);
+    ctx.fillText(fmt(item.total), margin + contentWidth - 20, y + 28);
     ctx.textAlign = 'left';
 
     y += rowHeight;
   });
 
   // Summary and Totals Section
-  y += 20;
+  y += 22;
   const summaryBoxWidth = 430;
   const summaryX = width - margin - summaryBoxWidth;
+  const wordsWidth = summaryX - margin - 26;
 
   // Amount in Words (Left)
-  const wordsWidth = summaryX - margin - 30;
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
-  ctx.roundRect(margin, y, wordsWidth, 140, 8);
+  ctx.roundRect(margin, y, wordsWidth, summaryBoxHeight, 8);
   ctx.fill();
   ctx.strokeStyle = '#e2e8f0';
   ctx.stroke();
@@ -659,64 +737,126 @@ export async function exportSingleTransactionJPG(options: {
   ctx.fillStyle = '#64748b';
   ctx.font = 'bold 11px monospace';
   ctx.fillText('AMOUNT IN WORDS (RUPEES):', margin + 18, y + 26);
+
   ctx.fillStyle = '#0f172a';
   ctx.font = 'italic 13px "IBM Plex Sans", sans-serif';
-  ctx.fillText(amountInWordsEnglish(transaction.total), margin + 18, y + 50);
+  const enLines = wrapWords(amountInWordsEnglish(transaction.total), wordsWidth - 36).slice(0, 2);
+  enLines.forEach((ln, i) => ctx.fillText(ln, margin + 18, y + 50 + i * 20));
 
   ctx.fillStyle = '#64748b';
   ctx.font = 'bold 11px monospace';
-  ctx.fillText('URDU NOTATION (اردو):', margin + 18, y + 84);
+  ctx.fillText('URDU NOTATION (اردو):', margin + 18, y + 98);
   ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 15px "Noto Nastaliq Urdu", "Noto Sans Arabic", serif';
-  ctx.fillText(amountInWordsUrdu(transaction.total), margin + 18, y + 112);
+  ctx.font = 'bold 16px "Noto Nastaliq Urdu", "Noto Sans Arabic", Tahoma, sans-serif';
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillText(amountInWordsUrdu(transaction.total), margin + wordsWidth - 18, y + 132, wordsWidth - 36);
+  ctx.restore();
 
   // Financial Breakdown Box (Right)
-  ctx.fillStyle = '#1e293b';
+  ctx.fillStyle = tblHeaderBg;
   ctx.beginPath();
-  ctx.roundRect(summaryX, y, summaryBoxWidth, 140, 8);
+  ctx.roundRect(summaryX, y, summaryBoxWidth, summaryBoxHeight, 8);
   ctx.fill();
 
   ctx.fillStyle = '#94a3b8';
   ctx.font = '13px monospace';
-  ctx.fillText('Invoice Grand Total:', summaryX + 20, y + 32);
+  ctx.fillText('Invoice Grand Total:', summaryX + 20, y + 36);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 15px monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(fmt(transaction.total), summaryX + summaryBoxWidth - 20, y + 32);
+  ctx.fillText(fmt(transaction.total), summaryX + summaryBoxWidth - 20, y + 36);
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#94a3b8';
-  ctx.fillText('Amount Paid / Cleared:', summaryX + 20, y + 68);
+  ctx.fillText('Amount Paid / Cleared:', summaryX + 20, y + 76);
   ctx.fillStyle = '#34d399';
   ctx.font = 'bold 15px monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(fmt(totalPaid), summaryX + summaryBoxWidth - 20, y + 68);
+  ctx.fillText(fmt(totalPaid), summaryX + summaryBoxWidth - 20, y + 76);
 
-  // Due divider line
   ctx.strokeStyle = '#334155';
   ctx.beginPath();
-  ctx.moveTo(summaryX + 20, y + 84);
-  ctx.lineTo(summaryX + summaryBoxWidth - 20, y + 84);
+  ctx.moveTo(summaryX + 20, y + 98);
+  ctx.lineTo(summaryX + summaryBoxWidth - 20, y + 98);
   ctx.stroke();
 
   ctx.textAlign = 'left';
   ctx.fillStyle = dueAmount > 0 ? '#fca5a5' : '#e2e8f0';
   ctx.font = 'bold 14px monospace';
-  ctx.fillText('Net Balance Payable:', summaryX + 20, y + 114);
+  ctx.fillText('Net Balance Payable:', summaryX + 20, y + 132);
   ctx.fillStyle = dueAmount > 0 ? '#ef4444' : '#10b981';
   ctx.font = 'bold 18px monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(fmt(dueAmount), summaryX + summaryBoxWidth - 20, y + 114);
+  ctx.fillText(fmt(dueAmount), summaryX + summaryBoxWidth - 20, y + 132);
   ctx.textAlign = 'left';
 
-  // Signatures & Authorization Blocks
-  y += 165;
-  const sigBoxWidth = (contentWidth - 40) / 2;
+  y += summaryBoxHeight;
+
+  // Payment History Log (if any)
+  if (paymentsShown.length > 0) {
+    y += 16;
+    const pBoxH = 34 + paymentsShown.length * 24;
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.roundRect(margin, y, contentWidth, pBoxH, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.stroke();
+
+    ctx.fillStyle = '#334155';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText('RECORDED PAYMENT RECEIPTS:', margin + 18, y + 24);
+    paymentsShown.forEach((p, i) => {
+      ctx.fillStyle = '#475569';
+      ctx.font = '12px monospace';
+      ctx.fillText(
+        `• ${p.date} (${p.time}) · ${p.method}: ${fmt(p.amount)}${p.detail ? ` [${p.detail}]` : ''}`,
+        margin + 22,
+        y + 46 + i * 24,
+        contentWidth - 44
+      );
+    });
+    y += pBoxH;
+  }
+
+  // QR Verification + Signatures & Official Stamp Row
+  y += 22;
+  const qrBoxWidth = showQr ? 320 : 0;
+  const qrGap = showQr ? 22 : 0;
+  const remainingSigW = contentWidth - qrBoxWidth - qrGap;
+  const sigBoxWidth = (remainingSigW - 22) / 2;
+
+  if (showQr) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.roundRect(margin, y, qrBoxWidth, footerSigHeight, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    drawQrOnCanvas(ctx, orderDetailsUrl, margin + 14, y + 18, 112, 2);
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText('SCAN ORDER QR', margin + 140, y + 36);
+    ctx.fillStyle = '#475569';
+    ctx.font = '11px monospace';
+    ctx.fillText(`TXN #${transaction.id}`, margin + 140, y + 58, 165);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '10px monospace';
+    ctx.fillText('Opens verified', margin + 140, y + 84);
+    ctx.fillText('order ledger view', margin + 140, y + 100);
+  }
+
+  const sigStartX = margin + qrBoxWidth + qrGap;
 
   // Box 1: Receiver
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
-  ctx.roundRect(margin, y, sigBoxWidth, 90, 8);
+  ctx.roundRect(sigStartX, y, sigBoxWidth, footerSigHeight, 8);
   ctx.fill();
   ctx.strokeStyle = '#cbd5e1';
   ctx.setLineDash([4, 4]);
@@ -725,57 +865,59 @@ export async function exportSingleTransactionJPG(options: {
 
   ctx.fillStyle = '#64748b';
   ctx.font = '12px monospace';
-  ctx.fillText('Customer / Receiver Signature & Stamp:', margin + 15, y + 24);
+  ctx.fillText('Customer / Receiver Sign:', sigStartX + 16, y + 26, sigBoxWidth - 32);
+  if (transaction.customerSignature) {
+    try {
+      const custSigImg = await loadImage(transaction.customerSignature);
+      drawImageContained(ctx, custSigImg, sigStartX + 18, y + 34, sigBoxWidth - 36, 76, 'center');
+    } catch (_) {}
+  }
   ctx.strokeStyle = '#94a3b8';
   ctx.beginPath();
-  ctx.moveTo(margin + 20, y + 70);
-  ctx.lineTo(margin + sigBoxWidth - 20, y + 70);
+  ctx.moveTo(sigStartX + 18, y + footerSigHeight - 30);
+  ctx.lineTo(sigStartX + sigBoxWidth - 18, y + footerSigHeight - 30);
   ctx.stroke();
 
-  // Box 2: Authorized Signatory
-  const authX = margin + sigBoxWidth + 40;
+  // Box 2: Authorized Signatory + Stamp
+  const authX = sigStartX + sigBoxWidth + 22;
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
-  ctx.roundRect(authX, y, sigBoxWidth, 90, 8);
+  ctx.roundRect(authX, y, sigBoxWidth, footerSigHeight, 8);
   ctx.fill();
-  ctx.strokeStyle = '#f5b700';
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 1.2;
   ctx.stroke();
 
   ctx.fillStyle = '#b45309';
   ctx.font = 'bold 12px monospace';
-  ctx.fillText('Authorized Signature & Falcon Official Seal:', authX + 15, y + 24);
+  ctx.fillText('Authorized Signature & Seal:', authX + 16, y + 26, sigBoxWidth - 32);
 
-  // If signature or stamp provided
   if (signatureUrl) {
     try {
       const sigImg = await loadImage(signatureUrl);
-      ctx.drawImage(sigImg, authX + 40, y + 28, 120, 50);
+      drawImageContained(ctx, sigImg, authX + 18, y + 34, Math.min(180, sigBoxWidth * 0.5), 76, 'left');
     } catch (_) {}
   }
-  if (stampUrl) {
+  if (showStamp && stampUrl) {
     try {
       const stampImg = await loadImage(stampUrl);
-      ctx.drawImage(stampImg, authX + sigBoxWidth - 110, y + 28, 70, 50);
+      drawImageContained(ctx, stampImg, authX + sigBoxWidth - 114, y + 32, 92, 82, 'center');
     } catch (_) {}
   }
 
   ctx.strokeStyle = '#94a3b8';
   ctx.beginPath();
-  ctx.moveTo(authX + 20, y + 70);
-  ctx.lineTo(authX + sigBoxWidth - 20, y + 70);
+  ctx.moveTo(authX + 18, y + footerSigHeight - 30);
+  ctx.lineTo(authX + sigBoxWidth - 18, y + footerSigHeight - 30);
   ctx.stroke();
 
-  // Bottom Footer
-  y += 115;
+  // Bottom Notice
+  y += footerSigHeight + 28;
   ctx.fillStyle = '#64748b';
   ctx.font = '11px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(
-    'Falcon Rod Maker · Precision Fan Rod Manufacturing ERP · Gujrat, Pakistan · Computer-Generated Official Memo',
-    width / 2,
-    y
-  );
+  const noteStr = cfg.customNote || 'Falcon Rod Maker · Precision Fan Rod Manufacturing ERP · Gujrat, Pakistan · Computer-Generated Official Memo';
+  ctx.fillText(noteStr, width / 2, y, contentWidth);
   ctx.textAlign = 'left';
 
   // Generate JPG Data URL
@@ -783,7 +925,6 @@ export async function exportSingleTransactionJPG(options: {
   const cleanCustomer = (transaction.factory || 'WalkIn').replace(/[^a-zA-Z0-9_-]/g, '_');
   const fileName = `Invoice_${transaction.id}_${cleanCustomer}.jpg`;
 
-  // Record in Gallery Exports Archive FIRST so it is safely preserved and visible in UI
   recordExport({
     title: `Invoice #${transaction.id} — ${transaction.factory || 'Walk-in'}`,
     category: 'invoice',
@@ -797,7 +938,6 @@ export async function exportSingleTransactionJPG(options: {
     customerName: transaction.factory || 'Walk-in'
   });
 
-  // Trigger Download
   try {
     triggerFileDownload(dataUrl, fileName);
   } catch (err) {
@@ -900,9 +1040,65 @@ export async function exportTableJPG(
     curColX += finalColWidths[i];
   }
 
-  const tableRows = rows.slice(0, 200); // support up to 200 rows in single high-res image
-  const extraFooterHeight = (cfg.customNote || balanceFooterText ? 90 : 50) + (cfg.showSignatureLine ? 90 : 0);
-  const height = Math.max(780, 260 + tableRows.length * rowHeight + extraFooterHeight);
+  // Font family mappings
+  const sansFont = '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif';
+  const serifFont = '"Playfair Display", Georgia, "Times New Roman", serif';
+  const monoFont = '"IBM Plex Mono", "Courier New", monospace';
+  const chosenFont = cfg.fontFamily === 'times' ? serifFont : cfg.fontFamily === 'courier' ? monoFont : sansFont;
+
+  const finalNote = cfg.customNote || balanceFooterText;
+  const savedAssets = getSavedSignatureAssets();
+  const hasFooterQr = cfg.showQrCode !== false;
+  const hasFooterSig = Boolean(
+    cfg.showSignatureLine ||
+      (cfg.showOfficialSignature !== false && savedAssets.signatureUrl) ||
+      (cfg.showOfficialStamp !== false && savedAssets.stampUrl)
+  );
+
+  // Pre-wrap custom note on an offscreen canvas context so exact height is known (zero dead whitespace or overflow)
+  const measureCanvas = document.createElement('canvas');
+  const measureCtx = measureCanvas.getContext('2d');
+  const noteFontSizePx = isThermal58 ? 11 : 14;
+  const noteLineH = isThermal58 ? 16 : 20;
+  const noteLines: string[] = [];
+  if (finalNote) {
+    if (measureCtx) {
+      measureCtx.font = `bold ${noteFontSizePx}px ${chosenFont}`;
+      const maxNoteW = Math.max(80, contentWidth - 36);
+      const words = String(finalNote).split(/\s+/).filter(Boolean);
+      let cur = '';
+      for (const w of words) {
+        const cand = cur ? `${cur} ${w}` : w;
+        if (measureCtx.measureText(cand).width <= maxNoteW) {
+          cur = cand;
+        } else {
+          if (cur) noteLines.push(cur);
+          cur = w;
+        }
+      }
+      if (cur) noteLines.push(cur);
+    } else {
+      noteLines.push(String(finalNote));
+    }
+  }
+
+  const headerTop = cfg.showAccentBar ? (isThermal58 ? 8 : 12) + 12 : 16;
+  const bannerHeight = isThermal58 ? 76 : 94;
+  const tableHeaderBlockH = (isThermal58 ? 14 : 20) + (isThermal58 ? 36 : 42);
+  const rowsBlockH = rows.length * rowHeight;
+  const noteBoxH = noteLines.length > 0 ? Math.max(44, noteLines.length * noteLineH + 24) : 0;
+  const noteBlockH = noteLines.length > 0 ? 14 + noteBoxH : 0;
+  const sigQrBlockH = hasFooterSig || hasFooterQr ? 114 : 0;
+  const bottomNoticeH = 38;
+
+  const height =
+    headerTop +
+    bannerHeight +
+    tableHeaderBlockH +
+    rowsBlockH +
+    noteBlockH +
+    sigQrBlockH +
+    bottomNoticeH;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -910,12 +1106,6 @@ export async function exportTableJPG(
 
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context not available');
-
-  // Font family mappings
-  const sansFont = '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif';
-  const serifFont = '"Playfair Display", Georgia, "Times New Roman", serif';
-  const monoFont = '"IBM Plex Mono", "Courier New", monospace';
-  const chosenFont = cfg.fontFamily === 'times' ? serifFont : cfg.fontFamily === 'courier' ? monoFont : sansFont;
 
   // Background
   ctx.fillStyle = '#ffffff';
@@ -967,7 +1157,7 @@ export async function exportTableJPG(
   }
 
   // Header Banner Container
-  const headerHeight = isThermal58 ? 76 : 94;
+  const headerHeight = bannerHeight;
   ctx.fillStyle = cfg.headerBgColor || '#1c1f22';
   ctx.beginPath();
   ctx.roundRect(margin, headerY, contentWidth, headerHeight, 8);
@@ -986,20 +1176,20 @@ export async function exportTableJPG(
     } catch (_) {}
   }
 
-  // Header Company Name
+  // Title / Document Badge
+  const badgeW = isThermal58 ? 0 : Math.min(320, Math.max(220, title.length * 10 + 40));
+  const titleMaxW = isThermal58 ? contentWidth - (textLeft - margin) - 16 : width - margin - badgeW - 24 - textLeft;
+
   ctx.fillStyle = cfg.headerTextColor || '#f5b700';
   ctx.font = `bold ${isThermal58 ? '18px' : '23px'} ${chosenFont}`;
-  ctx.fillText((cfg.companyName || 'Falcon Rod Maker').toUpperCase(), textLeft, headerY + (isThermal58 ? 30 : 38));
+  ctx.fillText((cfg.companyName || 'Falcon Rod Maker').toUpperCase(), textLeft, headerY + (isThermal58 ? 30 : 38), titleMaxW);
 
-  // Subtitle
   ctx.fillStyle = cfg.headerSubtitleColor || '#cbd5e1';
   ctx.font = `${isThermal58 ? '10px' : '13px'} ${chosenFont}`;
   const dateStr = cfg.showDate ? ` · ${new Date().toLocaleDateString('en-GB')} ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}` : '';
-  ctx.fillText(`${cfg.subtitle || 'Fan Accessories · Gujrat'}${dateStr}`, textLeft, headerY + (isThermal58 ? 48 : 62));
+  ctx.fillText(`${cfg.subtitle || 'Fan Accessories · Gujrat'}${dateStr}`, textLeft, headerY + (isThermal58 ? 48 : 62), titleMaxW);
 
-  // Title / Document Badge
   if (!isThermal58) {
-    const badgeW = Math.min(320, Math.max(220, title.length * 10 + 40));
     ctx.fillStyle = cfg.tableHeaderBgColor || '#2d3748';
     ctx.beginPath();
     ctx.roundRect(width - margin - badgeW - 10, headerY + 16, badgeW, 60, 6);
@@ -1011,10 +1201,10 @@ export async function exportTableJPG(
     ctx.fillStyle = cfg.accentColor || '#f5b700';
     ctx.font = `bold 14px ${monoFont}`;
     ctx.textAlign = 'center';
-    ctx.fillText(title.toUpperCase().slice(0, 26), width - margin - (badgeW / 2) - 10, headerY + 42);
+    ctx.fillText(title.toUpperCase().slice(0, 26), width - margin - (badgeW / 2) - 10, headerY + 42, badgeW - 16);
     ctx.fillStyle = '#94a3b8';
     ctx.font = `11px ${monoFont}`;
-    ctx.fillText(`${rows.length} RECORD(S) · ${cfg.paperSize.toUpperCase()}`, width - margin - (badgeW / 2) - 10, headerY + 62);
+    ctx.fillText(`${rows.length} RECORD(S) · ${cfg.paperSize.toUpperCase()}`, width - margin - (badgeW / 2) - 10, headerY + 62, badgeW - 16);
     ctx.textAlign = 'left';
   }
 
@@ -1044,7 +1234,7 @@ export async function exportTableJPG(
   y += isThermal58 ? 36 : 42;
 
   // Data Rows
-  tableRows.forEach((row, rowIndex) => {
+  rows.forEach((row, rowIndex) => {
     const isAlt = cfg.showStripedRows && rowIndex % 2 === 1;
     ctx.fillStyle = isAlt ? '#f8fafc' : '#ffffff';
     ctx.fillRect(margin, y, contentWidth, rowHeight);
@@ -1073,48 +1263,110 @@ export async function exportTableJPG(
     y += rowHeight;
   });
 
-  // Footer / Balance / Custom Note Text
-  const finalNote = cfg.customNote || balanceFooterText;
-  if (finalNote) {
+  // Footer / Balance / Custom Note Text (cleanly wrapped)
+  if (noteLines.length > 0) {
     y += 14;
     ctx.fillStyle = '#f1f5f9';
     ctx.beginPath();
-    ctx.roundRect(margin, y, contentWidth, 44, 6);
+    ctx.roundRect(margin, y, contentWidth, noteBoxH, 6);
     ctx.fill();
     ctx.strokeStyle = '#cbd5e1';
     ctx.lineWidth = 1;
     ctx.stroke();
 
     ctx.fillStyle = cfg.headerBgColor || '#0f172a';
-    ctx.font = `bold ${isThermal58 ? '11px' : '14px'} ${chosenFont}`;
-    ctx.fillText(finalNote, margin + 18, y + 27);
-    y += 52;
+    ctx.font = `bold ${noteFontSizePx}px ${chosenFont}`;
+    noteLines.forEach((ln, idx) => {
+      ctx.fillText(ln, margin + 18, y + 24 + idx * noteLineH, contentWidth - 36);
+    });
+    y += noteBoxH;
   }
 
-  // Optional Authorized Signature Line
-  if (cfg.showSignatureLine) {
-    y += 24;
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(width - margin - 240, y);
-    ctx.lineTo(width - margin, y);
-    ctx.stroke();
+  // Optional QR Verification & Authorized Signature / Official Stamp Row
+  if (hasFooterSig || hasFooterQr) {
+    y += 18;
+    const footerStageH = 96;
 
-    ctx.fillStyle = '#64748b';
-    ctx.font = `11px ${chosenFont}`;
-    ctx.textAlign = 'right';
-    ctx.fillText('Authorized Signature & Official Stamp', width - margin, y + 18);
-    ctx.textAlign = 'left';
-    y += 30;
+    if (hasFooterQr) {
+      const qrSize = isThermal58 ? 52 : isThermal80 ? 64 : 74;
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(margin - 1, y + 3, qrSize + 2, qrSize + 2);
+      drawQrOnCanvas(ctx, getAppBaseOrigin(), margin, y + 4, qrSize, 2);
+      if (!isThermal58) {
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `bold 10px ${monoFont}`;
+        ctx.fillText('VERIFIED ERP LEDGER', margin + qrSize + 10, y + 28);
+        ctx.fillStyle = '#64748b';
+        ctx.font = `10px ${monoFont}`;
+        ctx.fillText(`${title.slice(0, 26)}`, margin + qrSize + 10, y + 46);
+      }
+    }
+
+    if (hasFooterSig) {
+      const sigBlockW = isThermal58 ? Math.min(260, contentWidth * 0.54) : Math.min(contentWidth * 0.44, contentWidth - (hasFooterQr ? 260 : 20));
+      const sigBlockX = width - margin - sigBlockW;
+      const lineY = y + Math.round(footerStageH * 0.7);
+
+      if (cfg.showSignatureLine !== false) {
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(sigBlockX, lineY);
+        ctx.lineTo(width - margin, lineY);
+        ctx.stroke();
+      }
+
+      const certLabel = (cfg.certificationLabel || 'Authorized Signature & Official Stamp').trim();
+      if (certLabel) {
+        ctx.fillStyle = '#64748b';
+        ctx.font = `11px ${chosenFont}`;
+        ctx.textAlign = 'center';
+        ctx.fillText(certLabel, sigBlockX + sigBlockW / 2, lineY + 17);
+        ctx.textAlign = 'left';
+      }
+
+      const sigP = cfg.signaturePlacement || DEFAULT_SIGNATURE_PLACEMENT;
+      const stampP = cfg.stampPlacement || DEFAULT_STAMP_PLACEMENT;
+
+      if (cfg.showOfficialSignature !== false && savedAssets.signatureUrl) {
+        try {
+          const sigImg = await loadImage(savedAssets.signatureUrl);
+          drawImageContained(
+            ctx,
+            sigImg,
+            margin + (sigP.xPct / 100) * contentWidth,
+            y + (sigP.yPct / 100) * footerStageH,
+            (sigP.wPct / 100) * contentWidth,
+            (sigP.hPct / 100) * footerStageH,
+            'center'
+          );
+        } catch (_) {}
+      }
+      if (cfg.showOfficialStamp !== false && savedAssets.stampUrl) {
+        try {
+          const stampImg = await loadImage(savedAssets.stampUrl);
+          drawImageContained(
+            ctx,
+            stampImg,
+            margin + (stampP.xPct / 100) * contentWidth,
+            y + (stampP.yPct / 100) * footerStageH,
+            (stampP.wPct / 100) * contentWidth,
+            (stampP.hPct / 100) * footerStageH,
+            'center'
+          );
+        } catch (_) {}
+      }
+    }
+    y += footerStageH;
   }
 
   // Bottom Notice
-  y += 16;
+  y += 20;
   ctx.fillStyle = '#94a3b8';
-  ctx.font = `11px ${monoFont}`;
+  ctx.font = `${isThermal58 ? '9px' : '11px'} ${monoFont}`;
   ctx.textAlign = 'center';
-  ctx.fillText('Falcon Rod Maker ERP · High-Precision Export Document · Confidential Workshop Record', width / 2, y);
+  ctx.fillText('Falcon Rod Maker ERP · High-Precision Export Document · Confidential Workshop Record', width / 2, y, contentWidth);
   ctx.textAlign = 'left';
 
   const dataUrl = canvas.toDataURL('image/jpeg', 0.94);

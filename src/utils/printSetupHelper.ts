@@ -184,6 +184,7 @@ export const DEFAULT_PAGE_SETUP: PrintPageSetup = {
   includeSignatures: true,
   includeTimestamp: true,
   includePageNumbers: true,
+  includeQrCode: true,
   showWatermark: false,
   printCopies: 1,
   footerNote: 'Falcon Rod Maker · Precision Industrial Fan Accessories · Gujrat Industrial Zone'
@@ -208,6 +209,7 @@ export function getEffectivePageSetup(): PrintPageSetup {
           paperSize: legacy.paperSize || DEFAULT_PAGE_SETUP.paperSize,
           includeLogo: legacy.includeLogo ?? DEFAULT_PAGE_SETUP.includeLogo,
           includeUrduAmount: legacy.includeUrduAmount ?? DEFAULT_PAGE_SETUP.includeUrduAmount,
+          includeQrCode: legacy.includeQrCode ?? DEFAULT_PAGE_SETUP.includeQrCode,
           printCopies: legacy.printCopies || DEFAULT_PAGE_SETUP.printCopies,
           footerNote: legacy.footerNote || DEFAULT_PAGE_SETUP.footerNote,
           orientation: legacy.orientation || 'portrait',
@@ -255,6 +257,7 @@ export function saveEffectivePageSetup(updated: Partial<PrintPageSetup>): PrintP
       includeSignatures: next.includeSignatures,
       includeTimestamp: next.includeTimestamp,
       includePageNumbers: next.includePageNumbers,
+      includeQrCode: next.includeQrCode ?? true,
       showWatermark: next.showWatermark,
       customWidthMm: next.customWidthMm,
       customHeightMm: next.customHeightMm,

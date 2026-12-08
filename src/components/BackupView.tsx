@@ -43,6 +43,8 @@ import {
 import { AppState, AppLanguage } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { downloadJSON, todayISO } from '../utils/helpers';
+import { saveSignatureAssets } from '../utils/signatureStore';
+import { OfficialCertificationStudio } from './OfficialCertificationStudio';
 import { downloadSQLFile, generateSQLDump, getSQLTableSummaries, SQLTableSummary } from '../utils/sqlExporter';
 import {
   calculateDatabaseMetrics,
@@ -119,6 +121,7 @@ interface BackupViewProps {
   onNavigateToSettings?: (tab?: string) => void;
   onOpenRecycleBin?: () => void;
   onOpenGmailVault?: () => void;
+  onOpenSyncInfo?: () => void;
 }
 
 export const BackupView: React.FC<BackupViewProps> = ({
@@ -137,11 +140,10 @@ export const BackupView: React.FC<BackupViewProps> = ({
   initialTab,
   onNavigateToSettings,
   onOpenRecycleBin,
-  onOpenGmailVault
+  onOpenGmailVault,
+  onOpenSyncInfo
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const sigInputRef = useRef<HTMLInputElement>(null);
-  const stampInputRef = useRef<HTMLInputElement>(null);
 
   const [activeTab, setActiveTab] = useState<'cloud_status' | 'google_drive' | 'google_sheets' | 'sql_export' | 'json_backup' | 'health_dashboard' | 'signatures'>(initialTab || 'cloud_status');
   const [sheetsTokenInfo, setSheetsTokenInfo] = useState(() => getStoredSheetsToken());
@@ -894,28 +896,6 @@ export const BackupView: React.FC<BackupViewProps> = ({
     );
     setRestoreError(null);
     setTimeout(() => setRestoreSuccess(null), 6000);
-  };
-
-  const handleSigUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = ev => {
-      onUpdateSignatures(ev.target?.result as string, appState.stampUrl);
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleStampUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = ev => {
-      onUpdateSignatures(appState.signatureUrl, ev.target?.result as string);
-    };
-    reader.readAsDataURL(file);
   };
 
   return (
@@ -2087,6 +2067,17 @@ export const BackupView: React.FC<BackupViewProps> = ({
                   <RefreshCw size={13} className={forceSyncSuccess ? 'animate-spin' : ''} />
                   <span>{forceSyncSuccess ? 'Pushed!' : 'Force Sync'}</span>
                 </button>
+
+                {onOpenSyncInfo && (
+                  <button
+                    type="button"
+                    onClick={onOpenSyncInfo}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-sky-500/40 hover:border-sky-400 text-sky-700 dark:text-sky-300 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Info size={13} />
+                    <span>How Sync &amp; Conflicts Work</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -3291,103 +3282,22 @@ export const BackupView: React.FC<BackupViewProps> = ({
         <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-5 space-y-4 font-mono">
           <div className="flex items-center gap-2 font-sans">
             <Stamp size={18} className="text-[var(--yellow)]" />
-            <h3 className="font-serif font-bold text-base text-[var(--text)]">Official Stamp & Authorized Signature</h3>
+            <h3 className="font-serif font-bold text-base text-[var(--text)]">Official Stamp &amp; Authorized Signature</h3>
           </div>
           <p className="text-xs text-[var(--text-dim)]">
-            These images will appear on printed delivery challans, Gate Passes, and formal PDF invoices.
+            Draw, design, or upload transparent signature and stamp overlays for PDF invoices, ledgers, and Gate Passes.
           </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Signature */}
-            <div className="p-4 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[var(--text)]">Authorized Signature</span>
-                <div className="flex items-center gap-3">
-                  <input
-                    ref={sigInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleSigUpload}
-                    className="hidden"
-                  />
-                  {appState.signatureUrl && (
-                    <button
-                      type="button"
-                      onClick={() => onUpdateSignatures(undefined, appState.stampUrl)}
-                      className="text-xs text-rose-400 hover:underline"
-                    >
-                      Remove
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => sigInputRef.current?.click()}
-                    className="text-xs text-[var(--yellow)] hover:underline"
-                  >
-                    {appState.signatureUrl ? 'Replace Signature' : 'Upload Signature'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="h-28 rounded-lg bg-white/5 border border-[var(--steel-line)] flex items-center justify-center p-2">
-                {appState.signatureUrl ? (
-                  <img
-                    src={appState.signatureUrl}
-                    alt="Signature"
-                    className="max-h-full max-w-full object-contain filter invert"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <span className="text-[10px] text-[var(--text-dim)] italic">No signature uploaded</span>
-                )}
-              </div>
-            </div>
-
-            {/* Rubber Stamp */}
-            <div className="p-4 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[var(--text)]">Official Factory Rubber Stamp</span>
-                <div className="flex items-center gap-3">
-                  <input
-                    ref={stampInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleStampUpload}
-                    className="hidden"
-                  />
-                  {appState.stampUrl && (
-                    <button
-                      type="button"
-                      onClick={() => onUpdateSignatures(appState.signatureUrl, undefined)}
-                      className="text-xs text-rose-400 hover:underline"
-                    >
-                      Remove
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => stampInputRef.current?.click()}
-                    className="text-xs text-[var(--yellow)] hover:underline"
-                  >
-                    {appState.stampUrl ? 'Replace Stamp' : 'Upload Stamp'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="h-28 rounded-lg bg-white/5 border border-[var(--steel-line)] flex items-center justify-center p-2">
-                {appState.stampUrl ? (
-                  <img
-                    src={appState.stampUrl}
-                    alt="Official Stamp"
-                    className="max-h-full max-w-full object-contain"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <span className="text-[10px] text-[var(--text-dim)] italic">No stamp uploaded</span>
-                )}
-              </div>
-            </div>
-          </div>
+          <OfficialCertificationStudio
+            signatureUrl={appState.signatureUrl}
+            stampUrl={appState.stampUrl}
+            companyName={appState.companyName || 'Falcon Rod Maker'}
+            companyTagline={appState.companyTagline}
+            onSaveAssets={(nextSig, nextStamp) => {
+              saveSignatureAssets(nextSig, nextStamp);
+              onUpdateSignatures(nextSig, nextStamp);
+            }}
+          />
         </div>
       )}
 

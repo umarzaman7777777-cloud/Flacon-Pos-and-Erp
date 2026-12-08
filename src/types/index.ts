@@ -71,6 +71,7 @@ export interface PrintPageSetup {
   includeSignatures: boolean;
   includeTimestamp: boolean;
   includePageNumbers: boolean;
+  includeQrCode?: boolean;
   showWatermark?: boolean;
   printCopies: number;
   footerNote: string;
@@ -99,6 +100,7 @@ export interface PrinterSettings {
   includeSignatures?: boolean;
   includeTimestamp?: boolean;
   includePageNumbers?: boolean;
+  includeQrCode?: boolean;
   showWatermark?: boolean;
   customWidthMm?: number;
   customHeightMm?: number;
@@ -297,6 +299,7 @@ export interface Product {
   recipe?: RecipeItem[];
   device?: string;
   blueprintSpecs?: RodBlueprintSpecs;
+  imageUrl?: string;
 }
 
 export interface CartLine {
@@ -383,6 +386,7 @@ export interface Transaction {
   itemTrackingNumbers?: string;
   rawDeducted?: boolean;
   batchNotes?: string;
+  customerSignature?: string;
 }
 
 export interface Factory {
@@ -593,6 +597,8 @@ export interface RawEntry {
   gateSequenceNo?: string;
   gatePassNo?: string;
   gateReceivedAt?: string;
+  orderDate?: string;
+  expectedDeliveryDate?: string;
   gatePost?: string;
   batchId?: string;
   device?: string;
@@ -997,7 +1003,15 @@ export interface ExportThemePreset {
   description?: string;
 }
 
+export interface ExportMediaPlacement {
+  xPct: number;
+  yPct: number;
+  wPct: number;
+  hPct: number;
+}
+
 export interface ExportDocumentConfig {
+  configVersion?: number;
   presetId?: string;
   headerBgColor: string;
   headerTextColor: string;
@@ -1015,6 +1029,12 @@ export interface ExportDocumentConfig {
   showBorders: boolean;
   showSignatureLine: boolean;
   showAccentBar: boolean;
+  showQrCode?: boolean;
+  showOfficialSignature?: boolean;
+  showOfficialStamp?: boolean;
+  certificationLabel?: string;
+  signaturePlacement?: ExportMediaPlacement;
+  stampPlacement?: ExportMediaPlacement;
   companyName?: string;
   subtitle?: string;
   customNote?: string;

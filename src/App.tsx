@@ -84,11 +84,13 @@ import { VoiceModal } from './components/VoiceModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { CustomLedgerDetailModal } from './components/CustomLedgerDetailModal';
 import { TerminalSyncModal } from './components/TerminalSyncModal';
+import { MultiTerminalSyncInfoModal } from './components/MultiTerminalSyncInfoModal';
 import { WorkspaceSyncModal } from './components/WorkspaceSyncModal';
 import { UnifiedGateReceiptsModal } from './components/UnifiedGateReceiptsModal';
 import { ExportCustomizerModal } from './components/ExportCustomizerModal';
 import { ExportTablePayload } from './types';
 import { subscribeToExportModal } from './utils/exportSettingsHelper';
+import { warmFalconLogoPdfDataUrl } from './utils/logoData';
 import { MobilePermissionsBanner } from './components/MobilePermissionsBanner';
 import { getNextGateSequence, formatGateSequence } from './utils/gateSequenceManager';
 import { useFirestoreSync } from './firebase/useFirestoreSync';
@@ -125,6 +127,7 @@ import { saveDocumentToVault, getDocumentFromVault } from './utils/documentVault
 import { GatePassUploadModal } from './components/GatePassUploadModal';
 import { printThermalReceiptDocument } from './utils/transactionPdf';
 import { getPrinterSettings } from './utils/printerManager';
+import { getSavedSignatureAssets, saveSignatureAssets, subscribeToSignatureAssets } from './utils/signatureStore';
 
 const STORAGE_KEY = 'falcon_rod_erp_state_v1';
 
@@ -420,6 +423,7 @@ export const App: React.FC = () => {
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
   const [isSearchModalOpen, setIsSearchModalOpen] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [isSyncInfoModalOpen, setIsSyncInfoModalOpen] = useState(false);
   const [isWorkspaceModalOpen, setIsWorkspaceModalOpen] = useState(false);
   const [isUnifiedGateReceiptsOpen, setIsUnifiedGateReceiptsOpen] = useState(false);
   const [selectedCustomLedger, setSelectedCustomLedger] = useState<CustomLedger | null>(null);
@@ -456,6 +460,46 @@ export const App: React.FC = () => {
       })
       .catch(err => console.warn('Auth redirect check:', err));
   }, []);
+
+  // Preload Falcon logo PNG for synchronous jsPDF generation & sync signature/stamp vault assets
+  useEffect(() => {
+    warmFalconLogoPdfDataUrl().catch(() => {});
+    const vaultAssets = getSavedSignatureAssets();
+    const resolvedSig = state.signatureUrl || vaultAssets.signatureUrl;
+    const resolvedStamp = state.stampUrl || state.sigStampImg || vaultAssets.stampUrl;
+
+    if (resolvedSig !== state.signatureUrl || resolvedStamp !== state.stampUrl) {
+      setState(prev => ({
+        ...prev,
+        signatureUrl: prev.signatureUrl || vaultAssets.signatureUrl,
+        stampUrl: prev.stampUrl || prev.sigStampImg || vaultAssets.stampUrl
+      }));
+    }
+    if (resolvedSig || resolvedStamp) {
+      saveSignatureAssets(resolvedSig, resolvedStamp);
+    }
+
+    const unsub = subscribeToSignatureAssets(assets => {
+      setState(prev => {
+        if (prev.signatureUrl === assets.signatureUrl && prev.stampUrl === assets.stampUrl) {
+          return prev;
+        }
+        return {
+          ...prev,
+          signatureUrl: assets.signatureUrl,
+          stampUrl: assets.stampUrl
+        };
+      });
+    });
+    return () => unsub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (state.signatureUrl || state.stampUrl) {
+      saveSignatureAssets(state.signatureUrl, state.stampUrl);
+    }
+  }, [state.signatureUrl, state.stampUrl]);
 
   // Track last active timestamp across interactions and background states
   const lastActiveTimestampRef = useRef<number>(Date.now());
@@ -750,6 +794,7 @@ export const App: React.FC = () => {
     terminalId,
     terminalName,
     setTerminalName,
+    activeTerminals,
     syncErrorMsg,
     forceSyncNow,
     pushStateImmediately,
@@ -1300,7 +1345,8 @@ export const App: React.FC = () => {
       itemBatches: batchMeta.itemBatches,
       itemTrackingNumbers: batchMeta.itemTrackingNumbers,
       rawDeducted: true,
-      batchNotes: options?.notes || undefined
+      batchNotes: options?.notes || undefined,
+      customerSignature: options?.customerSignature || undefined
     };
 
     console.info('[Falcon ERP] handleCheckoutUnpaid: New transaction created & validated:', {
@@ -3374,11 +3420,22 @@ export const App: React.FC = () => {
     signatureUrl: string | undefined,
     stampUrl: string | undefined
   ) => {
-    setState(prev => ({
-      ...prev,
-      signatureUrl,
-      stampUrl
-    }));
+    saveSignatureAssets(signatureUrl, stampUrl);
+    setState(prev => {
+      const next: AppState = {
+        ...prev,
+        signatureUrl,
+        stampUrl
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem('falcon_erp_state_version', String(Date.now()));
+      } catch (e) {
+        console.error('Error saving signature assets:', e);
+      }
+      pushStateImmediately(next);
+      return next;
+    });
   };
 
   const handleRestoreState = (restored: AppState) => {
@@ -3438,6 +3495,7 @@ export const App: React.FC = () => {
       console.warn('Could not persist restored state synchronously to localStorage:', err);
     }
 
+    saveSignatureAssets(normalized.signatureUrl, normalized.stampUrl);
     setState(normalized);
     pushStateImmediately(normalized).catch(() => {});
   };
@@ -3997,6 +4055,7 @@ export const App: React.FC = () => {
               printerTabTrigger={printerTabTrigger}
               onUpdateVisualSettings={handleUpdateVisualSettings}
               onUpdateBranding={handleUpdateBranding}
+              onUpdateSignatures={handleUpdateSignatures}
               onUpdatePin={newPin => setState(prev => {
                 const next = { ...prev, pin: newPin };
                 try {
@@ -4043,6 +4102,7 @@ export const App: React.FC = () => {
                 if (tab) setBackupInitialTab(tab);
                 setActiveView('backup');
               }}
+              onOpenSyncInfo={() => setIsSyncInfoModalOpen(true)}
             />
           )}
 
@@ -4075,6 +4135,7 @@ export const App: React.FC = () => {
               onForceSyncNow={forceSyncNow}
               onOpenRecycleBin={() => setIsRecycleBinOpen(true)}
               onOpenGmailVault={() => setIsGmailVaultOpen(true)}
+              onOpenSyncInfo={() => setIsSyncInfoModalOpen(true)}
               onNavigateToSettings={(tab) => {
                 if (tab) setSettingsInitialTab(tab as any);
                 setActiveView('settings');
@@ -4213,7 +4274,25 @@ export const App: React.FC = () => {
         syncErrorMsg={syncErrorMsg}
         pendingQueueCount={pendingQueueCount}
         isOnline={isOnline}
+        activeTerminals={activeTerminals}
         onOpenWorkspaceSync={() => setIsWorkspaceModalOpen(true)}
+        onOpenSyncInfo={() => setIsSyncInfoModalOpen(true)}
+      />
+
+      {/* Dedicated Multi-Terminal Synchronization & Write-Conflict Guide Modal */}
+      <MultiTerminalSyncInfoModal
+        isOpen={isSyncInfoModalOpen}
+        onClose={() => setIsSyncInfoModalOpen(false)}
+        language={state.language}
+        syncState={syncState}
+        lastSyncTime={lastSyncTime}
+        terminalId={terminalId}
+        terminalName={terminalName}
+        activeTerminals={activeTerminals}
+        pendingQueueCount={pendingQueueCount}
+        isOnline={isOnline}
+        onForceSync={forceSyncNow}
+        onOpenTerminalSettings={() => setIsSyncModalOpen(true)}
       />
 
       {/* Google Sheets & Google Drive Live Sync Hub Modal */}

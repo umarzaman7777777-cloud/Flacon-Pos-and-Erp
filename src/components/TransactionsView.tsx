@@ -16,6 +16,7 @@ import {
   Trash2,
   Search,
   Download,
+  FileDown,
   FileText,
   Printer,
   Image as ImageIcon,
@@ -59,7 +60,8 @@ import {
   X,
   PlusCircle,
   ArrowUpDown,
-  Building
+  Building,
+  QrCode
 } from 'lucide-react';
 import {
   Transaction,
@@ -75,6 +77,7 @@ import {
 import { TRANSLATIONS } from '../utils/i18n';
 import { fmt, downloadCSV } from '../utils/helpers';
 import { openExportModal } from '../utils/exportSettingsHelper';
+import { exportPayloadWithCustomizerPDF } from './ExportCustomizerModal';
 import { TransactionPdfModal } from './TransactionPdfModal';
 import { GatePassUploadModal } from './GatePassUploadModal';
 import { GatePassViewerModal } from './GatePassViewerModal';
@@ -82,6 +85,7 @@ import { UnifiedGateReceiptsModal } from './UnifiedGateReceiptsModal';
 import { OrderDetailsModal } from './OrderDetailsModal';
 import { ThermalPrintLogModal } from './ThermalPrintLogModal';
 import { BatchPrintQueueModal } from './BatchPrintQueueModal';
+import { BatchLabelModal } from './BatchLabelModal';
 import { getNextGateSequence } from '../utils/gateSequenceManager';
 import { printThermalReceiptDocument, parseTransactionItems } from '../utils/transactionPdf';
 import { exportSingleTransactionJPG } from '../utils/exportManager';
@@ -114,6 +118,37 @@ interface TransactionsViewProps {
   onBookNewOrder?: () => void;
 }
 
+type BatchPriorityLevel = 'urgent' | 'normal' | 'backlog';
+type BatchSortMode = 'urgent_first' | 'normal_first' | 'backlog_first' | 'newest';
+
+const BATCH_PRIORITY_META: Record<
+  BatchPriorityLevel,
+  { label: 'Urgent' | 'Normal' | 'Backlog'; badgeClass: string }
+> = {
+  urgent: {
+    label: 'Urgent',
+    badgeClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35'
+  },
+  normal: {
+    label: 'Normal',
+    badgeClass: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30'
+  },
+  backlog: {
+    label: 'Backlog',
+    badgeClass: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35'
+  }
+};
+
+const getBatchPriorityRank = (priority: BatchPriorityLevel, mode: BatchSortMode): number => {
+  if (mode === 'backlog_first') {
+    return priority === 'backlog' ? 0 : priority === 'urgent' ? 1 : 2;
+  }
+  if (mode === 'normal_first') {
+    return priority === 'normal' ? 0 : priority === 'urgent' ? 1 : 2;
+  }
+  return priority === 'urgent' ? 0 : priority === 'normal' ? 1 : 2;
+};
+
 export const TransactionsView: React.FC<TransactionsViewProps> = ({
   transactions,
   customerPayments,
@@ -139,8 +174,12 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | 'confirmed' | 'pending' | 'with_gp' | 'awaiting_gp' | 'ready_confirm'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'paid' | 'unpaid'>('all');
   const [customerFilter, setCustomerFilter] = useState<string>('all');
+  const [batchFilter, setBatchFilter] = useState<string>('all');
+  const [batchSortBy, setBatchSortBy] = useState<BatchSortMode>('urgent_first');
   const [dateRangeFilter, setDateRangeFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
-  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'highest_total' | 'highest_due' | 'order_id'>('newest');
+  const [sortBy, setSortBy] = useState<
+    'newest' | 'oldest' | 'highest_total' | 'highest_due' | 'order_id' | 'priority_urgent' | 'priority_normal' | 'priority_backlog'
+  >('newest');
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
   const [expandedBatchRowIds, setExpandedBatchRowIds] = useState<Set<string>>(new Set());
@@ -150,6 +189,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const [inspectOrderTxn, setInspectOrderTxn] = useState<Transaction | null>(null);
   const [paymentModalTxn, setPaymentModalTxn] = useState<Transaction | null>(null);
   const [selectedPdfTxn, setSelectedPdfTxn] = useState<Transaction | null>(null);
+  const [batchLabelTxn, setBatchLabelTxn] = useState<Transaction | null>(null);
   const [uploadGatePassTxn, setUploadGatePassTxn] = useState<Transaction | null>(null);
   const [viewGatePassTxn, setViewGatePassTxn] = useState<Transaction | null>(null);
   const [deleteConfirmTxn, setDeleteConfirmTxn] = useState<Transaction | null>(null);
@@ -163,8 +203,43 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const [payMethod, setPayMethod] = useState('Cash');
   const [payDetail, setPayDetail] = useState('');
   const [exportingJpgId, setExportingJpgId] = useState<string | null>(null);
+  const [bulkExportSuccess, setBulkExportSuccess] = useState(false);
 
   useEffect(() => subscribeToPrintLogs(setPrintLogs), []);
+
+  // Open specific order details or filter batch/tracking if navigated via receipt/label QR code
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      const paramOrderId = url.searchParams.get('orderId');
+      const paramBatchId = url.searchParams.get('batchId');
+      const paramTracking = url.searchParams.get('tracking');
+      if (!paramOrderId && !paramBatchId && !paramTracking) return;
+
+      const matched = transactions.find(
+        t =>
+          (paramOrderId && t.id === paramOrderId) ||
+          (paramTracking && t.trackingNumber === paramTracking) ||
+          (paramBatchId && t.batchId === paramBatchId)
+      );
+
+      if (matched) {
+        setInspectOrderTxn(matched);
+      }
+      if (paramBatchId || paramTracking) {
+        setSearchTerm(paramBatchId || paramTracking || '');
+      }
+
+      if (matched || paramBatchId || paramTracking) {
+        url.searchParams.delete('orderId');
+        url.searchParams.delete('batchId');
+        url.searchParams.delete('tracking');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore malformed URL environments
+    }
+  }, [transactions]);
 
   const printSummaryMap = useMemo(() => getPrintSummaryMap(printLogs), [printLogs]);
 
@@ -230,10 +305,130 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     return { list, hasWalkIn };
   }, [transactions]);
 
+  const { batchMetadataMap, batchOptions, batchPriorityCounts } = useMemo(() => {
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const aggMap = new Map<
+      string,
+      {
+        batchId: string;
+        count: number;
+        totalValue: number;
+        latestTimestamp: number;
+        pendingCount: number;
+        readyConfirmCount: number;
+        awaitingGatePassCount: number;
+        unpaidDue: number;
+        explicitPriority: BatchPriorityLevel | null;
+      }
+    >();
+
+    for (const txn of transactions) {
+      const bId = resolveEffectiveBatchId(txn);
+      if (!bId) continue;
+      const ts = parseTxnTimestamp(txn);
+      const paidInfo = getPaidInfo(txn);
+      const noteLower = (txn.batchNotes || '').toLowerCase();
+      const notePriority: BatchPriorityLevel | null = noteLower.includes('urgent')
+        ? 'urgent'
+        : noteLower.includes('backlog')
+        ? 'backlog'
+        : noteLower.includes('normal')
+        ? 'normal'
+        : null;
+
+      const existing = aggMap.get(bId);
+      if (existing) {
+        existing.count += 1;
+        existing.totalValue += txn.total || 0;
+        if (ts > existing.latestTimestamp) existing.latestTimestamp = ts;
+        if (!txn.confirmed) existing.pendingCount += 1;
+        if (txn.receiptUrl && !txn.confirmed) existing.readyConfirmCount += 1;
+        if (!txn.receiptUrl) existing.awaitingGatePassCount += 1;
+        existing.unpaidDue += paidInfo.due;
+        if (notePriority && !existing.explicitPriority) existing.explicitPriority = notePriority;
+      } else {
+        aggMap.set(bId, {
+          batchId: bId,
+          count: 1,
+          totalValue: txn.total || 0,
+          latestTimestamp: ts,
+          pendingCount: txn.confirmed ? 0 : 1,
+          readyConfirmCount: txn.receiptUrl && !txn.confirmed ? 1 : 0,
+          awaitingGatePassCount: txn.receiptUrl ? 0 : 1,
+          unpaidDue: paidInfo.due,
+          explicitPriority: notePriority
+        });
+      }
+    }
+
+    const metaMap = new Map<
+      string,
+      { batchId: string; count: number; totalValue: number; latestTimestamp: number; priority: BatchPriorityLevel }
+    >();
+    const counts: Record<BatchPriorityLevel, number> = { urgent: 0, normal: 0, backlog: 0 };
+
+    for (const entry of aggMap.values()) {
+      const ageDays = entry.latestTimestamp > 0 ? Math.max(0, (now - entry.latestTimestamp) / dayMs) : 0;
+      let priority: BatchPriorityLevel = 'normal';
+      if (
+        entry.explicitPriority === 'urgent' ||
+        entry.readyConfirmCount > 0 ||
+        (entry.pendingCount > 0 && ageDays <= 3) ||
+        (entry.unpaidDue > 0 && entry.awaitingGatePassCount > 0 && ageDays <= 3)
+      ) {
+        priority = 'urgent';
+      } else if (
+        entry.explicitPriority === 'backlog' ||
+        entry.pendingCount > 0 ||
+        (entry.awaitingGatePassCount > 0 && ageDays > 3)
+      ) {
+        priority = 'backlog';
+      } else if (entry.explicitPriority === 'normal') {
+        priority = 'normal';
+      }
+
+      counts[priority] += 1;
+      metaMap.set(entry.batchId, {
+        batchId: entry.batchId,
+        count: entry.count,
+        totalValue: entry.totalValue,
+        latestTimestamp: entry.latestTimestamp,
+        priority
+      });
+    }
+
+    const sortedList = Array.from(metaMap.values()).sort((a, b) => {
+      if (batchSortBy !== 'newest') {
+        const rankDiff =
+          getBatchPriorityRank(a.priority, batchSortBy) -
+          getBatchPriorityRank(b.priority, batchSortBy);
+        if (rankDiff !== 0) return rankDiff;
+      }
+      if (b.latestTimestamp !== a.latestTimestamp) return b.latestTimestamp - a.latestTimestamp;
+      return b.batchId.localeCompare(a.batchId);
+    });
+
+    return {
+      batchMetadataMap: metaMap,
+      batchOptions: sortedList,
+      batchPriorityCounts: counts
+    };
+  }, [transactions, customerPayments, batchSortBy]);
+
+  const handleBatchSortChange = (mode: BatchSortMode) => {
+    setBatchSortBy(mode);
+    if (mode === 'urgent_first') setSortBy('priority_urgent');
+    else if (mode === 'normal_first') setSortBy('priority_normal');
+    else if (mode === 'backlog_first') setSortBy('priority_backlog');
+    else setSortBy('newest');
+  };
+
   const resetAllFilters = () => {
     setStatusFilter('all');
     setPaymentFilter('all');
     setCustomerFilter('all');
+    setBatchFilter('all');
     setDateRangeFilter('all');
     setSearchTerm('');
   };
@@ -270,6 +465,20 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
         }
       }
 
+      // Batch ID or Priority Tier filter
+      if (batchFilter !== 'all') {
+        const bId = resolveEffectiveBatchId(txn);
+        if (batchFilter === '__PRIORITY_URGENT__') {
+          if (batchMetadataMap.get(bId)?.priority !== 'urgent') return false;
+        } else if (batchFilter === '__PRIORITY_NORMAL__') {
+          if (batchMetadataMap.get(bId)?.priority !== 'normal') return false;
+        } else if (batchFilter === '__PRIORITY_BACKLOG__') {
+          if (batchMetadataMap.get(bId)?.priority !== 'backlog') return false;
+        } else if (bId !== batchFilter) {
+          return false;
+        }
+      }
+
       // Date window filter
       if (dateRangeFilter !== 'all') {
         if (dateRangeFilter === 'today') {
@@ -300,17 +509,29 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
     const sorted = [...filtered];
     sorted.sort((a, b) => {
+      if (sortBy === 'priority_urgent' || sortBy === 'priority_normal' || sortBy === 'priority_backlog') {
+        const mode: BatchSortMode =
+          sortBy === 'priority_backlog'
+            ? 'backlog_first'
+            : sortBy === 'priority_normal'
+            ? 'normal_first'
+            : 'urgent_first';
+        const pA = batchMetadataMap.get(resolveEffectiveBatchId(a))?.priority || 'normal';
+        const pB = batchMetadataMap.get(resolveEffectiveBatchId(b))?.priority || 'normal';
+        const rankDiff = getBatchPriorityRank(pA, mode) - getBatchPriorityRank(pB, mode);
+        if (rankDiff !== 0) return rankDiff;
+      }
       if (sortBy === 'oldest') return parseTxnTimestamp(a) - parseTxnTimestamp(b);
       if (sortBy === 'highest_total') return (b.total || 0) - (a.total || 0);
       if (sortBy === 'highest_due') return getPaidInfo(b).due - getPaidInfo(a).due;
       if (sortBy === 'order_id') return b.id.localeCompare(a.id, undefined, { numeric: true });
-      // 'newest' default
+      // 'newest' (and tie-breaker after batch priority)
       const diff = parseTxnTimestamp(b) - parseTxnTimestamp(a);
       return diff !== 0 ? diff : b.id.localeCompare(a.id, undefined, { numeric: true });
     });
 
     return sorted;
-  }, [transactions, customerPayments, searchTerm, customerFilter, dateRangeFilter, statusFilter, paymentFilter, sortBy, todayIsoDate]);
+  }, [transactions, customerPayments, batchMetadataMap, searchTerm, customerFilter, batchFilter, dateRangeFilter, statusFilter, paymentFilter, sortBy, todayIsoDate]);
 
   // Summary Metrics (All transactions)
   const totalBookedCount = transactions.length;
@@ -331,6 +552,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     statusFilter !== 'all' ||
     paymentFilter !== 'all' ||
     customerFilter !== 'all' ||
+    batchFilter !== 'all' ||
     dateRangeFilter !== 'all' ||
     searchTerm.trim().length > 0;
 
@@ -606,6 +828,67 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
       defaultFormat: 'pdf',
       initialOrientation: 'landscape'
     });
+  };
+
+  const handleBulkExportOrders = () => {
+    if (filteredTxns.length === 0) return;
+    const headers = ['Order #', 'Batch / Priority', 'Date', 'Factory', 'Items', 'Total', 'Paid', 'Due', 'Gate Pass'];
+    const rows = filteredTxns.map(txn => {
+      const info = getPaidInfo(txn);
+      const bId = resolveEffectiveBatchId(txn);
+      const priorityKey = batchMetadataMap.get(bId)?.priority || 'normal';
+      const priorityLabel = BATCH_PRIORITY_META[priorityKey].label;
+      return [
+        `#${txn.id}`,
+        `${bId} (${priorityLabel})`,
+        txn.date,
+        txn.factory || 'Walk-in',
+        txn.itemsSummary.replace(/\n/g, ' '),
+        fmt(txn.total),
+        fmt(info.amountPaid),
+        fmt(info.due),
+        txn.receiptUrl ? (txn.gateSequenceNo || 'Verified') : 'Awaiting'
+      ];
+    });
+
+    const scopeTags: string[] = [];
+    if (batchFilter !== 'all') {
+      scopeTags.push(
+        batchFilter === '__PRIORITY_URGENT__'
+          ? 'Priority: Urgent'
+          : batchFilter === '__PRIORITY_NORMAL__'
+          ? 'Priority: Normal'
+          : batchFilter === '__PRIORITY_BACKLOG__'
+          ? 'Priority: Backlog'
+          : `Batch: ${batchFilter}`
+      );
+    }
+    if (customerFilter !== 'all') {
+      scopeTags.push(customerFilter === '__WALK_IN__' ? 'Walk-in Customers' : customerFilter);
+    }
+    if (dateRangeFilter !== 'all') {
+      scopeTags.push(`Range: ${dateRangeFilter.toUpperCase()}`);
+    }
+
+    const filterSuffix = scopeTags.length > 0 ? ` · ${scopeTags.join(' · ')}` : '';
+    const balanceFooterText = `Bulk Filtered Orders: ${filteredTxns.length} · Gross Value: ${fmt(
+      dynamicSummary.aggregateValue
+    )} · Collected: ${fmt(dynamicSummary.totalPaid)} · Balance Due: ${fmt(dynamicSummary.totalDue)}`;
+
+    exportPayloadWithCustomizerPDF({
+      title: `Bulk Orders Export (${filteredTxns.length})${filterSuffix}`,
+      headers,
+      rows,
+      filename: `Bulk_Orders_Export_${filteredTxns.length}_Orders_${todayIsoDate}`,
+      companyName,
+      subtitle: 'Bulk Filtered Production Orders & Dispatch Ledger',
+      balanceFooterText,
+      defaultFormat: 'pdf',
+      initialOrientation: 'landscape'
+    });
+
+    setBulkExportSuccess(true);
+    setTimeout(() => setBulkExportSuccess(false), 2200);
   };
 
   const handleExportJPG = () => {
@@ -1181,6 +1464,15 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setBatchLabelTxn(txn)}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--yellow)] text-black border border-[var(--yellow)] text-[10px] font-bold hover:brightness-110 transition cursor-pointer shadow-xs"
+              title="Generate & Print QR Batch Label linked to Batch ID & Tracking Number"
+            >
+              <QrCode size={11} />
+              <span>Print Batch Label</span>
+            </button>
+            <button
+              type="button"
               onClick={() => jumpToBatchHistory(batchInfo.effectiveBatchId)}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-700 dark:text-amber-300 hover:text-black border border-amber-500/50 text-[10px] font-bold transition cursor-pointer shadow-xs"
               title="Open full Batch History timeline & cumulative raw material usage"
@@ -1543,6 +1835,29 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
           <button
             type="button"
+            onClick={handleBulkExportOrders}
+            disabled={filteredTxns.length === 0}
+            className={`whitespace-nowrap shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer shadow-xs tabular-nums disabled:opacity-45 disabled:cursor-not-allowed ${
+              bulkExportSuccess
+                ? 'bg-emerald-500 border-emerald-400 text-black'
+                : 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-600 hover:text-white'
+            }`}
+            title={
+              filteredTxns.length > 0
+                ? `Generate a single PDF containing all ${filteredTxns.length} currently filtered orders`
+                : 'No filtered orders to export'
+            }
+          >
+            {bulkExportSuccess ? <Check size={13} /> : <FileDown size={13} />}
+            <span>
+              {bulkExportSuccess
+                ? 'PDF Exported!'
+                : `Bulk Export Orders (${filteredTxns.length})`}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleExportCSV}
             className="whitespace-nowrap shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-semibold text-[var(--text-dim)] hover:text-[var(--text)] hover:border-[var(--yellow)] transition cursor-pointer"
             title="Download CSV Spreadsheet"
@@ -1555,7 +1870,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             type="button"
             onClick={handleExportPDF}
             className="whitespace-nowrap shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-semibold text-[var(--text-dim)] hover:text-[var(--text)] hover:border-[var(--yellow)] transition cursor-pointer"
-            title="Download PDF Ledger"
+            title="Customize & Download PDF Ledger"
           >
             <FileText size={13} />
             <span>PDF</span>
@@ -1826,6 +2141,71 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
               </select>
             </div>
 
+            {/* Batch ID / Manufacturing Run Selector + Batch Priority Sort */}
+            <div className="relative flex items-center w-full sm:w-auto">
+              <Layers
+                size={13}
+                className={`absolute left-2.5 pointer-events-none ${
+                  batchFilter !== 'all' ? 'text-[var(--yellow)]' : 'text-[var(--text-dim)]'
+                }`}
+              />
+              <select
+                value={batchFilter}
+                onChange={e => setBatchFilter(e.target.value)}
+                aria-label="Filter by batch ID or priority level"
+                className={`w-full sm:w-auto pl-7 pr-6 py-1.5 rounded-lg bg-[var(--panel)] border text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none cursor-pointer sm:max-w-[250px] tabular-nums ${
+                  batchFilter !== 'all'
+                    ? 'border-[var(--yellow)] ring-1 ring-[var(--yellow)]/30'
+                    : 'border-[var(--steel-line)]'
+                }`}
+              >
+                <option value="all">All Batches ({batchOptions.length})</option>
+                <optgroup label="Filter by Batch Priority">
+                  <option value="__PRIORITY_URGENT__">
+                    Urgent Priority ({batchPriorityCounts.urgent})
+                  </option>
+                  <option value="__PRIORITY_NORMAL__">
+                    Normal Priority ({batchPriorityCounts.normal})
+                  </option>
+                  <option value="__PRIORITY_BACKLOG__">
+                    Backlog Priority ({batchPriorityCounts.backlog})
+                  </option>
+                </optgroup>
+                <optgroup label="Specific Batch ID">
+                  {batchOptions.map(opt => (
+                    <option key={opt.batchId} value={opt.batchId}>
+                      [{BATCH_PRIORITY_META[opt.priority].label}] {opt.batchId} ({opt.count} {opt.count === 1 ? 'order' : 'orders'})
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+
+            {/* Batch Priority Sort Selector */}
+            <div className="relative flex items-center w-full sm:w-auto">
+              <TrendingUp
+                size={13}
+                className={`absolute left-2.5 pointer-events-none ${
+                  batchSortBy !== 'newest' ? 'text-[var(--yellow)]' : 'text-[var(--text-dim)]'
+                }`}
+              />
+              <select
+                value={batchSortBy}
+                onChange={e => handleBatchSortChange(e.target.value as BatchSortMode)}
+                aria-label="Sort batches by priority level"
+                className={`w-full sm:w-auto pl-7 pr-6 py-1.5 rounded-lg bg-[var(--panel)] border text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none cursor-pointer ${
+                  batchSortBy !== 'newest'
+                    ? 'border-[var(--yellow)]/70'
+                    : 'border-[var(--steel-line)]'
+                }`}
+              >
+                <option value="urgent_first">Batch Sort: Urgent First</option>
+                <option value="normal_first">Batch Sort: Normal First</option>
+                <option value="backlog_first">Batch Sort: Backlog First</option>
+                <option value="newest">Batch Sort: Latest Runs</option>
+              </select>
+            </div>
+
             {/* Date Window Segmented Tabs */}
             <div className="flex items-center p-0.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[11px] font-mono max-w-full overflow-x-auto no-scrollbar">
               {([
@@ -1854,11 +2234,20 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
               <ArrowUpDown size={13} className="absolute left-2.5 text-[var(--text-dim)] pointer-events-none" />
               <select
                 value={sortBy}
-                onChange={e => setSortBy(e.target.value as typeof sortBy)}
+                onChange={e => {
+                  const val = e.target.value as typeof sortBy;
+                  setSortBy(val);
+                  if (val === 'priority_urgent') setBatchSortBy('urgent_first');
+                  else if (val === 'priority_normal') setBatchSortBy('normal_first');
+                  else if (val === 'priority_backlog') setBatchSortBy('backlog_first');
+                }}
                 aria-label="Sort orders"
                 className="w-full sm:w-auto pl-7 pr-6 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none cursor-pointer"
               >
                 <option value="newest">Newest First</option>
+                <option value="priority_urgent">Batch Priority: Urgent First</option>
+                <option value="priority_normal">Batch Priority: Normal First</option>
+                <option value="priority_backlog">Batch Priority: Backlog First</option>
                 <option value="highest_total">Highest Value</option>
                 <option value="highest_due">Highest Balance Due</option>
                 <option value="oldest">Oldest First</option>
@@ -1872,6 +2261,17 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             <span>
               Showing <strong className="text-[var(--text)]">{filteredTxns.length}</strong> of {transactions.length} orders
             </span>
+            {batchFilter !== 'all' && !batchFilter.startsWith('__PRIORITY_') && (
+              <button
+                type="button"
+                onClick={() => jumpToBatchHistory(batchFilter)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[10px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-500 hover:text-black transition cursor-pointer whitespace-nowrap shrink-0"
+                title="Inspect full raw material usage and timeline for this batch"
+              >
+                <History size={10} />
+                <span>Batch Dossier</span>
+              </button>
+            )}
             {hasActiveFilters && (
               <button
                 type="button"
@@ -2134,7 +2534,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           <div className="font-bold text-[var(--text)]">{t('no_orders_found')}</div>
           <div className="text-[11px]">
             {hasActiveFilters
-              ? 'No orders match the current search query, customer, or filter selection.'
+              ? 'No orders match the current search query, customer, batch ID, or filter selection.'
               : 'Book your first fan rod order from the POS Catalog to begin tracking dispatches and payments.'}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -2297,6 +2697,19 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                               <span className="shrink-0 font-medium tabular-nums">
                                 {parsedItems.length} {parsedItems.length === 1 ? 'item' : 'items'} ({txn.itemCount || 1} pcs)
                               </span>
+                              {(() => {
+                                const priority = batchMetadataMap.get(effectiveBatchId)?.priority || 'normal';
+                                const pMeta = BATCH_PRIORITY_META[priority];
+                                return (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border whitespace-nowrap shrink-0 ${pMeta.badgeClass}`}
+                                    title={`Batch ${effectiveBatchId} priority: ${pMeta.label}`}
+                                  >
+                                    <span>{pMeta.label}</span>
+                                    <span className="opacity-75">· {effectiveBatchId}</span>
+                                  </span>
+                                );
+                              })()}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2523,6 +2936,20 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                                 </button>
                               );
                             })()}
+
+                            {/* Print Batch Label (QR linked to Batch ID & Tracking Number) */}
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                setBatchLabelTxn(txn);
+                              }}
+                              className="px-2 py-1 rounded border border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-[var(--yellow)] hover:text-black font-bold text-[10px] uppercase transition cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
+                              title="Print Batch Label with QR code linked to Batch ID & Tracking Number"
+                            >
+                              <QrCode size={11} />
+                              <span>Print Batch Label</span>
+                            </button>
 
                             {/* Print / Export Icons Group */}
                             <div className="flex items-center border border-[var(--steel-line)] rounded bg-[var(--panel-raised)] overflow-hidden shrink-0">
@@ -2843,6 +3270,19 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         Pending
                       </span>
                     )}
+                    {(() => {
+                      const cardBatchId = resolveEffectiveBatchId(txn);
+                      const priority = batchMetadataMap.get(cardBatchId)?.priority || 'normal';
+                      const pMeta = BATCH_PRIORITY_META[priority];
+                      return (
+                        <span
+                          className={`txn-status-badge border ${pMeta.badgeClass}`}
+                          title={`Batch ${cardBatchId} priority: ${pMeta.label}`}
+                        >
+                          {pMeta.label} · {cardBatchId}
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   {/* Dispatch / Gate Pass Status Pill */}
@@ -2898,13 +3338,26 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         const cleanSizes = txn.sizes?.split(/[,;]/).map(s => s.trim()).filter(s => s && s !== '-' && s !== '—').join(', ');
                         const cleanColors = txn.colors?.split(/[,;]/).map(s => s.trim()).filter(s => s && s !== '-' && s !== '—').join(', ');
                         const specChips = [cleanSizes && `Size: ${cleanSizes}`, cleanColors && `Color: ${cleanColors}`].filter(Boolean);
-                        return specChips.length > 0 ? (
-                          <>
-                            <span>·</span>
-                            <span className="truncate">{specChips.join(' | ')}</span>
-                          </>
-                        ) : null;
-                      })()}
+                          return specChips.length > 0 ? (
+                            <>
+                              <span>·</span>
+                              <span className="truncate">{specChips.join(' | ')}</span>
+                            </>
+                          ) : null;
+                        })()}
+                      {txn.customerSignature && (
+                        <>
+                          <span>·</span>
+                          <button
+                            type="button"
+                            onClick={() => setInspectOrderTxn(txn)}
+                            className="text-emerald-600 dark:text-emerald-400 font-semibold hover:underline cursor-pointer"
+                            title="View customer signature on order details"
+                          >
+                            Signed
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -3063,6 +3516,20 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         </button>
                       );
                     })()}
+
+                    {/* Print Batch Label (QR linked to Batch ID & Tracking Number) */}
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        setBatchLabelTxn(txn);
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-[var(--yellow)] hover:text-black font-bold text-[10px] uppercase transition cursor-pointer whitespace-nowrap shrink-0"
+                      title="Print Batch Label with QR code linked to Batch ID & Tracking Number"
+                    >
+                      <QrCode size={12} />
+                      <span>Print Batch Label</span>
+                    </button>
 
                     {/* Docs Group */}
                     <div className="flex items-center border border-[var(--steel-line)] rounded-lg bg-[var(--panel-raised)] overflow-hidden shrink-0">
@@ -4090,6 +4557,15 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                             })()}
                             <button
                               type="button"
+                              onClick={() => setBatchLabelTxn(txn)}
+                              className="flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500/15 hover:bg-[var(--yellow)] hover:text-black border border-amber-500/45 text-[10px] font-bold text-amber-300 transition cursor-pointer whitespace-nowrap shrink-0"
+                              title="Print Batch Label with QR code linked to Batch ID & Tracking Number"
+                            >
+                              <QrCode size={11} />
+                              <span>Print Batch Label</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setSelectedPdfTxn(txn)}
                               className="flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[10px] text-[var(--text-dim)] hover:text-[var(--yellow)] transition cursor-pointer whitespace-nowrap shrink-0"
                               title="View Thermal / Invoice"
@@ -4460,6 +4936,13 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
         companyName={companyName}
         onClearSelection={() => setSelectedTxnIds(new Set())}
         onRemoveFromSelection={txnId => toggleSelectTxn(txnId)}
+      />
+
+      {/* QR Batch Label Preview & Print Modal */}
+      <BatchLabelModal
+        transaction={batchLabelTxn}
+        companyName={companyName}
+        onClose={() => setBatchLabelTxn(null)}
       />
     </div>
   );

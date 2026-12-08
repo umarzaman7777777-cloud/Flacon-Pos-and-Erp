@@ -18,6 +18,7 @@ import {
   Copy,
   CheckCheck,
   Ban,
+  PenTool,
 } from 'lucide-react';
 import { Transaction, AppLanguage, CustomerPayment } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
@@ -502,6 +503,28 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               </div>
             )}
           </div>
+
+          {transaction.customerSignature && (
+            <div className="p-4 rounded-xl border border-[var(--steel-line)] bg-[var(--panel-raised)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text)] flex items-center gap-1.5">
+                  <PenTool size={13} className="text-[var(--yellow)]" />
+                  <span>Customer / Receiver Digital Signature</span>
+                </span>
+                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  Signed at Checkout
+                </span>
+              </div>
+              <div className="rounded-lg border border-slate-300 bg-white p-2.5 flex items-center justify-center max-w-xs">
+                <img
+                  src={transaction.customerSignature}
+                  alt={`Signature for ${transaction.factory || 'customer'} on order #${transaction.id}`}
+                  referrerPolicy="no-referrer"
+                  className="max-h-24 w-auto object-contain"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Modal Footer Actions Bar */}

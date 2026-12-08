@@ -503,6 +503,15 @@ export const PrintPageSetupModal: React.FC<PrintPageSetupModalProps> = ({
                       className="accent-[var(--yellow)] rounded"
                     />
                   </label>
+                  <label className="flex items-center justify-between p-2.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] cursor-pointer sm:col-span-2">
+                    <span className="text-xs text-[var(--text)]">Order QR Code (Txn ID &amp; Details Link)</span>
+                    <input
+                      type="checkbox"
+                      checked={setup.includeQrCode ?? true}
+                      onChange={e => handleUpdate({ includeQrCode: e.target.checked })}
+                      className="accent-[var(--yellow)] rounded"
+                    />
+                  </label>
                 </div>
 
                 {/* Custom Footer Note */}

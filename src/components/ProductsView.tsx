@@ -19,12 +19,20 @@ import {
   Eye,
   X,
   Gauge,
-  Ruler
+  Ruler,
+  Camera,
+  Upload,
+  Image as ImageIcon
 } from 'lucide-react';
 import { Product, AppLanguage, RecipeItem, RawStockItem, RawSupplier, CartLine } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { fmt } from '../utils/helpers';
 import { deriveMaterialUnitRates, MaterialUnitRates } from '../utils/batchProfitability';
+import {
+  compressProductImageFile,
+  captureVideoFrameAsDataUrl,
+  estimateDataUrlKb
+} from '../utils/productImage';
 import { TouchRangeSlider } from './TouchRangeSlider';
 
 interface ProductsViewProps {
@@ -53,7 +61,17 @@ const STANDARD_READY_SIZES = ['R/6"', 'R/12"', 'R/18"', 'R/24"', 'R/30"', 'R/36"
 const STANDARD_WEIGHTS = ['0.45 kg', '0.65 kg', '0.85 kg', '1.15 kg', '1.50 kg', '1.85 kg', '2.45 kg'];
 const STANDARD_GAUGES = ['14 Gauge', '16 Gauge', '18 Gauge', '20 Gauge'];
 
-type CatalogSortKey = 'name' | 'price_asc' | 'price_desc' | 'capacity_desc' | 'margin_desc';
+type CatalogSortKey =
+  | 'name'
+  | 'category'
+  | 'size_asc'
+  | 'size_desc'
+  | 'weight_asc'
+  | 'weight_desc'
+  | 'price_asc'
+  | 'price_desc'
+  | 'capacity_desc'
+  | 'margin_desc';
 type FinishFilter = 'all' | 'painted' | 'raw';
 type BomFilter = 'all' | 'linked' | 'missing';
 type ViewMode = 'grid' | 'table';
@@ -121,6 +139,29 @@ function getSizeSortNumber(label: string): number {
   return match ? parseFloat(match[1]) : Number.MAX_SAFE_INTEGER;
 }
 
+function normalizeWeightSpec(rawWeight?: string): string | null {
+  const trimmed = (rawWeight || '').trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  const match = lower.match(/(\d+(?:\.\d+)?)/);
+  if (!match) return trimmed;
+  const num = parseFloat(match[1]);
+  if (!Number.isFinite(num) || num <= 0) return trimmed;
+  const kgVal = lower.includes('g') && !lower.includes('kg') ? num / 1000 : num;
+  const formatted = Number(kgVal.toFixed(2)).toString();
+  return `${formatted} kg`;
+}
+
+function getWeightSortNumber(rawWeight?: string): number {
+  const trimmed = (rawWeight || '').trim().toLowerCase();
+  if (!trimmed) return Number.MAX_SAFE_INTEGER;
+  const match = trimmed.match(/(\d+(?:\.\d+)?)/);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  const num = parseFloat(match[1]);
+  if (!Number.isFinite(num)) return Number.MAX_SAFE_INTEGER;
+  return trimmed.includes('g') && !trimmed.includes('kg') ? num / 1000 : num;
+}
+
 function getMaterialRate(matName: string, unit: 'kg' | 'pcs', rates: MaterialUnitRates): number {
   const lower = matName.toLowerCase();
   if (lower.includes('heavy')) return unit === 'kg' ? rates.heavyPipePerKg : rates.genericPcRate;
@@ -147,6 +188,51 @@ function estimateOverhead(p: Pick<Product, 'name' | 'size' | 'color' | 'cat'>): 
   return Math.round((isJobWork ? labour * 0.75 : labour + coating) + 2.5);
 }
 
+interface ProductThumbnailProps {
+  imageUrl?: string;
+  name: string;
+  sizeClass?: string;
+  roundedClass?: string;
+  iconSize?: number;
+}
+
+const ProductThumbnail: React.FC<ProductThumbnailProps> = ({
+  imageUrl,
+  name,
+  sizeClass = 'w-14 h-14',
+  roundedClass = 'rounded-lg',
+  iconSize = 20
+}) => {
+  const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+  }, [imageUrl]);
+
+  const trimmed = (imageUrl || '').trim();
+  const showImage = Boolean(trimmed) && !hasError;
+
+  return (
+    <div
+      className={`${sizeClass} ${roundedClass} shrink-0 overflow-hidden bg-[var(--panel-raised)] border border-[var(--steel-line)] flex items-center justify-center`}
+    >
+      {showImage ? (
+        <img
+          src={trimmed}
+          alt={`${name} thumbnail`}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setHasError(true)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <ImageIcon size={iconSize} className="text-[var(--text-dim)]/55" aria-hidden="true" />
+      )}
+    </div>
+  );
+};
+
 export const ProductsView: React.FC<ProductsViewProps> = ({
   products,
   activeCat,
@@ -169,6 +255,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [localCat, setLocalCat] = useState<string>(activeCat || 'All');
   const [searchTerm, setSearchTerm] = useState('');
   const [sizeFilter, setSizeFilter] = useState<string>('all');
+  const [weightFilter, setWeightFilter] = useState<string>('all');
   const [finishFilter, setFinishFilter] = useState<FinishFilter>('all');
   const [bomFilter, setBomFilter] = useState<BomFilter>('all');
   const [sortBy, setSortBy] = useState<CatalogSortKey>('name');
@@ -205,14 +292,69 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [weight, setWeight] = useState('0.85 kg');
   const [gauge, setGauge] = useState('16 Gauge');
   const [recipe, setRecipe] = useState<RecipeItem[]>([]);
+  const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [isProcessingImage, setIsProcessingImage] = useState(false);
+  const [isCameraActive, setIsCameraActive] = useState(false);
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const cameraFileInputRef = useRef<HTMLInputElement>(null);
+  const galleryFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Preserved legacy stock fields
+  // Preserved legacy stock & blueprint fields
   const [legacyPreservedStock, setLegacyPreservedStock] = useState<number | undefined>(undefined);
   const [legacyReorderLevel, setLegacyReorderLevel] = useState<number>(5);
+  const [legacyBlueprintSpecs, setLegacyBlueprintSpecs] = useState<Product['blueprintSpecs']>(undefined);
 
   const effectiveCat = activeCat !== undefined ? activeCat : localCat;
   const isUr = language === 'ur';
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
+
+  const stopCamera = () => {
+    const activeStream = cameraStreamRef.current;
+    if (activeStream) {
+      activeStream.getTracks().forEach(track => {
+        try {
+          track.stop();
+        } catch {
+          // ignore track cleanup error
+        }
+      });
+      cameraStreamRef.current = null;
+    }
+    setCameraStream(null);
+    setIsCameraActive(false);
+  };
+
+  const closeProductModal = () => {
+    stopCamera();
+    setModalOpen(false);
+  };
+
+  useEffect(() => {
+    if (!isCameraActive || !cameraStream || !videoRef.current) return;
+    const videoEl = videoRef.current;
+    videoEl.srcObject = cameraStream;
+    videoEl.play().catch(() => {
+      // Autoplay handled silently if browser awaits user gesture
+    });
+  }, [isCameraActive, cameraStream]);
+
+  useEffect(() => {
+    return () => {
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach(track => {
+          try {
+            track.stop();
+          } catch {
+            // ignore cleanup errors on unmount
+          }
+        });
+        cameraStreamRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -396,6 +538,26 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       .map(([label, count]) => ({ label, count }));
   }, [products, effectiveCat, sizeFilter]);
 
+  // Distinct normalized rod weight options for quick weight chip/dropdown filtering
+  const weightFilterOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of products) {
+      if (!matchesCategory(p.cat, effectiveCat)) continue;
+      const w = normalizeWeightSpec(p.weight);
+      if (!w) continue;
+      counts.set(w, (counts.get(w) || 0) + 1);
+    }
+    if (weightFilter !== 'all' && !counts.has(weightFilter)) {
+      counts.set(weightFilter, 0);
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => {
+        const diff = getWeightSortNumber(a) - getWeightSortNumber(b);
+        return diff !== 0 ? diff : a.localeCompare(b);
+      })
+      .map(([label, count]) => ({ label, count }));
+  }, [products, effectiveCat, weightFilter]);
+
   const computeAnalytics = useMemo(() => {
     const map = new Map<number, ProductAnalytics>();
 
@@ -500,6 +662,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         if (prodDim !== sizeFilter) return false;
       }
 
+      if (weightFilter !== 'all') {
+        const prodWeight = normalizeWeightSpec(p.weight);
+        if (prodWeight !== weightFilter) return false;
+      }
+
       const rawColor = isRawFinish(p.color);
       if (finishFilter === 'raw' && !rawColor) return false;
       if (finishFilter === 'painted' && rawColor) return false;
@@ -521,6 +688,34 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       const aStats = computeAnalytics.get(a.id);
       const bStats = computeAnalytics.get(b.id);
       switch (sortBy) {
+        case 'category': {
+          const catDiff = (a.cat || 'Rod (Ceiling)').localeCompare(b.cat || 'Rod (Ceiling)');
+          return catDiff !== 0 ? catDiff : a.name.localeCompare(b.name);
+        }
+        case 'size_asc': {
+          const aVal = a.size ? getSizeSortNumber(a.size) : Number.MAX_SAFE_INTEGER;
+          const bVal = b.size ? getSizeSortNumber(b.size) : Number.MAX_SAFE_INTEGER;
+          return aVal !== bVal ? aVal - bVal : a.name.localeCompare(b.name);
+        }
+        case 'size_desc': {
+          const aRaw = a.size ? getSizeSortNumber(a.size) : -1;
+          const bRaw = b.size ? getSizeSortNumber(b.size) : -1;
+          const aVal = aRaw === Number.MAX_SAFE_INTEGER ? -1 : aRaw;
+          const bVal = bRaw === Number.MAX_SAFE_INTEGER ? -1 : bRaw;
+          return bVal !== aVal ? bVal - aVal : a.name.localeCompare(b.name);
+        }
+        case 'weight_asc': {
+          const aVal = getWeightSortNumber(a.weight);
+          const bVal = getWeightSortNumber(b.weight);
+          return aVal !== bVal ? aVal - bVal : a.name.localeCompare(b.name);
+        }
+        case 'weight_desc': {
+          const aRaw = getWeightSortNumber(a.weight);
+          const bRaw = getWeightSortNumber(b.weight);
+          const aVal = aRaw === Number.MAX_SAFE_INTEGER ? -1 : aRaw;
+          const bVal = bRaw === Number.MAX_SAFE_INTEGER ? -1 : bRaw;
+          return bVal !== aVal ? bVal - aVal : a.name.localeCompare(b.name);
+        }
         case 'price_asc':
           return (a.price || 0) - (b.price || 0);
         case 'price_desc':
@@ -536,7 +731,25 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     });
 
     return list;
-  }, [products, effectiveCat, sizeFilter, finishFilter, bomFilter, searchTerm, sortBy, computeAnalytics]);
+  }, [products, effectiveCat, sizeFilter, weightFilter, finishFilter, bomFilter, searchTerm, sortBy, computeAnalytics]);
+
+  const hasActiveFilters = Boolean(
+    searchTerm ||
+      effectiveCat !== 'All' ||
+      sizeFilter !== 'all' ||
+      weightFilter !== 'all' ||
+      finishFilter !== 'all' ||
+      bomFilter !== 'all'
+  );
+
+  const resetAllFilters = () => {
+    setSearchTerm('');
+    handleCategoryChange('All');
+    setSizeFilter('all');
+    setWeightFilter('all');
+    setFinishFilter('all');
+    setBomFilter('all');
+  };
 
   // Aggregate Catalog KPI Summary (over filtered products)
   const catalogKpis = useMemo(() => {
@@ -639,6 +852,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   };
 
   const handleOpenAdd = () => {
+    stopCamera();
     setEditingId(null);
     setName('');
     setPrice('');
@@ -648,8 +862,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setSize('R/18"');
     setWeight('0.85 kg');
     setGauge('16 Gauge');
+    setImageUrl(undefined);
+    setImageError(null);
     setLegacyPreservedStock(undefined);
     setLegacyReorderLevel(5);
+    setLegacyBlueprintSpecs(undefined);
 
     const pipeMat = availableRawMaterials.find(m => m.name.toLowerCase().includes('pipe')) || availableRawMaterials[0];
     const fittingMat = availableRawMaterials.find(
@@ -674,6 +891,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
   const handleOpenEdit = (p: Product, e: React.MouseEvent) => {
     e.stopPropagation();
+    stopCamera();
     setEditingId(p.id);
     setName(p.name);
     setPrice(String(p.price));
@@ -682,14 +900,23 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setSize(p.size || 'R/18"');
     setWeight(p.weight || '0.85 kg');
     setGauge(p.gauge || '16 Gauge');
+    setImageUrl(p.imageUrl);
+    setImageError(null);
     setLegacyPreservedStock(p.stock);
     setLegacyReorderLevel(p.reorderLevel ?? 5);
+    setLegacyBlueprintSpecs(p.blueprintSpecs);
     setRecipe(p.recipe ? p.recipe.map(r => ({ ...r })) : []);
     setModalOpen(true);
   };
 
+  const handleOpenEditWithCamera = (p: Product, e: React.MouseEvent) => {
+    handleOpenEdit(p, e);
+    void handleStartLiveCamera();
+  };
+
   const handleOpenClone = (p: Product, e: React.MouseEvent) => {
     e.stopPropagation();
+    stopCamera();
     setEditingId(null); // New product ID on save
     setName(`${p.name}-Copy`);
     setPrice(String(p.price));
@@ -698,10 +925,73 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     setSize(p.size || 'R/18"');
     setWeight(p.weight || '0.85 kg');
     setGauge(p.gauge || '16 Gauge');
+    setImageUrl(p.imageUrl);
+    setImageError(null);
     setLegacyPreservedStock(undefined);
     setLegacyReorderLevel(p.reorderLevel ?? 5);
+    setLegacyBlueprintSpecs(p.blueprintSpecs);
     setRecipe(p.recipe ? p.recipe.map(r => ({ ...r })) : []);
     setModalOpen(true);
+  };
+
+  const handleProductImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setImageError(null);
+    setIsProcessingImage(true);
+    try {
+      const compressed = await compressProductImageFile(file);
+      stopCamera();
+      setImageUrl(compressed);
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : 'Unable to process image.');
+    } finally {
+      setIsProcessingImage(false);
+    }
+  };
+
+  const handleStartLiveCamera = async () => {
+    setImageError(null);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setImageError('Live webcam is unavailable here. Use "Take Photo" or "Upload Image" instead.');
+      return;
+    }
+
+    stopCamera();
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 960 }, height: { ideal: 960 } },
+          audio: false
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+      cameraStreamRef.current = stream;
+      setCameraStream(stream);
+      setIsCameraActive(true);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === 'NotAllowedError'
+          ? 'Camera permission was denied. Allow camera access or use "Upload Image" instead.'
+          : 'Could not open live camera. Use "Take Photo" or "Upload Image" instead.';
+      setImageError(msg);
+    }
+  };
+
+  const handleCaptureCameraFrame = () => {
+    if (!videoRef.current) return;
+    setImageError(null);
+    try {
+      const captured = captureVideoFrameAsDataUrl(videoRef.current);
+      setImageUrl(captured);
+      stopCamera();
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : 'Failed to capture camera frame.');
+    }
   };
 
   const handleOpenQuickOrder = (p: Product, e: React.MouseEvent) => {
@@ -796,11 +1086,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       gauge: gauge.trim(),
       stock: legacyPreservedStock,
       reorderLevel: legacyReorderLevel,
-      recipe: cleanedRecipe
+      recipe: cleanedRecipe,
+      blueprintSpecs: legacyBlueprintSpecs,
+      imageUrl: imageUrl || undefined
     };
 
     onSaveProduct(prod, editingId || undefined);
-    setModalOpen(false);
+    closeProductModal();
   };
 
   const handleExportCatalogCsv = () => {
@@ -1087,9 +1379,50 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           </div>
         )}
 
-        {/* Search + Finish + BOM + Sort Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-          <div className="relative sm:col-span-5">
+        {/* Weight Filter Chips */}
+        {weightFilterOptions.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[11px] font-mono text-[var(--text-dim)] flex items-center gap-1 mr-1 whitespace-nowrap shrink-0">
+              <Scale size={12} />
+              <span>Weight:</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setWeightFilter('all')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                weightFilter === 'all'
+                  ? 'bg-[var(--yellow)] text-black font-bold'
+                  : 'bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)]'
+              }`}
+            >
+              All Weights
+            </button>
+            {weightFilterOptions.map(opt => {
+              const isActive = weightFilter === opt.label;
+              return (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => setWeightFilter(prev => (prev === opt.label ? 'all' : opt.label))}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                    isActive
+                      ? 'bg-[var(--yellow)] text-black font-bold'
+                      : 'bg-[var(--panel-raised)] text-[var(--text-dim)] hover:text-[var(--text)] border border-[var(--steel-line)]'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span className={`tabular-nums text-[10px] ${isActive ? 'opacity-80 font-bold' : 'opacity-65'}`}>
+                    ({opt.count})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Search + Category + Size + Weight + Finish + BOM + Sort Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2 items-center">
+          <div className="relative sm:col-span-2 lg:col-span-4">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
             <input
               ref={searchInputRef}
@@ -1101,7 +1434,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   setSearchTerm('');
                 }
               }}
-              placeholder="Search name, size (18&quot;), colour, gauge... (Press /)"
+              placeholder="Search name, size (18&quot;), weight, colour... (/)"
               className="w-full pl-9 pr-12 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] placeholder:text-[var(--text-dim)] focus:border-[var(--yellow)] focus:outline-none"
             />
             {searchTerm ? (
@@ -1120,58 +1453,108 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             )}
           </div>
 
-          <div className="sm:col-span-2">
+          <div className="lg:col-span-2">
             <select
-              value={finishFilter}
-              onChange={e => setFinishFilter(e.target.value as FinishFilter)}
+              aria-label="Filter by category"
+              value={effectiveCat}
+              onChange={e => handleCategoryChange(e.target.value)}
               className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
             >
-              <option value="all">All Finishes</option>
-              <option value="painted">Painted / Coated</option>
-              <option value="raw">Raw / Unpainted</option>
+              {categoryTabs.map(tab => (
+                <option key={tab.key} value={tab.key}>
+                  {tab.key === 'All' ? `All Categories (${tab.count})` : `${tab.label} (${tab.count})`}
+                </option>
+              ))}
             </select>
           </div>
 
-          <div className="sm:col-span-2">
+          <div className="lg:col-span-2">
             <select
-              value={bomFilter}
-              onChange={e => setBomFilter(e.target.value as BomFilter)}
+              aria-label="Filter by size"
+              value={sizeFilter}
+              onChange={e => setSizeFilter(e.target.value)}
               className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
             >
-              <option value="all">All BOM Status</option>
-              <option value="linked">Linked BOM Only</option>
-              <option value="missing">Missing BOM</option>
+              <option value="all">All Sizes</option>
+              {sizeFilterOptions.map(opt => (
+                <option key={opt.label} value={opt.label}>
+                  Size: {opt.label} ({opt.count})
+                </option>
+              ))}
             </select>
           </div>
 
-          <div className="sm:col-span-3">
+          <div className="lg:col-span-2">
             <select
+              aria-label="Filter by weight"
+              value={weightFilter}
+              onChange={e => setWeightFilter(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+            >
+              <option value="all">All Weights</option>
+              {weightFilterOptions.map(opt => (
+                <option key={opt.label} value={opt.label}>
+                  Weight: {opt.label} ({opt.count})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-2">
+            <select
+              aria-label="Sort products"
               value={sortBy}
               onChange={e => setSortBy(e.target.value as CatalogSortKey)}
               className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
             >
-              <option value="name">Sort: Model Name (A–Z)</option>
+              <option value="name">Sort: Name (A–Z)</option>
+              <option value="category">Sort: Category (A–Z)</option>
+              <option value="size_asc">Sort: Size (Small → Large)</option>
+              <option value="size_desc">Sort: Size (Large → Small)</option>
+              <option value="weight_asc">Sort: Weight (Light → Heavy)</option>
+              <option value="weight_desc">Sort: Weight (Heavy → Light)</option>
               <option value="price_asc">Sort: Price (Low → High)</option>
               <option value="price_desc">Sort: Price (High → Low)</option>
               <option value="margin_desc">Sort: Best Margin (%)</option>
               <option value="capacity_desc">Sort: Highest Capacity</option>
             </select>
           </div>
+
+          <div className="lg:col-span-6">
+            <select
+              aria-label="Filter by finish"
+              value={finishFilter}
+              onChange={e => setFinishFilter(e.target.value as FinishFilter)}
+              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+            >
+              <option value="all">Finish: All Finishes</option>
+              <option value="painted">Finish: Painted / Coated</option>
+              <option value="raw">Finish: Raw / Unpainted</option>
+            </select>
+          </div>
+
+          <div className="lg:col-span-6">
+            <select
+              aria-label="Filter by BOM status"
+              value={bomFilter}
+              onChange={e => setBomFilter(e.target.value as BomFilter)}
+              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+            >
+              <option value="all">BOM: All Status</option>
+              <option value="linked">BOM: Linked Only</option>
+              <option value="missing">BOM: Missing Only</option>
+            </select>
+          </div>
         </div>
 
         {/* Active POS Cart & Quick Filter Strip */}
-        {(cartSummary.qty > 0 || searchTerm || sizeFilter !== 'all' || finishFilter !== 'all' || bomFilter !== 'all') && (
+        {(cartSummary.qty > 0 || hasActiveFilters) && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--steel-line)]/50 text-[11px] font-mono">
             <div className="flex items-center gap-2 flex-wrap">
-              {(searchTerm || sizeFilter !== 'all' || finishFilter !== 'all' || bomFilter !== 'all') && (
+              {hasActiveFilters && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setSearchTerm('');
-                    setSizeFilter('all');
-                    setFinishFilter('all');
-                    setBomFilter('all');
-                  }}
+                  onClick={resetAllFilters}
                   className="px-2 py-1 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] hover:border-[var(--yellow)] flex items-center gap-1 cursor-pointer transition"
                 >
                   <X size={11} />
@@ -1213,20 +1596,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               No rod models match the current filter
             </h3>
             <p className="text-xs font-mono text-[var(--text-dim)] mt-1">
-              Clear active search or finish filters, or create a new fan rod model with raw BOM deductions.
+              Clear active search or category/size/weight filters, or create a new fan rod model with raw BOM deductions.
             </p>
           </div>
           <div className="flex items-center justify-center gap-2">
-            {(searchTerm || sizeFilter !== 'all' || finishFilter !== 'all' || bomFilter !== 'all' || effectiveCat !== 'All') && (
+            {hasActiveFilters && (
               <button
                 type="button"
-                onClick={() => {
-                  setSearchTerm('');
-                  setSizeFilter('all');
-                  setFinishFilter('all');
-                  setBomFilter('all');
-                  handleCategoryChange('All');
-                }}
+                onClick={resetAllFilters}
                 className="px-3.5 py-2 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs font-mono font-semibold text-[var(--text)] hover:border-[var(--yellow)] cursor-pointer"
               >
                 Reset Filters
@@ -1298,6 +1675,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={e => handleOpenEditWithCamera(p, e)}
+                      className="p-1.5 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] hover:border-[var(--yellow)] transition cursor-pointer"
+                      title="Capture product photo with device camera"
+                    >
+                      <Camera size={12} />
+                    </button>
+                    <button
+                      type="button"
                       onClick={e => handleOpenEdit(p, e)}
                       className="p-1.5 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] hover:border-[var(--yellow)] transition cursor-pointer"
                       title="Edit Model & Recipe"
@@ -1318,26 +1703,35 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   </div>
                 </div>
 
-                {/* Main Spec & Title */}
-                <div className="my-2.5 space-y-1.5 flex-1">
-                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)]">
-                    <span className="truncate">{p.cat || 'Rod (Ceiling)'}</span>
-                    {exceedsCap && (
-                      <span className="text-[var(--red)] font-bold whitespace-nowrap shrink-0">
-                        Exceeds Raw Cap
-                      </span>
-                    )}
-                  </div>
-                  <h4 className="font-semibold text-sm text-[var(--text)] leading-snug line-clamp-2">
-                    {p.name}
-                  </h4>
+                {/* Main Thumbnail, Spec & Title */}
+                <div className="my-2.5 flex items-start gap-3 flex-1 min-w-0">
+                  <ProductThumbnail
+                    imageUrl={p.imageUrl}
+                    name={p.name}
+                    sizeClass="w-16 h-16"
+                    roundedClass="rounded-lg"
+                    iconSize={20}
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)]">
+                      <span className="truncate">{p.cat || 'Rod (Ceiling)'}</span>
+                      {exceedsCap && (
+                        <span className="text-[var(--red)] font-bold whitespace-nowrap shrink-0">
+                          Exceeds Raw Cap
+                        </span>
+                      )}
+                    </div>
+                    <h4 className="font-semibold text-sm text-[var(--text)] leading-snug line-clamp-2">
+                      {p.name}
+                    </h4>
 
-                  {/* Clean Unboxed Technical Metadata */}
-                  <div className="text-[11px] font-mono text-[var(--text-dim)] tabular-nums leading-relaxed">
-                    <span>{stats?.isRawColor ? 'Raw / Unpainted' : p.color}</span>
-                    {p.size && <span> · {p.size}</span>}
-                    {p.weight && <span> · {p.weight}</span>}
-                    {p.gauge && <span> · {p.gauge}</span>}
+                    {/* Clean Unboxed Technical Metadata */}
+                    <div className="text-[11px] font-mono text-[var(--text-dim)] tabular-nums leading-relaxed">
+                      <span>{stats?.isRawColor ? 'Raw / Unpainted' : p.color}</span>
+                      {p.size && <span> · {p.size}</span>}
+                      {p.weight && <span> · {p.weight}</span>}
+                      {p.gauge && <span> · {p.gauge}</span>}
+                    </div>
                   </div>
                 </div>
 
@@ -1459,37 +1853,50 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       }`}
                     >
                       <td className="py-2.5 px-3" data-label="Model / Category" data-card-role="primary">
-                        <div className="font-sans font-semibold text-xs text-[var(--text)]">{p.name}</div>
-                        <div className="text-[10px] text-[var(--text-dim)] flex items-center gap-2 flex-wrap mt-0.5">
-                          <span>{p.cat || 'Rod (Ceiling)'}</span>
-                          {inCartQty > 0 && (
-                            <span
-                              className="inline-flex items-center gap-1 bg-[var(--panel-raised)] border border-[var(--green)]/40 rounded px-1 py-0.5 tabular-nums"
-                              onClick={e => e.stopPropagation()}
-                            >
-                              {onUpdateCartQty && (
-                                <button
-                                  type="button"
-                                  onClick={() => onUpdateCartQty(p.id, -tapAddQty, p.color || null, p.size || null)}
-                                  className="hover:text-[var(--text)] cursor-pointer"
-                                  title={`-${tapAddQty}`}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ProductThumbnail
+                            imageUrl={p.imageUrl}
+                            name={p.name}
+                            sizeClass="w-10 h-10"
+                            roundedClass="rounded-lg"
+                            iconSize={16}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-sans font-semibold text-xs text-[var(--text)] truncate">
+                              {p.name}
+                            </div>
+                            <div className="text-[10px] text-[var(--text-dim)] flex items-center gap-2 flex-wrap mt-0.5">
+                              <span>{p.cat || 'Rod (Ceiling)'}</span>
+                              {inCartQty > 0 && (
+                                <span
+                                  className="inline-flex items-center gap-1 bg-[var(--panel-raised)] border border-[var(--green)]/40 rounded px-1 py-0.5 tabular-nums"
+                                  onClick={e => e.stopPropagation()}
                                 >
-                                  <Minus size={10} />
-                                </button>
+                                  {onUpdateCartQty && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onUpdateCartQty(p.id, -tapAddQty, p.color || null, p.size || null)}
+                                      className="hover:text-[var(--text)] cursor-pointer"
+                                      title={`-${tapAddQty}`}
+                                    >
+                                      <Minus size={10} />
+                                    </button>
+                                  )}
+                                  <span className="text-[var(--green)] font-bold">
+                                    In Cart: {inCartQty}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => onAddToCart(p, undefined, undefined, tapAddQty)}
+                                    className="hover:text-[var(--yellow)] cursor-pointer"
+                                    title={`+${tapAddQty}`}
+                                  >
+                                    <Plus size={10} />
+                                  </button>
+                                </span>
                               )}
-                              <span className="text-[var(--green)] font-bold">
-                                In Cart: {inCartQty}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => onAddToCart(p, undefined, undefined, tapAddQty)}
-                                className="hover:text-[var(--yellow)] cursor-pointer"
-                                title={`+${tapAddQty}`}
-                              >
-                                <Plus size={10} />
-                              </button>
-                            </span>
-                          )}
+                            </div>
+                          </div>
                         </div>
                       </td>
 
@@ -1568,6 +1975,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           </button>
                           <button
                             type="button"
+                            onClick={e => handleOpenEditWithCamera(p, e)}
+                            className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] cursor-pointer"
+                            title="Capture product photo with device camera"
+                          >
+                            <Camera size={12} />
+                          </button>
+                          <button
+                            type="button"
                             onClick={e => handleOpenEdit(p, e)}
                             className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] cursor-pointer"
                             title="Edit model"
@@ -1615,7 +2030,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeProductModal}
                 className="p-1.5 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--panel-raised)] transition cursor-pointer"
               >
                 <X size={16} />
@@ -1624,6 +2039,135 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
             {/* Modal Scrollable Body */}
             <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4 font-mono text-xs overflow-y-auto overscroll-y-contain flex-1 min-h-0">
+              {/* Product Photo & Camera Capture */}
+              <div className="rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] p-3 space-y-3">
+                <div className="flex items-start gap-3">
+                  <ProductThumbnail
+                    imageUrl={imageUrl}
+                    name={name || 'Product preview'}
+                    sizeClass="w-20 h-20"
+                    roundedClass="rounded-xl"
+                    iconSize={24}
+                  />
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text)]">
+                        Product Photo
+                      </span>
+                      {imageUrl ? (
+                        <span className="text-[10px] text-[var(--text-dim)] tabular-nums">
+                          ~{estimateDataUrlKb(imageUrl)} KB JPEG
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-[var(--text-dim)]">
+                          Optional catalog thumbnail
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => (isCameraActive ? stopCamera() : handleStartLiveCamera())}
+                        disabled={isProcessingImage}
+                        className="px-2.5 py-2 rounded-lg bg-[var(--yellow)] text-black font-bold text-[11px] hover:opacity-90 transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      >
+                        <Camera size={13} />
+                        <span>{isCameraActive ? 'Close Camera' : 'Live Camera'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => cameraFileInputRef.current?.click()}
+                        disabled={isProcessingImage}
+                        className="px-2.5 py-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text)] hover:border-[var(--yellow)] text-[11px] font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      >
+                        <Camera size={13} />
+                        <span>Take Photo</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => galleryFileInputRef.current?.click()}
+                        disabled={isProcessingImage}
+                        className="px-2.5 py-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text)] hover:border-[var(--yellow)] text-[11px] font-semibold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      >
+                        <Upload size={13} />
+                        <span>{isProcessingImage ? 'Processing…' : 'Upload'}</span>
+                      </button>
+
+                      {imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImageUrl(undefined);
+                            setImageError(null);
+                          }}
+                          className="px-2.5 py-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--red)] hover:border-[var(--red)] text-[11px] font-semibold transition flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Trash2 size={12} />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <input
+                      ref={cameraFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handleProductImageFileChange}
+                      className="hidden"
+                    />
+                    <input
+                      ref={galleryFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleProductImageFileChange}
+                      className="hidden"
+                    />
+                  </div>
+                </div>
+
+                {isCameraActive && (
+                  <div className="space-y-2 pt-2 border-t border-[var(--steel-line)]">
+                    <div className="relative w-full aspect-video max-h-56 rounded-xl overflow-hidden bg-black border border-[var(--steel-line)]">
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={stopCamera}
+                        className="px-3 py-1.5 rounded-lg border border-[var(--steel-line)] text-[11px] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCaptureCameraFrame}
+                        className="px-3.5 py-1.5 rounded-lg bg-[var(--yellow)] text-black font-bold text-[11px] uppercase flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Camera size={13} />
+                        <span>Capture Photo</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {imageError && (
+                  <div className="text-[11px] text-[var(--red)] flex items-center gap-1.5 pt-1">
+                    <AlertTriangle size={12} className="shrink-0" />
+                    <span>{imageError}</span>
+                  </div>
+                )}
+              </div>
+
               {/* Product Name & Auto-Suggest */}
               <div>
                 <div className="flex items-center justify-between mb-1">
@@ -2017,7 +2561,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               <div className="flex gap-3 pt-3 border-t border-[var(--steel-line)] shrink-0">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={closeProductModal}
                   className="flex-1 py-2.5 rounded-xl border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
                 >
                   {t('cancel')}
@@ -2045,17 +2589,28 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             onClick={e => e.stopPropagation()}
             className="w-full max-w-lg max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl"
           >
-            <div className="p-4 border-b border-[var(--steel-line)] flex items-start justify-between bg-[var(--panel-raised)]/50">
-              <div>
-                <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
-                  BOM Breakdown & Unit Economics
-                </div>
-                <h3 className="font-serif font-black text-lg text-[var(--text)] mt-0.5">
-                  {bomInspectProduct.name}
-                </h3>
-                <div className="text-[11px] text-[var(--text-dim)] mt-0.5 tabular-nums">
-                  {bomInspectProduct.cat} · {bomInspectProduct.size || '—'} ·{' '}
-                  {bomInspectProduct.weight || '—'} · {bomInspectProduct.gauge || 'Standard Gauge'}
+            <div className="p-4 border-b border-[var(--steel-line)] flex items-start justify-between gap-3 bg-[var(--panel-raised)]/50">
+              <div className="flex items-start gap-3 min-w-0">
+                {bomInspectProduct.imageUrl && (
+                  <ProductThumbnail
+                    imageUrl={bomInspectProduct.imageUrl}
+                    name={bomInspectProduct.name}
+                    sizeClass="w-12 h-12"
+                    roundedClass="rounded-xl"
+                    iconSize={18}
+                  />
+                )}
+                <div className="min-w-0">
+                  <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+                    BOM Breakdown & Unit Economics
+                  </div>
+                  <h3 className="font-serif font-black text-lg text-[var(--text)] mt-0.5 truncate">
+                    {bomInspectProduct.name}
+                  </h3>
+                  <div className="text-[11px] text-[var(--text-dim)] mt-0.5 tabular-nums">
+                    {bomInspectProduct.cat} · {bomInspectProduct.size || '—'} ·{' '}
+                    {bomInspectProduct.weight || '—'} · {bomInspectProduct.gauge || 'Standard Gauge'}
+                  </div>
                 </div>
               </div>
               <button
@@ -2175,9 +2730,19 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             {/* Header */}
             <div className="flex items-start justify-between border-b border-[var(--steel-line)] pb-3">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)] shrink-0">
-                  <ShoppingCart size={20} />
-                </div>
+                {quantityModalProduct.imageUrl ? (
+                  <ProductThumbnail
+                    imageUrl={quantityModalProduct.imageUrl}
+                    name={quantityModalProduct.name}
+                    sizeClass="w-11 h-11"
+                    roundedClass="rounded-xl"
+                    iconSize={18}
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-xl bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)] shrink-0">
+                    <ShoppingCart size={20} />
+                  </div>
+                )}
                 <div className="min-w-0">
                   <h3 className="font-serif font-black text-base text-[var(--text)] line-clamp-1">
                     {quantityModalProduct.name}

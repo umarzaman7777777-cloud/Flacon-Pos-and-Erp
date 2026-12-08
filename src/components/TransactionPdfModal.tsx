@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Printer,
@@ -31,6 +31,9 @@ import { shareExportFile } from '../utils/universalDownloader';
 import { GatePassViewerModal } from './GatePassViewerModal';
 import { PrintPageSetupModal } from './PrintPageSetupModal';
 import { getEffectivePageSetup, PAPER_SIZE_SPECS } from '../utils/printSetupHelper';
+import { buildOrderDetailsUrl, getQrVectorData } from '../utils/qrCodeHelper';
+import { getSavedSignatureAssets, subscribeToSignatureAssets } from '../utils/signatureStore';
+import { getSavedExportConfig } from '../utils/exportSettingsHelper';
 
 interface TransactionPdfModalProps {
   transaction: Transaction | null;
@@ -61,18 +64,31 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
   const [isPageSetupOpen, setIsPageSetupOpen] = useState(false);
   const [isSharingPdf, setIsSharingPdf] = useState(false);
   const [sharePdfSuccess, setSharePdfSuccess] = useState(false);
+  const [signatureAssets, setSignatureAssets] = useState(() => getSavedSignatureAssets());
+
+  useEffect(() => {
+    setSignatureAssets(getSavedSignatureAssets());
+    return subscribeToSignatureAssets(assets => setSignatureAssets(assets));
+  }, []);
 
   if (!transaction) return null;
 
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
+  const exportConfig = getSavedExportConfig();
 
   const relevantPayments = customerPayments.filter(p => p.txnId === transaction.id);
   const paymentsSum = relevantPayments.reduce((s, p) => s + p.amount, 0);
-  const totalPaid = paymentsSum + (transaction.paid ? transaction.total : 0);
+  const totalPaid = transaction.paid
+    ? Math.max(paymentsSum, transaction.total)
+    : Math.min(paymentsSum, transaction.total);
   const dueAmount = Math.max(0, transaction.total - totalPaid);
   const isPaid = dueAmount <= 0;
   const isPartial = totalPaid > 0 && dueAmount > 0;
   const items = parseTransactionItems(transaction);
+  const showQrPreview =
+    pageSetup.includeQrCode !== false && exportConfig.showQrCode !== false;
+  const orderQrUrl = buildOrderDetailsUrl(transaction.id);
+  const qrVector = showQrPreview ? getQrVectorData(orderQrUrl, 2) : null;
 
   const handleShareInvoice = async (targetFormat: 'jpg' | 'pdf' = 'jpg') => {
     try {
@@ -82,7 +98,9 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
           transaction,
           customerPayments,
           companyName,
-          pageSetup
+          pageSetup,
+          signatureUrl: signatureAssets.signatureUrl,
+          stampUrl: signatureAssets.stampUrl
         });
         if (res?.blob) {
           await shareExportFile({
@@ -101,7 +119,9 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
         const dataUrl = await exportSingleTransactionJPG({
           transaction,
           customerPayments,
-          companyName
+          companyName,
+          signatureUrl: signatureAssets.signatureUrl,
+          stampUrl: signatureAssets.stampUrl
         });
         const cleanCustomer = (transaction.factory || 'WalkIn').replace(/[^a-zA-Z0-9_-]/g, '_');
         const fileName = `Invoice_${transaction.id}_${cleanCustomer}.jpg`;
@@ -130,7 +150,9 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
         transaction,
         customerPayments,
         companyName,
-        pageSetup
+        pageSetup,
+        signatureUrl: signatureAssets.signatureUrl,
+        stampUrl: signatureAssets.stampUrl
       });
       setPdfSuccess(true);
       setTimeout(() => setPdfSuccess(false), 2500);
@@ -147,7 +169,9 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
       await exportSingleTransactionJPG({
         transaction,
         customerPayments,
-        companyName
+        companyName,
+        signatureUrl: signatureAssets.signatureUrl,
+        stampUrl: signatureAssets.stampUrl
       });
       setJpgSuccess(true);
       setTimeout(() => setJpgSuccess(false), 2500);
@@ -163,7 +187,9 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
       transaction,
       customerPayments,
       companyName,
-      pageSetup
+      pageSetup,
+      signatureUrl: signatureAssets.signatureUrl,
+      stampUrl: signatureAssets.stampUrl
     });
   };
 
@@ -172,7 +198,9 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
       transaction,
       customerPayments,
       companyName,
-      pageSetup
+      pageSetup,
+      signatureUrl: signatureAssets.signatureUrl,
+      stampUrl: signatureAssets.stampUrl
     });
   };
 
@@ -626,19 +654,60 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
               </div>
             </div>
 
-            {/* Authorized Signatures & Seal */}
-            <div className="border-t border-[var(--steel-line)] pt-6 grid grid-cols-3 gap-4 text-center text-[10px] text-[var(--text-dim)]">
-              <div>
-                <div className="border-b border-dashed border-[var(--steel-line)] pb-8" />
-                <div className="pt-2 font-bold uppercase">Prepared By (Counter)</div>
-              </div>
-              <div>
-                <div className="border-b border-dashed border-[var(--steel-line)] pb-8" />
-                <div className="pt-2 font-bold uppercase">Dispatch & QA Seal</div>
-              </div>
-              <div>
-                <div className="border-b border-dashed border-[var(--steel-line)] pb-8" />
-                <div className="pt-2 font-bold uppercase">Customer Receiver</div>
+            {/* Authorized Signatures, Seal & QR Verification */}
+            <div className="border-t border-[var(--steel-line)] pt-5 flex flex-col sm:flex-row items-stretch sm:items-end justify-between gap-4">
+              {qrVector && (
+                <div className="flex items-center gap-3 p-2.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] shrink-0">
+                  <div className="p-1 bg-white rounded-lg border border-slate-200 shrink-0">
+                    <svg
+                      viewBox={qrVector.viewBox}
+                      width={64}
+                      height={64}
+                      shapeRendering="crispEdges"
+                      role="img"
+                      aria-label={`Order ${transaction.id} QR Code`}
+                    >
+                      <rect width={qrVector.totalSize} height={qrVector.totalSize} fill="#ffffff" />
+                      <path d={qrVector.pathD} fill="#000000" />
+                    </svg>
+                  </div>
+                  <div className="text-[10px] leading-snug">
+                    <div className="font-bold text-[var(--text)] uppercase tracking-wider">QR Order Verification</div>
+                    <div className="text-[var(--yellow)] font-mono font-bold mt-0.5">#{transaction.id}</div>
+                    <div className="text-[var(--text-dim)] mt-0.5">Scan for online ledger &amp; details</div>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex-1 grid grid-cols-3 gap-3 sm:gap-4 text-center text-[10px] text-[var(--text-dim)]">
+                <div className="flex flex-col justify-end">
+                  <div className="h-12 flex items-end justify-center pb-1 border-b border-dashed border-[var(--steel-line)]">
+                    {exportConfig.showSignatureLine !== false && signatureAssets.signatureUrl && (
+                      <img
+                        src={signatureAssets.signatureUrl}
+                        alt="Authorized Signature"
+                        className="max-h-11 max-w-full object-contain bg-white/95 rounded px-1"
+                      />
+                    )}
+                  </div>
+                  <div className="pt-2 font-bold uppercase">Prepared By (Counter)</div>
+                </div>
+                <div className="flex flex-col justify-end">
+                  <div className="h-12 flex items-end justify-center pb-1 border-b border-dashed border-[var(--steel-line)]">
+                    {exportConfig.showOfficialStamp !== false && signatureAssets.stampUrl && (
+                      <img
+                        src={signatureAssets.stampUrl}
+                        alt="Official Factory Stamp"
+                        className="max-h-11 max-w-full object-contain bg-white/95 rounded px-1"
+                      />
+                    )}
+                  </div>
+                  <div className="pt-2 font-bold uppercase">Dispatch &amp; QA Seal</div>
+                </div>
+                <div className="flex flex-col justify-end">
+                  <div className="h-12 border-b border-dashed border-[var(--steel-line)]" />
+                  <div className="pt-2 font-bold uppercase">Customer Receiver</div>
+                </div>
               </div>
             </div>
 

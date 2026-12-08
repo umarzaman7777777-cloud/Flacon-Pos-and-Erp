@@ -1,7 +1,7 @@
 // Service Worker for Falcon Rod Maker — POS & ERP
 // Provides Offline Caching, Background Sync, Lockscreen Alerts (All Categories), and Deep-Link Routing
 
-const CACHE_VERSION = 'falcon-pos-v3';
+const CACHE_VERSION = 'falcon-pos-v5';
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const DYNAMIC_CACHE = `dynamic-${CACHE_VERSION}`;
 const FONT_CACHE = `fonts-${CACHE_VERSION}`;
@@ -25,6 +25,7 @@ const PRECACHE_ASSETS = [
   '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
   '/falcon-logo.png',
+  '/falcon-logo-transparent.png',
   '/falcon-theme-rod-logo.svg'
 ];
 
@@ -138,9 +139,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Static Assets (Images, SVGs, Fonts, Built Bundles): Stale-While-Revalidate
+  // 3. Bundled JS/CSS Scripts: Network-First so app updates never get stuck on stale code
+  const isCodeBundle = url.pathname.match(/\.(js|mjs|css)$/) && url.origin === self.location.origin;
+  if (isCodeBundle) {
+    event.respondWith(
+      fetch(request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const clone = networkResponse.clone();
+            caches.open(DYNAMIC_CACHE).then((cache) => cache.put(request, clone));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
+
+  // 4. Static Media & Data Assets (Images, SVGs, Fonts): Stale-While-Revalidate
   const isStaticAsset =
-    url.pathname.match(/\.(js|css|png|jpg|jpeg|svg|ico|webp|woff|woff2|ttf|json)$/) ||
+    url.pathname.match(/\.(png|jpg|jpeg|svg|ico|webp|woff|woff2|ttf|json)$/) ||
     url.pathname.startsWith('/assets/');
 
   if (isStaticAsset && url.origin === self.location.origin) {
