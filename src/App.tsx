@@ -1093,10 +1093,27 @@ export const App: React.FC = () => {
         })
       }));
 
+      const sanitizedInvestments = (state.investments || []).map(rec => {
+        if (rec.proofAttachment && rec.proofAttachment.fileData && rec.proofAttachment.fileData.length > 10000) {
+          const vaultId = rec.proofAttachment.docVaultId || `inv_proof_${rec.id}_${Date.now()}`;
+          saveDocumentToVault(vaultId, rec.proofAttachment.fileData);
+          return {
+            ...rec,
+            proofAttachment: {
+              ...rec.proofAttachment,
+              docVaultId: vaultId,
+              fileData: '' // Stripped from localStorage copy to save quota
+            }
+          };
+        }
+        return rec;
+      });
+
       const stateToPersist = {
         ...state,
         transactions: sanitizedTransactions,
-        rawSuppliers: sanitizedSuppliers
+        rawSuppliers: sanitizedSuppliers,
+        investments: sanitizedInvestments
       };
 
       localStorage.setItem(STORAGE_KEY, JSON.stringify(stateToPersist));
@@ -3228,6 +3245,19 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleSavePortfolioMemo = (memo: string) => {
+    const trimmed = memo.trim();
+    setState(prev => {
+      const nextState: AppState = {
+        ...prev,
+        investmentPortfolioMemo: trimmed,
+        investmentPortfolioMemoUpdatedAt: trimmed ? new Date().toISOString() : undefined
+      };
+      pushStateImmediately(nextState);
+      return nextState;
+    });
+  };
+
   const handleDeleteDividendSchedule = (scheduleId: string) => {
     setState(prev => {
       const nextState: AppState = {
@@ -4390,6 +4420,7 @@ export const App: React.FC = () => {
               onDeleteDividendSchedule={handleDeleteDividendSchedule}
               onToggleDividendScheduleActive={handleToggleDividendScheduleActive}
               onRunDividendScheduleNow={handleRunDividendScheduleNow}
+              onSavePortfolioMemo={handleSavePortfolioMemo}
             />
           )}
 

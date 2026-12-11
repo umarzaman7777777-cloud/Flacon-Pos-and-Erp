@@ -863,6 +863,15 @@ export interface InvestorProfile {
   createdAt: string;
 }
 
+export interface InvestmentProofAttachment {
+  fileData: string; // Base64 data URI for JPG/PNG Image or PDF
+  fileName: string;
+  fileType: 'pdf' | 'image';
+  fileSize?: number;
+  uploadedAt: string;
+  docVaultId?: string;
+}
+
 export interface InvestmentRecord {
   id: string;
   investorId: string;
@@ -877,6 +886,9 @@ export interface InvestmentRecord {
   subtractFromProfit: boolean;
   isReversed?: boolean;
   attachmentSignatureUrl?: string;
+  paymentMode?: 'full' | 'installment';
+  installmentLabel?: string;
+  proofAttachment?: InvestmentProofAttachment;
   device?: string;
 }
 
@@ -975,6 +987,8 @@ export interface AppState {
   investors?: InvestorProfile[];
   investments?: InvestmentRecord[];
   dividendSchedules?: DividendSchedule[];
+  investmentPortfolioMemo?: string;
+  investmentPortfolioMemoUpdatedAt?: string;
   cart: CartLine[];
   nextTxnId: string;
   inquiries: Inquiry[];

@@ -141,14 +141,24 @@ export function useFirestoreSync(
       try {
         if (serializedState.length > 900000) {
           const parsedPayload = JSON.parse(serializedState);
-          if (parsedPayload && Array.isArray(parsedPayload.exportedItems)) {
-            serializedState = JSON.stringify({
+          if (parsedPayload) {
+            const compactedPayload = {
               ...parsedPayload,
-              exportedItems: parsedPayload.exportedItems.map((item: any) => ({
-                ...item,
-                dataUrl: undefined
-              }))
-            });
+              exportedItems: Array.isArray(parsedPayload.exportedItems)
+                ? parsedPayload.exportedItems.map((item: any) => ({
+                    ...item,
+                    dataUrl: undefined
+                  }))
+                : parsedPayload.exportedItems,
+              investments: Array.isArray(parsedPayload.investments)
+                ? parsedPayload.investments.map((rec: any) =>
+                    rec?.proofAttachment?.fileData && rec.proofAttachment.fileData.length > 10000
+                      ? { ...rec, proofAttachment: { ...rec.proofAttachment, fileData: '' } }
+                      : rec
+                  )
+                : parsedPayload.investments
+            };
+            serializedState = JSON.stringify(compactedPayload);
           }
         }
       } catch {}
@@ -352,11 +362,20 @@ export function useFirestoreSync(
       }
 
       let serializedState = JSON.stringify(stateToPush);
-      // Guard Firestore 1 MiB document size ceiling (trim heavy export thumbnail dataUrls only in remote sync copy)
-      if (serializedState.length > 900000 && Array.isArray(stateToPush.exportedItems)) {
-        const compacted = {
+      // Guard Firestore 1 MiB document size ceiling (trim heavy export thumbnails & large Vault-backed proofs in remote sync copy)
+      if (serializedState.length > 900000) {
+        const compacted: AppState = {
           ...stateToPush,
-          exportedItems: stateToPush.exportedItems.map(item => ({ ...item, dataUrl: undefined }))
+          exportedItems: Array.isArray(stateToPush.exportedItems)
+            ? stateToPush.exportedItems.map(item => ({ ...item, dataUrl: undefined }))
+            : stateToPush.exportedItems,
+          investments: Array.isArray(stateToPush.investments)
+            ? stateToPush.investments.map(rec =>
+                rec.proofAttachment?.fileData && rec.proofAttachment.fileData.length > 10000
+                  ? { ...rec, proofAttachment: { ...rec.proofAttachment, fileData: '' } }
+                  : rec
+              )
+            : stateToPush.investments
         };
         serializedState = JSON.stringify(compacted);
       }

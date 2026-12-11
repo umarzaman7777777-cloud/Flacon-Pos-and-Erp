@@ -502,7 +502,16 @@ export async function generateInvestorStatementPdf(
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(51, 65, 85);
       const refSuffix = rec.referenceNo ? ` · Ref: ${rec.referenceNo}` : '';
-      const narration = `${rec.purposeOrNote || ''} (${rec.method || 'Cash'}${refSuffix})`;
+      const modeSuffix =
+        rec.type === 'investment'
+          ? rec.paymentMode === 'installment'
+            ? ` · ${rec.installmentLabel || 'Installment'}`
+            : ' · Full Amount'
+          : '';
+      const proofSuffix = rec.proofAttachment
+        ? ` [${rec.proofAttachment.fileType === 'pdf' ? 'PDF Proof' : 'JPG Proof'}]`
+        : '';
+      const narration = `${rec.purposeOrNote || ''} (${rec.method || 'Cash'}${refSuffix}${modeSuffix})${proofSuffix}`;
       doc.text(truncateTextToWidth(doc, narration, 53), margin + 58, y + 4.6);
 
       const signPrefix = rec.type === 'investment' ? '+' : '-';

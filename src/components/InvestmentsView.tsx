@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
   Bar,
@@ -27,6 +27,8 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
   CreditCard,
@@ -35,8 +37,10 @@ import {
   Eye,
   FileText,
   History,
+  Image as ImageIcon,
   Info,
   Landmark,
+  Loader2,
   Pause,
   PenTool,
   Phone,
@@ -45,6 +49,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -52,7 +57,9 @@ import {
   UserPlus,
   Users,
   Wallet,
-  X
+  X,
+  ZoomIn,
+  ZoomOut
 } from 'lucide-react';
 import {
   AppLanguage,
@@ -61,6 +68,7 @@ import {
   DividendPoolSource,
   DividendSchedule,
   InvestmentEntryType,
+  InvestmentProofAttachment,
   InvestmentRecord,
   InvestorProfile
 } from '../types';
@@ -80,6 +88,7 @@ import {
   captureVideoFrameAsDataUrl,
   compressProductImageFile
 } from '../utils/productImage';
+import { getDocumentFromVault, saveDocumentToVault } from '../utils/documentVault';
 import { CustomerSignaturePad } from './CustomerSignaturePad';
 import { generateInvestorStatementPdf } from '../utils/investorStatementPdf';
 
@@ -97,6 +106,7 @@ interface InvestmentsViewProps {
   onDeleteDividendSchedule: (scheduleId: string) => void;
   onToggleDividendScheduleActive: (scheduleId: string) => void;
   onRunDividendScheduleNow: (scheduleId: string) => { executed: boolean; totalPaid: number };
+  onSavePortfolioMemo?: (memo: string) => void;
 }
 
 const PARTNER_PALETTE = [
@@ -152,7 +162,8 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   onSaveDividendSchedule,
   onDeleteDividendSchedule,
   onToggleDividendScheduleActive,
-  onRunDividendScheduleNow
+  onRunDividendScheduleNow,
+  onSavePortfolioMemo
 }) => {
   const investors = state.investors || [];
   const investments = state.investments || [];
@@ -161,6 +172,10 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | InvestmentEntryType>('all');
   const [investorFilter, setInvestorFilter] = useState<string>('all');
+  const [ledgerTab, setLedgerTab] = useState<'ledger' | 'proof_gallery'>('ledger');
+  const [galleryFileFilter, setGalleryFileFilter] = useState<'all' | 'image' | 'pdf'>('all');
+  const [galleryModeFilter, setGalleryModeFilter] = useState<'all' | 'full' | 'installment'>('all');
+  const [proofVaultDataMap, setProofVaultDataMap] = useState<Record<string, string>>({});
   const [periodView, setPeriodView] = useState<'all' | 'monthly' | 'yearly'>('all');
   const [profitBasis, setProfitBasis] = useState<ProfitShareBasis>('net_after_deductions');
   const [secondaryChartMode, setSecondaryChartMode] = useState<'monthly_flow' | 'pool_split'>('monthly_flow');
@@ -218,6 +233,38 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   const [qpSubtractFromProfit, setQpSubtractFromProfit] = useState<boolean>(true);
   const [quickPayoutNotice, setQuickPayoutNotice] = useState<string | null>(null);
 
+  // Inline Executive Memo / Portfolio Note State
+  const savedPortfolioMemo = state.investmentPortfolioMemo || '';
+  const [memoDraft, setMemoDraft] = useState<string>(savedPortfolioMemo);
+  const [memoJustSaved, setMemoJustSaved] = useState(false);
+
+  useEffect(() => {
+    setMemoDraft(state.investmentPortfolioMemo || '');
+  }, [state.investmentPortfolioMemo]);
+
+  const handleSaveMemoDraft = useCallback(
+    (nextVal?: string) => {
+      const valueToSave = (nextVal !== undefined ? nextVal : memoDraft).trim();
+      if (valueToSave === savedPortfolioMemo.trim()) {
+        setMemoDraft(savedPortfolioMemo);
+        return;
+      }
+      onSavePortfolioMemo?.(valueToSave);
+      setMemoDraft(valueToSave);
+      setMemoJustSaved(true);
+      window.setTimeout(() => setMemoJustSaved(false), 2000);
+    },
+    [memoDraft, savedPortfolioMemo, onSavePortfolioMemo]
+  );
+
+  const handleClearMemoDraft = useCallback(() => {
+    setMemoDraft('');
+    if (savedPortfolioMemo) {
+      onSavePortfolioMemo?.('');
+    }
+    setMemoJustSaved(false);
+  }, [savedPortfolioMemo, onSavePortfolioMemo]);
+
   // Modals & Drawers
   const [isInvestorModalOpen, setIsInvestorModalOpen] = useState(false);
   const [editingInvestor, setEditingInvestor] = useState<InvestorProfile | null>(null);
@@ -259,6 +306,158 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
   const [recNote, setRecNote] = useState('');
   const [recSubtractFromProfit, setRecSubtractFromProfit] = useState(true);
   const [recSignatureUrl, setRecSignatureUrl] = useState<string | undefined>(undefined);
+  const [recPaymentMode, setRecPaymentMode] = useState<'full' | 'installment'>('full');
+  const [recInstallmentLabel, setRecInstallmentLabel] = useState('');
+  const [recProofAttachment, setRecProofAttachment] = useState<InvestmentProofAttachment | undefined>(
+    undefined
+  );
+  const [recProofError, setRecProofError] = useState<string | null>(null);
+  const [isProcessingProof, setIsProcessingProof] = useState(false);
+  const recProofInputRef = useRef<HTMLInputElement>(null);
+
+  // Proof of Investment Viewer Modal State
+  const [viewingProofRecord, setViewingProofRecord] = useState<InvestmentRecord | null>(null);
+  const [viewerProofDataUrl, setViewerProofDataUrl] = useState<string>('');
+  const [viewerPdfBlobUrl, setViewerPdfBlobUrl] = useState<string | null>(null);
+  const [isLoadingProofDoc, setIsLoadingProofDoc] = useState(false);
+  const [proofZoomIdx, setProofZoomIdx] = useState(1); // 0:75%, 1:100%, 2:125%, 3:150%, 4:200%
+  const [proofRotationDeg, setProofRotationDeg] = useState<0 | 90 | 180 | 270>(0);
+
+  useEffect(() => {
+    if (!viewingProofRecord?.proofAttachment) {
+      setViewerProofDataUrl('');
+      setIsLoadingProofDoc(false);
+      return;
+    }
+    setProofZoomIdx(1);
+    setProofRotationDeg(0);
+    const direct = viewingProofRecord.proofAttachment.fileData || '';
+    if (direct) {
+      setViewerProofDataUrl(direct);
+      setIsLoadingProofDoc(false);
+      return;
+    }
+    const vaultId = viewingProofRecord.proofAttachment.docVaultId;
+    if (vaultId) {
+      setIsLoadingProofDoc(true);
+      getDocumentFromVault(vaultId)
+        .then(blob => {
+          setViewerProofDataUrl(blob || '');
+          setIsLoadingProofDoc(false);
+        })
+        .catch(() => {
+          setViewerProofDataUrl('');
+          setIsLoadingProofDoc(false);
+        });
+    } else {
+      setViewerProofDataUrl('');
+    }
+  }, [viewingProofRecord]);
+
+  useEffect(() => {
+    const isPdf =
+      viewingProofRecord?.proofAttachment?.fileType === 'pdf' ||
+      viewerProofDataUrl.startsWith('data:application/pdf');
+    if (!isPdf || !viewerProofDataUrl) {
+      setViewerPdfBlobUrl(null);
+      return;
+    }
+    let objectUrl: string | null = null;
+    try {
+      const commaIdx = viewerProofDataUrl.indexOf(',');
+      if (commaIdx !== -1 && viewerProofDataUrl.slice(0, commaIdx).includes('base64')) {
+        const b64 = viewerProofDataUrl.slice(commaIdx + 1);
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: 'application/pdf' });
+        objectUrl = URL.createObjectURL(blob);
+        setViewerPdfBlobUrl(objectUrl);
+      } else {
+        setViewerPdfBlobUrl(viewerProofDataUrl);
+      }
+    } catch {
+      setViewerPdfBlobUrl(viewerProofDataUrl);
+    }
+    return () => {
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [viewingProofRecord, viewerProofDataUrl]);
+
+  useEffect(() => {
+    if (!viewingProofRecord && !isQuickPayoutModalOpen && !isRecordModalOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (viewingProofRecord) {
+        setViewingProofRecord(null);
+      } else if (isQuickPayoutModalOpen) {
+        setIsQuickPayoutModalOpen(false);
+      } else if (isRecordModalOpen) {
+        setEditingRecord(null);
+        setIsRecordModalOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [viewingProofRecord, isQuickPayoutModalOpen, isRecordModalOpen]);
+
+  const allProofRecords = useMemo(
+    () =>
+      investments
+        .filter(rec => !!rec.proofAttachment && !rec.isReversed)
+        .slice()
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '')),
+    [investments]
+  );
+
+  const filteredProofRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allProofRecords.filter(rec => {
+      if (investorFilter !== 'all' && rec.investorId !== investorFilter) return false;
+      if (galleryFileFilter !== 'all' && rec.proofAttachment?.fileType !== galleryFileFilter) {
+        return false;
+      }
+      if (galleryModeFilter === 'full' && rec.paymentMode === 'installment') return false;
+      if (galleryModeFilter === 'installment' && rec.paymentMode !== 'installment') return false;
+      if (q) {
+        const hay = `${rec.investorName} ${rec.purposeOrNote} ${rec.method} ${rec.referenceNo || ''} ${rec.installmentLabel || ''} ${rec.proofAttachment?.fileName || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [allProofRecords, searchQuery, investorFilter, galleryFileFilter, galleryModeFilter]);
+
+  useEffect(() => {
+    if (ledgerTab !== 'proof_gallery' || allProofRecords.length === 0) return;
+    let cancelled = false;
+    const missing = allProofRecords.filter(
+      r => r.proofAttachment && !r.proofAttachment.fileData && r.proofAttachment.docVaultId && !proofVaultDataMap[r.proofAttachment.docVaultId]
+    );
+    if (missing.length === 0) return;
+    Promise.all(
+      missing.map(async r => {
+        const vid = r.proofAttachment!.docVaultId!;
+        const data = await getDocumentFromVault(vid);
+        return { vid, data };
+      })
+    ).then(results => {
+      if (cancelled) return;
+      const updates: Record<string, string> = {};
+      for (const item of results) {
+        if (item.data) updates[item.vid] = item.data;
+      }
+      if (Object.keys(updates).length > 0) {
+        setProofVaultDataMap(prev => ({ ...prev, ...updates }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ledgerTab, allProofRecords, proofVaultDataMap]);
 
   // Stop live webcam cleanly on unmount or modal close
   const stopCamera = () => {
@@ -310,6 +509,31 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
 
   const [isGrowthTooltipOpen, setIsGrowthTooltipOpen] = useState(false);
   const growthTooltipRef = useRef<HTMLDivElement>(null);
+  const heroStatsRef = useRef<HTMLDivElement>(null);
+
+  const handleHeroStatsMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const el = heroStatsRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const px = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const py = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    const ry = ((px - 0.5) * 3.2).toFixed(2);
+    const rx = ((0.5 - py) * 3.2).toFixed(2);
+    el.style.setProperty('--hero-rx', `${rx}deg`);
+    el.style.setProperty('--hero-ry', `${ry}deg`);
+    el.style.setProperty('--hero-gx', `${(px * 100).toFixed(1)}%`);
+    el.style.setProperty('--hero-gy', `${(py * 100).toFixed(1)}%`);
+  }, []);
+
+  const handleHeroStatsMouseLeave = useCallback(() => {
+    const el = heroStatsRef.current;
+    if (!el) return;
+    el.style.setProperty('--hero-rx', '0deg');
+    el.style.setProperty('--hero-ry', '0deg');
+    el.style.setProperty('--hero-gx', '50%');
+    el.style.setProperty('--hero-gy', '50%');
+  }, []);
 
   useEffect(() => {
     if (!isGrowthTooltipOpen) return;
@@ -412,6 +636,343 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       growthPct
     };
   }, [portfolio.monthlyFlows, portfolio.totalInvestedCapital, portfolioReturnValue]);
+
+  const [hoveredSparkIdx, setHoveredSparkIdx] = useState<number | null>(null);
+
+  const sixMonthSparkline = useMemo(() => {
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = now.getMonth() + 1;
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    const monthKeys: { key: string; label: string }[] = [];
+    for (let offset = 5; offset >= 0; offset--) {
+      const d = new Date(curYear, curMonth - 1 - offset, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = `${monthNames[d.getMonth()]} '${String(d.getFullYear()).slice(2)}`;
+      monthKeys.push({ key, label });
+    }
+
+    const monthlyAddMap = new Map<string, number>();
+    let baselineBeforeWindow = 0;
+    const firstWindowKey = monthKeys[0].key;
+
+    for (const pt of portfolio.monthlyFlows) {
+      if (!pt.monthKey || pt.monthKey === 'Other') continue;
+      const addVal = (pt.invested || 0) + (pt.profitPayout || 0);
+      if (pt.monthKey < firstWindowKey) {
+        baselineBeforeWindow += addVal;
+      } else {
+        monthlyAddMap.set(pt.monthKey, (monthlyAddMap.get(pt.monthKey) || 0) + addVal);
+      }
+    }
+
+    let running = baselineBeforeWindow;
+    const rawPoints = monthKeys.map(({ key, label }) => {
+      const monthDelta = monthlyAddMap.get(key) || 0;
+      running += monthDelta;
+      return {
+        key,
+        label,
+        value: running,
+        delta: monthDelta
+      };
+    });
+
+    const values = rawPoints.map(p => p.value);
+    const minVal = Math.min(...values);
+    const maxVal = Math.max(...values);
+    const span = maxVal - minVal;
+
+    const width = 220;
+    const height = 36;
+    const padX = 6;
+    const padY = 5;
+    const usableW = width - padX * 2;
+    const usableH = height - padY * 2;
+
+    const points = rawPoints.map((pt, idx) => {
+      const x = padX + (idx / (rawPoints.length - 1)) * usableW;
+      const y =
+        span > 0
+          ? padY + usableH - ((pt.value - minVal) / span) * usableH
+          : maxVal > 0
+          ? height / 2
+          : height - padY;
+      return {
+        ...pt,
+        x: Math.round(x * 10) / 10,
+        y: Math.round(y * 10) / 10
+      };
+    });
+
+    const linePath = points
+      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`)
+      .join(' ');
+    const areaPath =
+      points.length > 0
+        ? `${linePath} L ${points[points.length - 1].x} ${height} L ${points[0].x} ${height} Z`
+        : '';
+
+    const startVal = rawPoints[0]?.value || 0;
+    const endVal = rawPoints[rawPoints.length - 1]?.value || 0;
+    const sixMonthChangePct =
+      startVal > 0
+        ? Math.round(((endVal - startVal) / startVal) * 1000) / 10
+        : endVal > 0
+        ? 100
+        : 0;
+
+    return {
+      points,
+      linePath,
+      areaPath,
+      width,
+      height,
+      startVal,
+      endVal,
+      sixMonthChangePct,
+      hasData: endVal > 0 || startVal > 0
+    };
+  }, [portfolio.monthlyFlows]);
+
+  const [isCompoundingDrilldownOpen, setIsCompoundingDrilldownOpen] = useState(false);
+  const [selectedCompoundingMonthKey, setSelectedCompoundingMonthKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isCompoundingDrilldownOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsCompoundingDrilldownOpen(false);
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [isCompoundingDrilldownOpen]);
+
+  const monthlyCompoundingFactors = useMemo(() => {
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = now.getMonth() + 1;
+    const curKey = `${curYear}-${String(curMonth).padStart(2, '0')}`;
+
+    const investorLookup = new Map<string, string>();
+    for (const inv of investors) {
+      investorLookup.set(inv.id, inv.name);
+    }
+
+    const byMonth = new Map<
+      string,
+      {
+        invested: number;
+        principalPayback: number;
+        profitPayout: number;
+        txCount: number;
+        byInvestor: Map<
+          string,
+          {
+            investorId: string;
+            investorName: string;
+            invested: number;
+            principalPayback: number;
+            profitPayout: number;
+            txCount: number;
+          }
+        >;
+      }
+    >();
+    let earliestKey: string | null = null;
+
+    for (const pt of portfolio.monthlyFlows) {
+      if (!pt.monthKey || pt.monthKey === 'Other') continue;
+      if (!earliestKey || pt.monthKey < earliestKey) {
+        earliestKey = pt.monthKey;
+      }
+      const existing = byMonth.get(pt.monthKey) || {
+        invested: 0,
+        principalPayback: 0,
+        profitPayout: 0,
+        txCount: 0,
+        byInvestor: new Map()
+      };
+      byMonth.set(pt.monthKey, {
+        ...existing,
+        invested: existing.invested + (pt.invested || 0),
+        principalPayback: existing.principalPayback + (pt.principalPayback || 0),
+        profitPayout: existing.profitPayout + (pt.profitPayout || 0)
+      });
+    }
+
+    for (const rec of investments) {
+      if (rec.isReversed) continue;
+      const ymMatch = (rec.date || '').trim().match(/^(\d{4})-(\d{2})/);
+      if (!ymMatch) continue;
+      const mKey = `${ymMatch[1]}-${ymMatch[2]}`;
+      if (!earliestKey || mKey < earliestKey) earliestKey = mKey;
+      const bucket = byMonth.get(mKey);
+      if (!bucket) continue;
+      bucket.txCount += 1;
+      const invId = rec.investorId || rec.investorName || 'unknown';
+      const invName = investorLookup.get(invId) || rec.investorName || 'Investor';
+      const entry = bucket.byInvestor.get(invId) || {
+        investorId: invId,
+        investorName: invName,
+        invested: 0,
+        principalPayback: 0,
+        profitPayout: 0,
+        txCount: 0
+      };
+      const amt = Number(rec.amount) || 0;
+      if (rec.type === 'investment') entry.invested += amt;
+      else if (rec.type === 'payback') entry.principalPayback += amt;
+      else if (rec.type === 'profit_payout') entry.profitPayout += amt;
+      entry.txCount += 1;
+      bucket.byInvestor.set(invId, entry);
+    }
+
+    const startKey = earliestKey || curKey;
+    const [sy, sm] = startKey.split('-').map(Number);
+    const startYear = sy || curYear;
+    const startMonth = sm || curMonth;
+
+    const allKeys: string[] = [];
+    let y = startYear;
+    let m = startMonth;
+    let guard = 0;
+    while ((y < curYear || (y === curYear && m <= curMonth)) && guard < 120) {
+      allKeys.push(`${y}-${String(m).padStart(2, '0')}`);
+      m += 1;
+      if (m > 12) {
+        m = 1;
+        y += 1;
+      }
+      guard += 1;
+    }
+    if (allKeys.length === 0) {
+      allKeys.push(curKey);
+    }
+
+    let runningPortfolio = 0;
+    let seedBase = 0;
+    let cumulativeInvested = 0;
+    let cumulativeProfitPaid = 0;
+    let cumulativePayback = 0;
+
+    const rows = allKeys.map(key => {
+      const [ky, km] = key.split('-').map(Number);
+      const label = `${monthNames[Math.max(0, Math.min(11, (km || 1) - 1))]} '${String(ky || curYear).slice(2)}`;
+      const rec = byMonth.get(key) || {
+        invested: 0,
+        principalPayback: 0,
+        profitPayout: 0,
+        txCount: 0,
+        byInvestor: new Map()
+      };
+      const openingValue = runningPortfolio;
+      const monthlyAddition = rec.invested + rec.profitPayout;
+      const closingValue = openingValue + monthlyAddition;
+      runningPortfolio = closingValue;
+
+      cumulativeInvested += rec.invested;
+      cumulativeProfitPaid += rec.profitPayout;
+      cumulativePayback += rec.principalPayback;
+      const closingActivePrincipal = Math.max(0, cumulativeInvested - cumulativePayback);
+      const netCapitalDelta = rec.invested - rec.principalPayback;
+
+      if (seedBase === 0 && closingValue > 0) {
+        seedBase = closingValue;
+      }
+
+      const isSeedMonth = openingValue === 0 && closingValue > 0;
+      const capitalFactor = openingValue > 0 ? rec.invested / openingValue : 0;
+      const yieldFactor = openingValue > 0 ? rec.profitPayout / openingValue : 0;
+      const monthlyFactor = openingValue > 0 ? closingValue / openingValue : null;
+      const momPct =
+        openingValue > 0
+          ? Math.round(((closingValue - openingValue) / openingValue) * 10000) / 100
+          : closingValue > 0
+          ? 100
+          : 0;
+      const cumulativeMultiplier = seedBase > 0 ? closingValue / seedBase : 1;
+      const annualizedMonthRatePct =
+        monthlyFactor !== null && monthlyFactor > 0
+          ? (Math.pow(monthlyFactor, 12) - 1) * 100
+          : 0;
+      const paybackRatioPct =
+        cumulativeInvested > 0
+          ? Math.min(100, Math.round((cumulativePayback / cumulativeInvested) * 1000) / 10)
+          : 0;
+      const profitYieldOnActivePct =
+        closingActivePrincipal > 0
+          ? Math.round((rec.profitPayout / closingActivePrincipal) * 10000) / 100
+          : 0;
+
+      const investorBreakdowns = Array.from(rec.byInvestor.values())
+        .map(item => {
+          const totalFlow = item.invested + item.profitPayout;
+          return {
+            ...item,
+            totalFlow,
+            shareOfMonthAdditionPct:
+              monthlyAddition > 0 ? Math.round((totalFlow / monthlyAddition) * 1000) / 10 : 0
+          };
+        })
+        .sort((a, b) => b.totalFlow + b.principalPayback - (a.totalFlow + a.principalPayback));
+
+      return {
+        monthKey: key,
+        monthLabel: label,
+        openingValue,
+        invested: rec.invested,
+        profitPayout: rec.profitPayout,
+        principalPayback: rec.principalPayback,
+        netCapitalDelta,
+        monthlyAddition,
+        closingValue,
+        cumulativeInvested,
+        cumulativeProfitPaid,
+        cumulativePayback,
+        closingActivePrincipal,
+        capitalFactor,
+        yieldFactor,
+        monthlyFactor,
+        momPct,
+        cumulativeMultiplier,
+        annualizedMonthRatePct,
+        paybackRatioPct,
+        profitYieldOnActivePct,
+        txCount: rec.txCount,
+        investorBreakdowns,
+        isSeedMonth
+      };
+    });
+
+    const latestRow = rows[rows.length - 1];
+    const latestClosing = latestRow?.closingValue || 0;
+    const latestActivePrincipal = latestRow?.closingActivePrincipal || 0;
+    const totalPrincipalRepaid = latestRow?.cumulativePayback || 0;
+    const overallMultiplier = seedBase > 0 ? latestClosing / seedBase : 1;
+
+    return {
+      rows,
+      seedBase,
+      latestClosing,
+      latestActivePrincipal,
+      totalPrincipalRepaid,
+      overallMultiplier,
+      monthsCount: rows.length
+    };
+  }, [portfolio.monthlyFlows, investments, investors]);
+
+  const activeCompoundingRow = useMemo(() => {
+    if (monthlyCompoundingFactors.rows.length === 0) return null;
+    if (selectedCompoundingMonthKey) {
+      const found = monthlyCompoundingFactors.rows.find(
+        r => r.monthKey === selectedCompoundingMonthKey
+      );
+      if (found) return found;
+    }
+    return monthlyCompoundingFactors.rows[monthlyCompoundingFactors.rows.length - 1];
+  }, [monthlyCompoundingFactors.rows, selectedCompoundingMonthKey]);
 
   const monthlyPortfolio = useMemo(
     () =>
@@ -896,6 +1457,8 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     presetAmount?: number,
     existingRec?: InvestmentRecord
   ) => {
+    setRecProofError(null);
+    setIsProcessingProof(false);
     if (existingRec) {
       setEditingRecord(existingRec);
       setRecInvestorId(existingRec.investorId);
@@ -907,6 +1470,16 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       setRecNote(existingRec.purposeOrNote || '');
       setRecSubtractFromProfit(existingRec.subtractFromProfit !== false);
       setRecSignatureUrl(existingRec.attachmentSignatureUrl);
+      setRecPaymentMode(existingRec.paymentMode || 'full');
+      setRecInstallmentLabel(existingRec.installmentLabel || '');
+      setRecProofAttachment(existingRec.proofAttachment);
+      if (existingRec.proofAttachment && !existingRec.proofAttachment.fileData && existingRec.proofAttachment.docVaultId) {
+        getDocumentFromVault(existingRec.proofAttachment.docVaultId).then(blob => {
+          if (blob) {
+            setRecProofAttachment(prev => (prev ? { ...prev, fileData: blob } : prev));
+          }
+        });
+      }
     } else {
       setEditingRecord(null);
       const defaultId = presetInvestorId || investors[0]?.id || '';
@@ -919,6 +1492,9 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       setRecNote('');
       setRecSubtractFromProfit(true);
       setRecSignatureUrl(undefined);
+      setRecPaymentMode('full');
+      setRecInstallmentLabel('');
+      setRecProofAttachment(undefined);
     }
     setIsRecordModalOpen(true);
   };
@@ -1188,13 +1764,94 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     setIsInvestorModalOpen(false);
   };
 
+  const handleProofFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRecProofError(null);
+
+    const lowerName = file.name.toLowerCase();
+    const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+    const isImg =
+      file.type.startsWith('image/') ||
+      /\.(jpe?g|png|webp|bmp|heic|heif)$/i.test(lowerName);
+
+    if (!isPdf && !isImg) {
+      setRecProofError('Please upload a valid JPG, PNG, or PDF proof of investment file.');
+      return;
+    }
+
+    if (file.size > 8 * 1024 * 1024) {
+      setRecProofError('Proof file size exceeds 8 MB. Please select a smaller JPG or PDF.');
+      return;
+    }
+
+    setIsProcessingProof(true);
+    try {
+      const vaultId = `inv_proof_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      if (isPdf) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('Failed to read PDF file.'));
+          reader.onload = ev => {
+            const res = ev.target?.result;
+            if (typeof res === 'string' && res.startsWith('data:')) resolve(res);
+            else reject(new Error('Invalid PDF data.'));
+          };
+          reader.readAsDataURL(file);
+        });
+        await saveDocumentToVault(vaultId, dataUrl);
+        setRecProofAttachment({
+          fileData: dataUrl,
+          fileName: file.name,
+          fileType: 'pdf',
+          fileSize: file.size,
+          uploadedAt: new Date().toISOString(),
+          docVaultId: vaultId
+        });
+      } else {
+        const compressed = await compressProductImageFile(file, 1400, 0.84);
+        await saveDocumentToVault(vaultId, compressed);
+        setRecProofAttachment({
+          fileData: compressed,
+          fileName: file.name,
+          fileType: 'image',
+          fileSize: compressed.length,
+          uploadedAt: new Date().toISOString(),
+          docVaultId: vaultId
+        });
+      }
+    } catch (err) {
+      setRecProofError(
+        err instanceof Error ? err.message : 'Unable to attach proof file. Please try again.'
+      );
+    } finally {
+      setIsProcessingProof(false);
+    }
+  };
+
   const handleSaveRecordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const numericAmt = parseFloat(recAmount) || 0;
     const selectedInvestor = investors.find(i => i.id === recInvestorId);
     if (!selectedInvestor || numericAmt <= 0) return;
 
-    const payload = {
+    if (
+      recType === 'investment' &&
+      (!recProofAttachment || (!recProofAttachment.fileData && !recProofAttachment.docVaultId))
+    ) {
+      setRecProofError(
+        'Proof of investment (JPG/PNG picture or PDF receipt) is required when recording an investment deposit (full amount or installment).'
+      );
+      return;
+    }
+
+    const cleanInstallmentLabel =
+      recType === 'investment' && recPaymentMode === 'installment'
+        ? recInstallmentLabel.trim() || 'Installment'
+        : undefined;
+
+    const payload: Omit<InvestmentRecord, 'id'> = {
       investorId: selectedInvestor.id,
       investorName: selectedInvestor.name,
       type: recType,
@@ -1208,12 +1865,17 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       purposeOrNote:
         recNote.trim() ||
         (recType === 'investment'
-          ? 'Capital Investment Deposit'
+          ? recPaymentMode === 'installment'
+            ? `Capital Investment (${cleanInstallmentLabel})`
+            : 'Full Capital Investment Deposit'
           : recType === 'payback'
           ? 'Principal Capital Payback'
           : 'Investor Profit Share Payout'),
       subtractFromProfit: recSubtractFromProfit,
-      attachmentSignatureUrl: recSignatureUrl || editingRecord?.attachmentSignatureUrl || selectedInvestor.signatureUrl
+      attachmentSignatureUrl: recSignatureUrl || editingRecord?.attachmentSignatureUrl || selectedInvestor.signatureUrl,
+      paymentMode: recType === 'investment' ? recPaymentMode : undefined,
+      installmentLabel: cleanInstallmentLabel,
+      proofAttachment: recProofAttachment
     };
 
     if (editingRecord) {
@@ -1223,6 +1885,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
     }
 
     setEditingRecord(null);
+    setRecProofError(null);
     setIsRecordModalOpen(false);
   };
 
@@ -1231,9 +1894,11 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       'Date',
       'Investor',
       'Type',
+      'Collection Mode',
       'Method',
       'Reference',
       'Purpose / Note',
+      'Proof Attached',
       'Subtract From Profit',
       'Status',
       'Amount (Rs)'
@@ -1242,9 +1907,17 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       r.date,
       r.investorName,
       TYPE_META[r.type].label,
+      r.type === 'investment'
+        ? r.paymentMode === 'installment'
+          ? r.installmentLabel || 'Installment'
+          : 'Full Amount at Once'
+        : '—',
       r.method,
       r.referenceNo || '—',
       r.purposeOrNote,
+      r.proofAttachment
+        ? `${r.proofAttachment.fileType.toUpperCase()}: ${r.proofAttachment.fileName}`
+        : 'None',
       r.subtractFromProfit !== false ? 'Yes (Deducted)' : 'No',
       r.isReversed ? 'Reversed' : 'Active',
       r.amount
@@ -1308,6 +1981,119 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
       companyName,
       `Total Capital: ${fmt(portfolio.totalInvestedCapital)} · Principal Paid: ${fmt(portfolio.totalPrincipalPayback)} · Profit Paid: ${fmt(portfolio.totalProfitPayouts)}`,
       `Adjusted Net Profit (${fmt(sysFin.periodNetProfit)}) · Combined Remaining Payable: ${fmt(portfolio.totalCombinedLiability)}`
+    );
+  };
+
+  const handleExportHeroStatsPdf = () => {
+    const headers = ['Category', 'Statistic / Component', 'Value', 'Breakdown & Basis'];
+    const rows: (string | number)[][] = [
+      [
+        'Capital Pool',
+        'Pooled Capital Invested',
+        fmt(portfolio.totalInvestedCapital),
+        `${portfolio.totalInvestors} registered ${portfolio.totalInvestors === 1 ? 'investor' : 'investors'}`
+      ],
+      [
+        'Capital Pool',
+        'Principal Paid Back',
+        fmt(portfolio.totalPrincipalPayback),
+        `${portfolio.overallPaybackPct}% of pooled capital repaid`
+      ],
+      [
+        'Capital Pool',
+        'Remaining Principal Payable',
+        fmt(portfolio.totalRemainingOwed),
+        'Outstanding partner principal liability'
+      ],
+      [
+        'Profit & Returns',
+        'Profit Payouts Distributed',
+        fmt(portfolio.totalProfitPayouts),
+        'Realized profit distributions paid out'
+      ],
+      [
+        'Profit & Returns',
+        'Combined Principal & Profit Paid',
+        fmt(portfolio.totalPaidBackCombined),
+        `Principal (${fmt(portfolio.totalPrincipalPayback)}) + Profit (${fmt(portfolio.totalProfitPayouts)})`
+      ],
+      [
+        'Profit & Returns',
+        'Remaining Profit Payable',
+        fmt(portfolio.totalRemainingProfitPayableAll),
+        `Total Combined Liability: ${fmt(portfolio.totalCombinedLiability)}`
+      ],
+      [
+        'Business P&L',
+        'Operating Profit (Before Inv.)',
+        fmt(sysFin.periodOperatingProfitBeforeInvestments),
+        `Reporting window: ${periodView === 'all' ? 'All Time' : periodView === 'monthly' ? 'Monthly' : 'Yearly'}`
+      ],
+      [
+        'Business P&L',
+        'Investment Ledger Deductions',
+        `-${fmt(sysFin.periodInvestmentDeductions)}`,
+        'Entries flagged to subtract from Net Profit'
+      ],
+      [
+        'Business P&L',
+        'Net Profit (After Deductions)',
+        fmt(sysFin.periodNetProfit),
+        `Estimated Owner Retained Share: ${fmt(portfolio.ownerNetShareEstimate)}`
+      ],
+      [
+        'Growth Metrics',
+        'Cumulative Portfolio Return %',
+        `${portfolioGrowthRatePct > 0 ? '+' : ''}${portfolioGrowthRatePct.toFixed(1)}%`,
+        `${fmt(portfolioReturnValue)} paid + accrued profit on ${fmt(portfolio.totalInvestedCapital)} capital`
+      ],
+      [
+        'Growth Metrics',
+        `Month-over-Month (${momPortfolioStats.curKey})`,
+        `${momPortfolioStats.growthPct > 0 ? '+' : ''}${momPortfolioStats.growthPct.toFixed(1)}% MoM`,
+        `+${fmt(momPortfolioStats.curDelta)} vs ${fmt(momPortfolioStats.prevBase)} prior base (${momPortfolioStats.prevKey})`
+      ],
+      [
+        'Growth Metrics',
+        'Compounded Monthly Rate (CMGR)',
+        `${momPortfolioStats.cmgrPct > 0 ? '+' : ''}${momPortfolioStats.cmgrPct.toFixed(2)}%/mo`,
+        `${momPortfolioStats.monthsElapsed} mo span (${momPortfolioStats.earliestMonthKey} -> ${momPortfolioStats.curKey})`
+      ],
+      [
+        'Growth Metrics',
+        'Annualized Run-Rate (CAGR)',
+        `${momPortfolioStats.cagrPct > 0 ? '+' : ''}${momPortfolioStats.cagrPct.toFixed(1)}%/yr`,
+        'Projected 12-month compounded pace'
+      ],
+      ...portfolio.investorSummaries.map(s => [
+        'Partner Summary',
+        `${s.investor.name} (${s.effectiveSharePct}% ${s.shareMode === 'agreed' ? 'Agreed' : 'Pro-Rata'})`,
+        fmt(s.totalInvested),
+        `Principal Due: ${fmt(s.remainingPrincipalOwed)} | Profit Paid: ${fmt(s.totalProfitPayout)} | Profit Due: ${fmt(s.remainingProfitShareOwed)}`
+      ]),
+      ...(savedPortfolioMemo.trim()
+        ? [
+            [
+              'Executive Memo',
+              'Portfolio Note',
+              state.investmentPortfolioMemoUpdatedAt
+                ? state.investmentPortfolioMemoUpdatedAt.slice(0, 10)
+                : todayISO(),
+              savedPortfolioMemo.trim()
+            ]
+          ]
+        : [])
+    ];
+
+    exportTablePDF(
+      'Portfolio Statistics & Compounding Growth Report',
+      headers,
+      rows,
+      `Portfolio_Statistics_Summary_${todayISO()}`,
+      'landscape',
+      companyName,
+      `Pooled Capital: ${fmt(portfolio.totalInvestedCapital)} · Return: ${portfolioGrowthRatePct > 0 ? '+' : ''}${portfolioGrowthRatePct.toFixed(1)}% · MoM: ${momPortfolioStats.growthPct > 0 ? '+' : ''}${momPortfolioStats.growthPct.toFixed(1)}% · CAGR: ${momPortfolioStats.cagrPct > 0 ? '+' : ''}${momPortfolioStats.cagrPct.toFixed(1)}%/yr`,
+      `Net Profit (After Deductions): ${fmt(sysFin.periodNetProfit)} · Total Remaining Payable: ${fmt(portfolio.totalCombinedLiability)} · Generated ${todayISO()}`
     );
   };
 
@@ -1496,9 +2282,14 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         </div>
       )}
 
-      {/* 4-Column Portfolio KPIs (Single Elevation + Hairline Dividers) */}
-      <div className="investments-hero-stats bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--steel-line)]">
-        <div className="p-4 space-y-1 relative" ref={growthTooltipRef}>
+      {/* 4-Column Portfolio KPIs (Single Elevation + Hairline Dividers + 3D Hover Tilt) */}
+      <div
+        ref={heroStatsRef}
+        onMouseMove={handleHeroStatsMouseMove}
+        onMouseLeave={handleHeroStatsMouseLeave}
+        className="investments-hero-stats investments-hero-stats-3d bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--steel-line)]"
+      >
+        <div className={`p-4 space-y-1 relative ${isGrowthTooltipOpen ? 'z-30' : ''}`} ref={growthTooltipRef}>
           <div className="flex items-start justify-between gap-2">
             <span className="text-[11px] font-mono text-[var(--text-dim)] leading-tight pt-0.5">
               Pooled Capital Invested
@@ -1537,14 +2328,34 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 </span>
 
                 <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums border transition ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums border transition-all duration-300 ${
                     momPortfolioStats.growthPct > 0
-                      ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400 border-sky-500/35 group-hover/badges:border-sky-500/70'
+                      ? 'bg-sky-500/14 text-sky-600 dark:text-sky-300 border-sky-400/50 group-hover/badges:border-sky-400 mom-glow-pulse-sky'
                       : momPortfolioStats.growthPct < 0
-                      ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400 border-rose-500/35'
-                      : 'bg-[var(--panel-raised)] text-[var(--text-dim)] border-[var(--steel-line)]'
+                      ? 'bg-rose-500/14 text-rose-600 dark:text-rose-300 border-rose-400/50 group-hover/badges:border-rose-400 mom-glow-pulse-rose'
+                      : 'bg-[var(--panel-raised)] text-[var(--text-dim)] border-[var(--steel-line)] mom-glow-pulse-neutral'
                   }`}
                 >
+                  <span className="relative flex h-1.5 w-1.5 shrink-0">
+                    <span
+                      className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                        momPortfolioStats.growthPct > 0
+                          ? 'bg-sky-400'
+                          : momPortfolioStats.growthPct < 0
+                          ? 'bg-rose-400'
+                          : 'bg-amber-400/80'
+                      }`}
+                    />
+                    <span
+                      className={`relative inline-flex rounded-full h-1.5 w-1.5 ${
+                        momPortfolioStats.growthPct > 0
+                          ? 'bg-sky-500'
+                          : momPortfolioStats.growthPct < 0
+                          ? 'bg-rose-500'
+                          : 'bg-[var(--text-dim)]'
+                      }`}
+                    />
+                  </span>
                   {momPortfolioStats.growthPct > 0 ? (
                     <ArrowUpRight size={10} />
                   ) : momPortfolioStats.growthPct < 0 ? (
@@ -1673,6 +2484,18 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                     <p className="text-[10px] font-sans text-[var(--text-dim)] leading-snug pt-0.5">
                       Compounded using (1 + Total Return)^(1 ÷ {momPortfolioStats.monthsElapsed} mo) − 1 and annualized over 12 months.
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsGrowthTooltipOpen(false);
+                        setSelectedCompoundingMonthKey(null);
+                        setIsCompoundingDrilldownOpen(true);
+                      }}
+                      className="mt-2 w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/45 hover:bg-[var(--yellow)] hover:text-black text-[11px] font-bold text-[var(--yellow)] transition cursor-pointer"
+                    >
+                      <BarChart3 size={12} />
+                      <span>Open Full Monthly Factor Drill-Down</span>
+                    </button>
                   </div>
                 </div>
               )}
@@ -1684,11 +2507,125 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           <div className="text-[11px] font-mono text-[var(--text-dim)] tabular-nums">
             {portfolio.totalInvestors} {portfolio.totalInvestors === 1 ? 'investor' : 'investors'} · {portfolio.overallPaybackPct}% principal repaid
           </div>
+
+          {/* 6-Month Historical Portfolio Trajectory Mini Sparkline SVG */}
+          <div className="pt-2 mt-1.5 border-t border-[var(--steel-line)]/65">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums mb-1">
+              <span className="text-[var(--text-dim)] uppercase tracking-wider truncate">
+                {hoveredSparkIdx !== null && sixMonthSparkline.points[hoveredSparkIdx]
+                  ? sixMonthSparkline.points[hoveredSparkIdx].label
+                  : '6M Trajectory'}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                  {hoveredSparkIdx !== null && sixMonthSparkline.points[hoveredSparkIdx]
+                    ? fmt(sixMonthSparkline.points[hoveredSparkIdx].value)
+                    : `${sixMonthSparkline.sixMonthChangePct > 0 ? '+' : ''}${sixMonthSparkline.sixMonthChangePct.toFixed(1)}% (6M)`}
+                </span>
+                <button
+                  type="button"
+                  id="hero-compounding-drilldown-btn"
+                  onClick={() => {
+                    setSelectedCompoundingMonthKey(null);
+                    setIsCompoundingDrilldownOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] text-[9px] font-bold text-[var(--text)] transition cursor-pointer"
+                  title="Open interactive month-by-month compounding portfolio growth factor drill-down modal"
+                >
+                  <BarChart3 size={9} className="text-[var(--yellow)]" />
+                  <span>Growth Factors</span>
+                </button>
+              </div>
+            </div>
+
+            <svg
+              viewBox={`0 0 ${sixMonthSparkline.width} ${sixMonthSparkline.height}`}
+              className="w-full h-9 overflow-visible block"
+              role="img"
+              aria-label="6-month historical portfolio trajectory sparkline"
+              onMouseLeave={() => setHoveredSparkIdx(null)}
+            >
+              <defs>
+                <linearGradient id="heroPortfolioSparkFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#10B981" stopOpacity="0.32" />
+                  <stop offset="100%" stopColor="#10B981" stopOpacity="0.02" />
+                </linearGradient>
+              </defs>
+
+              {sixMonthSparkline.areaPath && (
+                <path
+                  d={sixMonthSparkline.areaPath}
+                  fill="url(#heroPortfolioSparkFill)"
+                />
+              )}
+
+              {sixMonthSparkline.linePath && (
+                <path
+                  d={sixMonthSparkline.linePath}
+                  fill="none"
+                  stroke="#10B981"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+
+              {sixMonthSparkline.points.map((pt, idx) => {
+                const isActive =
+                  hoveredSparkIdx === idx ||
+                  (hoveredSparkIdx === null && idx === sixMonthSparkline.points.length - 1);
+                return (
+                  <g
+                    key={`spark_${pt.key}`}
+                    onMouseEnter={() => setHoveredSparkIdx(idx)}
+                    onClick={() => {
+                      setSelectedCompoundingMonthKey(pt.key);
+                      setIsCompoundingDrilldownOpen(true);
+                    }}
+                    className="cursor-pointer"
+                  >
+                    <title>{`${pt.label}: ${fmt(pt.value)} — Click to inspect monthly factors`}</title>
+                    <rect
+                      x={pt.x - 16}
+                      y={0}
+                      width={32}
+                      height={sixMonthSparkline.height}
+                      fill="transparent"
+                    />
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={isActive ? 3 : 1.75}
+                      fill={isActive ? '#34D399' : '#10B981'}
+                      stroke="var(--panel)"
+                      strokeWidth={isActive ? 1.5 : 0.75}
+                    />
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
         </div>
 
         <div className="p-4 space-y-1">
-          <div className="text-[11px] font-mono text-[var(--text-dim)]">
-            Principal &amp; Profit Paid Back
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] font-mono text-[var(--text-dim)] leading-tight pt-0.5">
+              Principal &amp; Profit Paid Back
+            </span>
+            <button
+              type="button"
+              id="hero-proof-gallery-btn"
+              onClick={() => {
+                setLedgerTab('proof_gallery');
+                const el = document.getElementById('investments-ledger-and-gallery');
+                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 border border-emerald-500/35 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500 hover:text-black text-[10px] font-mono font-bold transition cursor-pointer shrink-0 whitespace-nowrap tabular-nums"
+              title="Open gallery of all attached investment proof receipts and PDF certificates"
+            >
+              <ImageIcon size={11} />
+              <span>Proof Vault ({allProofRecords.length})</span>
+            </button>
           </div>
           <div className="text-xl sm:text-2xl font-bold font-mono text-amber-600 dark:text-amber-400 tabular-nums">
             {fmt(portfolio.totalPaidBackCombined)}
@@ -1699,8 +2636,25 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         </div>
 
         <div className="p-4 space-y-1">
-          <div className="text-[11px] font-mono text-[var(--text-dim)]">
-            Total Remaining Payable
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] font-mono text-[var(--text-dim)] leading-tight pt-0.5">
+              Total Remaining Payable
+            </span>
+            <button
+              type="button"
+              id="hero-quick-payout-btn"
+              onClick={openQuickPayoutModal}
+              disabled={investors.length === 0}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/45 text-sky-600 dark:text-sky-400 hover:bg-sky-500 hover:text-white text-[10px] font-mono font-bold transition cursor-pointer disabled:opacity-45 shrink-0 whitespace-nowrap"
+              title={
+                investors.length === 0
+                  ? 'Add an investor profile first'
+                  : 'Instantly initiate a profit distribution'
+              }
+            >
+              <Wallet size={11} />
+              <span>Quick Payout</span>
+            </button>
           </div>
           <div
             className={`text-xl sm:text-2xl font-bold font-mono tabular-nums ${
@@ -1717,8 +2671,20 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         </div>
 
         <div className="p-4 space-y-1">
-          <div className="text-[11px] font-mono text-[var(--text-dim)]">
-            Net Profit (After Deductions)
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] font-mono text-[var(--text-dim)] leading-tight pt-0.5">
+              Net Profit (After Deductions)
+            </span>
+            <button
+              type="button"
+              id="export-hero-stats-pdf-btn"
+              onClick={handleExportHeroStatsPdf}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] text-[10px] font-mono font-bold text-[var(--text)] transition cursor-pointer shrink-0 whitespace-nowrap"
+              title="Export portfolio statistics summary as a formatted PDF report"
+            >
+              <FileText size={11} />
+              <span>Export PDF</span>
+            </button>
           </div>
           <div
             className={`text-xl sm:text-2xl font-bold font-mono tabular-nums ${
@@ -1731,6 +2697,76 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           </div>
           <div className="text-[11px] font-mono text-rose-600 dark:text-rose-400 tabular-nums">
             −{fmt(sysFin.periodInvestmentDeductions)} deducted · Owner Est: {fmt(portfolio.ownerNetShareEstimate)}
+          </div>
+        </div>
+
+        {/* Full-Width Inline Portfolio Note / Executive Memo Strip */}
+        <div className="hero-memo-row sm:col-span-2 lg:col-span-4 border-t border-[var(--steel-line)] bg-[var(--bg)]/30 px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-2.5 rounded-b-xl">
+          <label
+            htmlFor="hero-portfolio-memo-input"
+            className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-wider text-[var(--yellow)] shrink-0"
+          >
+            <PenTool size={11} />
+            <span>Executive Memo</span>
+          </label>
+          <input
+            id="hero-portfolio-memo-input"
+            type="text"
+            value={memoDraft}
+            onChange={e => setMemoDraft(e.target.value)}
+            onBlur={() => handleSaveMemoDraft()}
+            onKeyDown={e => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleSaveMemoDraft();
+                (e.currentTarget as HTMLInputElement).blur();
+              } else if (e.key === 'Escape') {
+                setMemoDraft(savedPortfolioMemo);
+                (e.currentTarget as HTMLInputElement).blur();
+              }
+            }}
+            placeholder="Attach custom portfolio note, quarterly guidance, or partner memo..."
+            maxLength={240}
+            className="flex-1 min-w-[200px] bg-transparent hover:bg-[var(--panel-raised)]/40 focus:bg-[var(--panel-raised)]/80 border border-transparent focus:border-[var(--yellow)]/60 rounded-md px-2.5 py-1 text-xs text-[var(--text)] placeholder:text-[var(--text-dim)]/75 focus:outline-none transition"
+          />
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            {memoDraft.trim() !== savedPortfolioMemo.trim() && (
+              <button
+                type="button"
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => handleSaveMemoDraft()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--yellow)] text-black text-[10px] font-mono font-bold cursor-pointer hover:brightness-110 transition"
+              >
+                <Check size={10} strokeWidth={2.5} />
+                <span>Save Memo</span>
+              </button>
+            )}
+            {memoJustSaved && memoDraft.trim() === savedPortfolioMemo.trim() && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/30 text-[10px] font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                <Check size={10} />
+                <span>Saved</span>
+              </span>
+            )}
+            {!memoJustSaved &&
+              savedPortfolioMemo.trim() !== '' &&
+              memoDraft.trim() === savedPortfolioMemo.trim() &&
+              state.investmentPortfolioMemoUpdatedAt && (
+                <span className="text-[10px] font-mono text-[var(--text-dim)] hidden md:inline">
+                  Updated {state.investmentPortfolioMemoUpdatedAt.slice(0, 10)}
+                </span>
+              )}
+            {(memoDraft.trim() !== '' || savedPortfolioMemo.trim() !== '') && (
+              <button
+                type="button"
+                onMouseDown={e => e.preventDefault()}
+                onClick={handleClearMemoDraft}
+                className="p-1 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-rose-500 hover:border-rose-500/45 transition cursor-pointer"
+                title="Clear portfolio memo"
+                aria-label="Clear portfolio memo"
+              >
+                <X size={11} />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -3920,17 +4956,49 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
         </section>
       )}
 
-      {/* Investment & Payback Transactions Ledger */}
-      <section className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl overflow-hidden">
+      {/* Investment & Payback Transactions Ledger + Proof Receipts Gallery */}
+      <section
+        id="investments-ledger-and-gallery"
+        className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl overflow-hidden"
+      >
         <div className="p-4 border-b border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-3 bg-[var(--panel-raised)]">
-          <div className="flex items-center gap-2">
-            <Wallet size={16} className="text-[var(--yellow)]" />
-            <h3 className="font-serif font-bold text-base text-[var(--text)]">
-              All Investment, Payback &amp; Profit Records
-            </h3>
-            <span className="text-xs font-mono text-[var(--text-dim)] tabular-nums">
-              ({filteredRecords.length})
-            </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <Wallet size={16} className="text-[var(--yellow)]" />
+              <h3 className="font-serif font-bold text-base text-[var(--text)]">
+                {ledgerTab === 'proof_gallery'
+                  ? 'Investment Proof Receipts & PDF Certificates'
+                  : 'All Investment, Payback & Profit Records'}
+              </h3>
+            </div>
+
+            <div className="inline-flex items-center rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] p-0.5 text-[11px] font-mono">
+              <button
+                type="button"
+                onClick={() => setLedgerTab('ledger')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap tabular-nums ${
+                  ledgerTab === 'ledger'
+                    ? 'bg-[var(--yellow)] text-black font-bold'
+                    : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                }`}
+              >
+                <Wallet size={11} />
+                <span>Ledger ({filteredRecords.length})</span>
+              </button>
+              <button
+                type="button"
+                id="investments-proof-gallery-tab-btn"
+                onClick={() => setLedgerTab('proof_gallery')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap tabular-nums ${
+                  ledgerTab === 'proof_gallery'
+                    ? 'bg-emerald-500 text-black font-bold'
+                    : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                }`}
+              >
+                <ImageIcon size={11} />
+                <span>Proof Gallery ({allProofRecords.length})</span>
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -3958,42 +5026,302 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
               ))}
             </select>
 
-            <div className="inline-flex items-center rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] p-0.5 text-[11px] font-mono">
-              {(
-                [
-                  { id: 'all', label: 'All' },
-                  { id: 'investment', label: 'Investments' },
-                  { id: 'payback', label: 'Paybacks' },
-                  { id: 'profit_payout', label: 'Profit Payouts' }
-                ] as { id: 'all' | InvestmentEntryType; label: string }[]
-              ).map(tab => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setTypeFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
-                    typeFilter === tab.id
-                      ? 'bg-[var(--yellow)] text-black font-bold'
-                      : 'text-[var(--text-dim)] hover:text-[var(--text)]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+            {ledgerTab === 'ledger' ? (
+              <>
+                <div className="inline-flex items-center rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] p-0.5 text-[11px] font-mono">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'investment', label: 'Investments' },
+                      { id: 'payback', label: 'Paybacks' },
+                      { id: 'profit_payout', label: 'Profit Payouts' }
+                    ] as { id: 'all' | InvestmentEntryType; label: string }[]
+                  ).map(tab => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setTypeFilter(tab.id)}
+                      className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
+                        typeFilter === tab.id
+                          ? 'bg-[var(--yellow)] text-black font-bold'
+                          : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
 
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              disabled={filteredRecords.length === 0}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-bold text-[var(--text)] transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
-            >
-              <Download size={12} />
-              <span>CSV</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  disabled={filteredRecords.length === 0}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-bold text-[var(--text)] transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Download size={12} />
+                  <span>CSV</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="inline-flex items-center rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] p-0.5 text-[11px] font-mono">
+                  {(
+                    [
+                      { id: 'all', label: 'All Files' },
+                      { id: 'image', label: 'Pictures' },
+                      { id: 'pdf', label: 'PDFs' }
+                    ] as { id: 'all' | 'image' | 'pdf'; label: string }[]
+                  ).map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setGalleryFileFilter(opt.id)}
+                      className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
+                        galleryFileFilter === opt.id
+                          ? 'bg-[var(--yellow)] text-black font-bold'
+                          : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inline-flex items-center rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] p-0.5 text-[11px] font-mono">
+                  {(
+                    [
+                      { id: 'all', label: 'All Modes' },
+                      { id: 'full', label: 'Full Lump Sum' },
+                      { id: 'installment', label: 'Installments' }
+                    ] as { id: 'all' | 'full' | 'installment'; label: string }[]
+                  ).map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setGalleryModeFilter(opt.id)}
+                      className={`px-2.5 py-1 rounded-md transition cursor-pointer whitespace-nowrap ${
+                        galleryModeFilter === opt.id
+                          ? 'bg-emerald-500 text-black font-bold'
+                          : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         </div>
 
+        {ledgerTab === 'proof_gallery' ? (
+          <div className="p-4 sm:p-5 space-y-4">
+            {/* Gallery Summary KPI Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
+              <div className="p-3 rounded-xl bg-[var(--bg)]/50 border border-[var(--steel-line)]">
+                <div className="text-[10px] uppercase text-[var(--text-dim)]">Total Proofs</div>
+                <div className="text-base font-bold text-[var(--text)] mt-0.5">
+                  {filteredProofRecords.length}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[var(--bg)]/50 border border-[var(--steel-line)]">
+                <div className="text-[10px] uppercase text-[var(--text-dim)]">JPG / Image Receipts</div>
+                <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  {filteredProofRecords.filter(r => r.proofAttachment?.fileType === 'image').length}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[var(--bg)]/50 border border-[var(--steel-line)]">
+                <div className="text-[10px] uppercase text-[var(--text-dim)]">PDF Certificates</div>
+                <div className="text-base font-bold text-sky-600 dark:text-sky-400 mt-0.5">
+                  {filteredProofRecords.filter(r => r.proofAttachment?.fileType === 'pdf').length}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[var(--bg)]/50 border border-[var(--steel-line)]">
+                <div className="text-[10px] uppercase text-[var(--text-dim)]">Verified Volume</div>
+                <div className="text-base font-bold text-[var(--yellow)] mt-0.5">
+                  {fmt(filteredProofRecords.reduce((s, r) => s + (Number(r.amount) || 0), 0))}
+                </div>
+              </div>
+            </div>
+
+            {filteredProofRecords.length === 0 ? (
+              <div className="py-12 px-4 rounded-xl border border-dashed border-[var(--steel-line)] bg-[var(--bg)]/30 text-center space-y-3">
+                <div className="w-11 h-11 rounded-xl bg-emerald-500/12 border border-emerald-500/30 flex items-center justify-center text-emerald-500 mx-auto">
+                  <ImageIcon size={20} />
+                </div>
+                <div>
+                  <div className="font-semibold text-sm text-[var(--text)]">
+                    {allProofRecords.length === 0
+                      ? 'No Investment Proof Receipts or PDF Certificates Attached Yet'
+                      : 'No Attached Proofs Match Current Filters'}
+                  </div>
+                  <p className="text-xs text-[var(--text-dim)] mt-1 max-w-md mx-auto">
+                    Upload JPG/PNG deposit slips, transfer receipts, or signed PDF certificates when recording any full or installment investment.
+                  </p>
+                </div>
+                {investors.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => openRecordModal(undefined, 'investment')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--yellow)] text-black text-xs font-bold hover:brightness-110 transition cursor-pointer"
+                  >
+                    <Plus size={14} />
+                    <span>Record Investment with Proof</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {filteredProofRecords.map(rec => {
+                  const proof = rec.proofAttachment!;
+                  const resolvedDataUrl =
+                    proof.fileData ||
+                    (proof.docVaultId ? proofVaultDataMap[proof.docVaultId] : '') ||
+                    '';
+                  const isPdf = proof.fileType === 'pdf';
+                  const invObj = investorMap.get(rec.investorId);
+
+                  return (
+                    <div
+                      key={`gal_${rec.id}`}
+                      className="rounded-xl bg-[var(--panel-raised)]/40 border border-[var(--steel-line)] hover:border-[var(--yellow)]/60 overflow-hidden flex flex-col transition group"
+                    >
+                      {/* Thumbnail / PDF Preview Stage */}
+                      <button
+                        type="button"
+                        onClick={() => setViewingProofRecord(rec)}
+                        className="relative h-44 w-full bg-[var(--bg)] border-b border-[var(--steel-line)] flex items-center justify-center overflow-hidden cursor-pointer text-left"
+                        title={`Inspect ${proof.fileName}`}
+                      >
+                        {isPdf ? (
+                          <div className="flex flex-col items-center justify-center gap-2 px-4 text-center">
+                            <div className="w-12 h-12 rounded-xl bg-sky-500/15 border border-sky-500/40 flex items-center justify-center text-sky-500">
+                              <FileText size={24} />
+                            </div>
+                            <div className="text-xs font-semibold text-[var(--text)] line-clamp-2 max-w-[200px]">
+                              {proof.fileName}
+                            </div>
+                            <span className="text-[10px] font-mono text-sky-500 uppercase tracking-wider">
+                              PDF Certificate · Click to View
+                            </span>
+                          </div>
+                        ) : resolvedDataUrl ? (
+                          <img
+                            src={resolvedDataUrl}
+                            alt={proof.fileName}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center gap-1.5 text-[11px] font-mono text-[var(--text-dim)]">
+                            <Loader2 size={18} className="animate-spin text-[var(--yellow)]" />
+                            <span>Loading preview...</span>
+                          </div>
+                        )}
+
+                        <span
+                          className={`absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border shadow-xs ${
+                            isPdf
+                              ? 'bg-sky-500/90 text-white border-sky-400'
+                              : 'bg-emerald-500/90 text-black border-emerald-400'
+                          }`}
+                        >
+                          {isPdf ? <FileText size={10} /> : <ImageIcon size={10} />}
+                          <span>{isPdf ? 'PDF' : 'JPG'}</span>
+                        </span>
+
+                        {rec.type === 'investment' && (
+                          <span
+                            className={`absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border shadow-xs ${
+                              rec.paymentMode === 'installment'
+                                ? 'bg-amber-500/90 text-black border-amber-400'
+                                : 'bg-black/75 text-emerald-300 border-emerald-500/45'
+                            }`}
+                          >
+                            {rec.paymentMode === 'installment'
+                              ? rec.installmentLabel || 'Installment'
+                              : 'Full Lump Sum'}
+                          </span>
+                        )}
+                      </button>
+
+                      {/* Card Body */}
+                      <div className="p-3.5 space-y-2 flex-1 flex flex-col justify-between">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setInspectedInvestorId(rec.investorId)}
+                              className="flex items-center gap-1.5 min-w-0 hover:underline cursor-pointer"
+                            >
+                              {invObj?.photoUrl ? (
+                                <img
+                                  src={invObj.photoUrl}
+                                  alt={rec.investorName}
+                                  referrerPolicy="no-referrer"
+                                  className="w-5 h-5 rounded-full object-cover border border-[var(--steel-line)] shrink-0"
+                                />
+                              ) : (
+                                <span className="w-5 h-5 rounded-full bg-[var(--panel)] border border-[var(--steel-line)] flex items-center justify-center text-[9px] font-bold text-[var(--yellow)] shrink-0">
+                                  {getInitials(rec.investorName)}
+                                </span>
+                              )}
+                              <span className="text-xs font-bold text-[var(--text)] truncate">
+                                {rec.investorName}
+                              </span>
+                            </button>
+                            <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                              {fmt(rec.amount)}
+                            </span>
+                          </div>
+
+                          <div className="text-[10px] font-mono text-[var(--text-dim)] flex items-center justify-between gap-2">
+                            <span>{rec.date} · {rec.method}</span>
+                            {rec.referenceNo && <span className="truncate">Ref: {rec.referenceNo}</span>}
+                          </div>
+
+                          <p className="text-[11px] text-[var(--text-dim)] line-clamp-1" title={rec.purposeOrNote}>
+                            {rec.purposeOrNote}
+                          </p>
+                        </div>
+
+                        <div className="pt-2.5 border-t border-[var(--steel-line)] flex items-center justify-between gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setViewingProofRecord(rec)}
+                            className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] text-[11px] font-bold text-[var(--text)] cursor-pointer transition"
+                          >
+                            <Eye size={12} />
+                            <span>Inspect</span>
+                          </button>
+
+                          {resolvedDataUrl && (
+                            <a
+                              href={resolvedDataUrl}
+                              download={proof.fileName || `Proof_${rec.date}.${isPdf ? 'pdf' : 'jpg'}`}
+                              className="p-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] text-[var(--text-dim)] transition"
+                              title="Download proof file"
+                            >
+                              <Download size={13} />
+                            </a>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => openRecordModal(rec.investorId, rec.type, rec.amount, rec)}
+                            className="p-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] text-[var(--text-dim)] transition cursor-pointer"
+                            title="Edit entry / replace proof"
+                          >
+                            <Edit2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
@@ -4003,7 +5331,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 <th className="py-2.5 px-3">Type</th>
                 <th className="py-2.5 px-3">Purpose / Method</th>
                 <th className="py-2.5 px-3">Profit Deduction</th>
-                <th className="py-2.5 px-3">Sign</th>
+                <th className="py-2.5 px-3">Sign &amp; Proof</th>
                 <th className="py-2.5 px-4 text-right">Amount</th>
                 <th className="py-2.5 px-4 text-right">Actions</th>
               </tr>
@@ -4022,6 +5350,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                   const meta = TYPE_META[rec.type];
                   const invObj = investorMap.get(rec.investorId);
                   const signToShow = rec.attachmentSignatureUrl || invObj?.signatureUrl;
+                  const proof = rec.proofAttachment;
 
                   return (
                     <tr
@@ -4060,16 +5389,31 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                       </td>
 
                       <td className="py-3 px-3 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${meta.bgClass} ${meta.borderClass} ${meta.colorClass}`}
-                        >
-                          {rec.type === 'investment' ? (
-                            <ArrowDownLeft size={11} />
-                          ) : (
-                            <ArrowUpRight size={11} />
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${meta.bgClass} ${meta.borderClass} ${meta.colorClass}`}
+                          >
+                            {rec.type === 'investment' ? (
+                              <ArrowDownLeft size={11} />
+                            ) : (
+                              <ArrowUpRight size={11} />
+                            )}
+                            <span>{meta.label}</span>
+                          </span>
+                          {rec.type === 'investment' && (
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${
+                                rec.paymentMode === 'installment'
+                                  ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                                  : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                              }`}
+                            >
+                              {rec.paymentMode === 'installment'
+                                ? rec.installmentLabel || 'Installment'
+                                : 'Full Lump Sum'}
+                            </span>
                           )}
-                          <span>{meta.label}</span>
-                        </span>
+                        </div>
                       </td>
 
                       <td className="py-3 px-3 max-w-[240px]">
@@ -4107,28 +5451,60 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                       </td>
 
                       <td className="py-3 px-3">
-                        {signToShow ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPreviewSignatureData({
-                                title: `${rec.investorName} — Transaction Signature`,
-                                signatureUrl: signToShow,
-                                subtitle: `${rec.date} · ${TYPE_META[rec.type].label} · ${fmt(rec.amount)}`
-                              })
-                            }
-                            className="h-7 px-1.5 bg-white rounded border border-slate-300 flex items-center justify-center cursor-pointer"
-                            title="View attached signature"
-                          >
-                            <img
-                              src={signToShow}
-                              alt="Signature"
-                              className="h-5 w-auto max-w-[64px] object-contain"
-                            />
-                          </button>
-                        ) : (
-                          <span className="text-[10px] font-mono text-[var(--text-dim)]">—</span>
-                        )}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {proof ? (
+                            <button
+                              type="button"
+                              onClick={() => setViewingProofRecord(rec)}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-mono font-bold cursor-pointer transition whitespace-nowrap ${
+                                proof.fileType === 'pdf'
+                                  ? 'bg-sky-500/15 border-sky-500/40 text-sky-600 dark:text-sky-300 hover:bg-sky-500 hover:text-white'
+                                  : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500 hover:text-black'
+                              }`}
+                              title={`View proof of investment: ${proof.fileName}`}
+                            >
+                              {proof.fileType === 'pdf' ? (
+                                <FileText size={11} />
+                              ) : (
+                                <ImageIcon size={11} />
+                              )}
+                              <span>{proof.fileType === 'pdf' ? 'PDF Proof' : 'JPG Proof'}</span>
+                            </button>
+                          ) : rec.type === 'investment' ? (
+                            <button
+                              type="button"
+                              onClick={() => openRecordModal(rec.investorId, rec.type, rec.amount, rec)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500 hover:text-black text-[10px] font-mono font-bold cursor-pointer transition whitespace-nowrap"
+                              title="Attach JPG/PDF proof of investment"
+                            >
+                              <Upload size={10} />
+                              <span>Add Proof</span>
+                            </button>
+                          ) : null}
+
+                          {signToShow ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewSignatureData({
+                                  title: `${rec.investorName} — Transaction Signature`,
+                                  signatureUrl: signToShow,
+                                  subtitle: `${rec.date} · ${TYPE_META[rec.type].label} · ${fmt(rec.amount)}`
+                                })
+                              }
+                              className="h-7 px-1.5 bg-white rounded border border-slate-300 flex items-center justify-center cursor-pointer"
+                              title="View attached signature"
+                            >
+                              <img
+                                src={signToShow}
+                                alt="Signature"
+                                className="h-5 w-auto max-w-[54px] object-contain"
+                              />
+                            </button>
+                          ) : !proof && rec.type !== 'investment' ? (
+                            <span className="text-[10px] font-mono text-[var(--text-dim)]">—</span>
+                          ) : null}
+                        </div>
                       </td>
 
                       <td className="py-3 px-4 text-right font-mono font-bold tabular-nums whitespace-nowrap">
@@ -4174,6 +5550,7 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
             </tbody>
           </table>
         </div>
+        )}
       </section>
 
       {/* ========================================================================= */}
@@ -4667,6 +6044,195 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                 </div>
               </div>
 
+              {/* Investment Payment Structure: Full Amount vs Per Installment */}
+              {recType === 'investment' && (
+                <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[var(--text-dim)]">
+                      Investment Collection Mode
+                    </span>
+                    <div className="inline-flex items-center rounded-lg bg-[var(--bg)] border border-[var(--steel-line)] p-0.5 text-[11px] font-mono">
+                      <button
+                        type="button"
+                        onClick={() => setRecPaymentMode('full')}
+                        className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer ${
+                          recPaymentMode === 'full'
+                            ? 'bg-emerald-500 text-black'
+                            : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        Full Amount at Once
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRecPaymentMode('installment')}
+                        className={`px-2.5 py-1 rounded-md font-bold transition cursor-pointer ${
+                          recPaymentMode === 'installment'
+                            ? 'bg-amber-500 text-black'
+                            : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        Per Installment
+                      </button>
+                    </div>
+                  </div>
+
+                  {recPaymentMode === 'installment' && (
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-mono uppercase text-[var(--text-dim)]">
+                        Installment / Tranche Reference
+                      </label>
+                      <input
+                        type="text"
+                        value={recInstallmentLabel}
+                        onChange={e => setRecInstallmentLabel(e.target.value)}
+                        placeholder="e.g. Installment #1 of 3 · Tranche A"
+                        className="w-full bg-[var(--bg)] border border-[var(--steel-line)] rounded-lg px-3 py-1.5 text-xs text-[var(--text)] font-mono focus:outline-none focus:border-[var(--yellow)]"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Proof of Investment Document Upload (JPG / PNG / PDF) */}
+              <div
+                className={`p-3.5 rounded-xl border space-y-2.5 ${
+                  recProofError
+                    ? 'bg-rose-500/8 border-rose-500/55'
+                    : recProofAttachment
+                    ? 'bg-emerald-500/6 border-emerald-500/40'
+                    : 'bg-[var(--panel-raised)] border-dashed border-[var(--steel-line)]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck
+                      size={14}
+                      className={
+                        recProofAttachment
+                          ? 'text-emerald-500'
+                          : recType === 'investment'
+                          ? 'text-amber-500'
+                          : 'text-[var(--text-dim)]'
+                      }
+                    />
+                    <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[var(--text)]">
+                      Proof of Investment (JPG / PNG / PDF)
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${
+                        recType === 'investment'
+                          ? 'bg-rose-500/15 text-rose-500 border border-rose-500/35'
+                          : 'bg-[var(--bg)] text-[var(--text-dim)] border border-[var(--steel-line)]'
+                      }`}
+                    >
+                      {recType === 'investment' ? 'Required' : 'Optional'}
+                    </span>
+                  </div>
+
+                  <input
+                    ref={recProofInputRef}
+                    type="file"
+                    accept="image/jpeg,image/jpg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.pdf"
+                    onChange={handleProofFileUpload}
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    disabled={isProcessingProof}
+                    onClick={() => recProofInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] text-[11px] font-bold text-[var(--text)] cursor-pointer transition disabled:opacity-50"
+                  >
+                    {isProcessingProof ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Upload size={12} />
+                    )}
+                    <span>
+                      {recProofAttachment ? 'Replace JPG / PDF' : 'Upload JPG / PDF'}
+                    </span>
+                  </button>
+                </div>
+
+                {!recProofAttachment ? (
+                  <p className="text-[11px] text-[var(--text-dim)] leading-relaxed">
+                    Attach bank deposit slip, cheque scan, transfer screenshot (JPG/PNG), or signed PDF receipt covering{' '}
+                    {recPaymentMode === 'installment' ? 'this installment tranche' : 'the full investment amount'}.
+                  </p>
+                ) : (
+                  <div className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-[var(--bg)] border border-[var(--steel-line)]">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {recProofAttachment.fileType === 'image' && recProofAttachment.fileData ? (
+                        <img
+                          src={recProofAttachment.fileData}
+                          alt={recProofAttachment.fileName}
+                          className="w-11 h-11 rounded object-cover border border-[var(--steel-line)] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded bg-sky-500/15 border border-sky-500/35 flex items-center justify-center text-sky-500 shrink-0">
+                          <FileText size={18} />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text)] truncate">
+                          {recProofAttachment.fileName}
+                        </div>
+                        <div className="text-[10px] font-mono text-[var(--text-dim)]">
+                          {recProofAttachment.fileType === 'pdf' ? 'PDF Document' : 'Image Receipt'}
+                          {recProofAttachment.fileSize
+                            ? ` · ${Math.max(1, Math.round(recProofAttachment.fileSize / 1024))} KB`
+                            : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setViewingProofRecord({
+                            id: editingRecord?.id || 'draft_preview',
+                            investorId: recInvestorId,
+                            investorName:
+                              investors.find(i => i.id === recInvestorId)?.name || 'Investor',
+                            type: recType,
+                            date: recDate || todayISO(),
+                            amount: parseFloat(recAmount) || 0,
+                            method: recMethod,
+                            referenceNo: recRefNo || undefined,
+                            purposeOrNote: recNote || 'Proof Preview',
+                            subtractFromProfit: recSubtractFromProfit,
+                            paymentMode: recPaymentMode,
+                            installmentLabel: recInstallmentLabel || undefined,
+                            proofAttachment: recProofAttachment
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-500/15 border border-sky-500/35 text-sky-600 dark:text-sky-300 text-[10px] font-bold hover:bg-sky-500 hover:text-white cursor-pointer transition"
+                      >
+                        <Eye size={11} />
+                        <span>Preview</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRecProofAttachment(undefined)}
+                        className="p-1.5 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-rose-500 cursor-pointer"
+                        title="Remove attached proof"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {recProofError && (
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-500">
+                    <AlertTriangle size={12} className="shrink-0" />
+                    <span>{recProofError}</span>
+                  </div>
+                )}
+              </div>
+
               {/* Subtract Off Business Profit Toggle + Live Preview */}
               <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2">
                 <label className="flex items-start gap-2.5 cursor-pointer">
@@ -4913,13 +6479,14 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                         <th className="py-2.5 px-3 text-right">Amount</th>
                         <th className="py-2.5 px-3 text-right">Principal Bal.</th>
                         <th className="py-2.5 px-3 text-right">Profit Paid Cum.</th>
+                        <th className="py-2.5 px-3 text-center">Proof</th>
                         <th className="py-2.5 px-3 text-right">Edit</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--steel-line)] font-mono tabular-nums">
                       {inspectedPassbook.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="py-8 text-center text-[var(--text-dim)]">
+                          <td colSpan={8} className="py-8 text-center text-[var(--text-dim)]">
                             No deposits, paybacks, or profit payouts recorded for this investor yet.
                           </td>
                         </tr>
@@ -4937,6 +6504,13 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                               </td>
                               <td className="py-2.5 px-3 whitespace-nowrap">
                                 <span className={`font-semibold ${meta.colorClass}`}>{meta.label}</span>
+                                {rec.type === 'investment' && (
+                                  <div className="text-[9px] text-[var(--text-dim)]">
+                                    {rec.paymentMode === 'installment'
+                                      ? rec.installmentLabel || 'Installment'
+                                      : 'Full Amount'}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2.5 px-3 font-sans max-w-[210px] truncate text-[var(--text)]">
                                 {rec.purposeOrNote} ({rec.method})
@@ -4949,6 +6523,25 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
                               </td>
                               <td className="py-2.5 px-3 text-right text-sky-600 dark:text-sky-400 whitespace-nowrap">
                                 {fmt(row.runningProfitPaid)}
+                              </td>
+                              <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                {rec.proofAttachment ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setViewingProofRecord(rec)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-300 text-[10px] font-bold hover:bg-emerald-500 hover:text-black cursor-pointer"
+                                    title={`View ${rec.proofAttachment.fileName}`}
+                                  >
+                                    {rec.proofAttachment.fileType === 'pdf' ? (
+                                      <FileText size={10} />
+                                    ) : (
+                                      <ImageIcon size={10} />
+                                    )}
+                                    <span>{rec.proofAttachment.fileType === 'pdf' ? 'PDF' : 'JPG'}</span>
+                                  </button>
+                                ) : (
+                                  <span className="text-[10px] text-[var(--text-dim)]">—</span>
+                                )}
                               </td>
                               <td className="py-2.5 px-3 text-right whitespace-nowrap">
                                 <button
@@ -5730,6 +7323,688 @@ export const InvestmentsView: React.FC<InvestmentsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 7: MONTH-BY-MONTH COMPOUNDING GROWTH FACTORS DRILL-DOWN             */}
+      {/* ========================================================================= */}
+      {isCompoundingDrilldownOpen && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setIsCompoundingDrilldownOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Month-by-Month Compounding Portfolio Growth Factors"
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-5xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+          >
+            <div className="px-5 py-4 border-b border-[var(--steel-line)] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+                  <BarChart3 size={18} />
+                </div>
+                <div>
+                  <h3 className="font-serif font-bold text-base sm:text-lg text-[var(--text)]">
+                    Month-by-Month Compounding Portfolio Growth Factors
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-dim)]">
+                    Full financial factor decomposition: Capital Injection Factor + Profit Yield Factor = Monthly Growth Factor (Closing ÷ Opening).
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const headers = [
+                      'Month',
+                      'Opening Base (Rs)',
+                      'Capital Added (Rs)',
+                      'Profit Paid (Rs)',
+                      'Principal Payback (Rs)',
+                      'Active Principal (Rs)',
+                      'Closing Value (Rs)',
+                      'Capital Factor (+x)',
+                      'Yield Factor (+x)',
+                      'Total Growth Factor (x)',
+                      'MoM Growth (%)',
+                      'Cumulative Multiplier (x)',
+                      'Annualized Pace (%)'
+                    ];
+                    const rows = monthlyCompoundingFactors.rows.map(r => [
+                      r.monthKey,
+                      r.openingValue,
+                      r.invested,
+                      r.profitPayout,
+                      r.principalPayback,
+                      r.closingActivePrincipal,
+                      r.closingValue,
+                      r.monthlyFactor !== null ? `+${r.capitalFactor.toFixed(4)}x` : '—',
+                      r.monthlyFactor !== null ? `+${r.yieldFactor.toFixed(4)}x` : '—',
+                      r.monthlyFactor !== null ? `${r.monthlyFactor.toFixed(4)}x` : r.isSeedMonth ? 'Seed Base' : '1.0000x',
+                      `${r.momPct > 0 ? '+' : ''}${r.momPct.toFixed(2)}%`,
+                      `${r.cumulativeMultiplier.toFixed(4)}x`,
+                      r.monthlyFactor !== null ? `${r.annualizedMonthRatePct.toFixed(1)}%` : '—'
+                    ]);
+                    downloadCSV(`Compounding_Growth_Factors_${todayISO()}`, headers, rows);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-bold text-[var(--text)] cursor-pointer transition"
+                >
+                  <Download size={12} />
+                  <span>CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const headers = [
+                      'Month',
+                      'Opening',
+                      '+ Capital',
+                      '+ Profit',
+                      '- Payback',
+                      'Closing Total',
+                      'Cap Factor',
+                      'Yield Factor',
+                      'Total Factor',
+                      'Cumul x'
+                    ];
+                    const rows = monthlyCompoundingFactors.rows.map(r => [
+                      `${r.monthLabel} (${r.monthKey})`,
+                      fmt(r.openingValue),
+                      r.invested > 0 ? `+${fmt(r.invested)}` : '-',
+                      r.profitPayout > 0 ? `+${fmt(r.profitPayout)}` : '-',
+                      r.principalPayback > 0 ? `-${fmt(r.principalPayback)}` : '-',
+                      fmt(r.closingValue),
+                      r.monthlyFactor !== null ? `+${r.capitalFactor.toFixed(4)}x` : '-',
+                      r.monthlyFactor !== null ? `+${r.yieldFactor.toFixed(4)}x` : '-',
+                      r.monthlyFactor !== null ? `${r.monthlyFactor.toFixed(4)}x` : r.isSeedMonth ? 'Seed' : '1.0000x',
+                      `${r.cumulativeMultiplier.toFixed(4)}x`
+                    ]);
+                    exportTablePDF(
+                      'Month-by-Month Compounding Growth Factors Report',
+                      headers,
+                      rows,
+                      `Compounding_Growth_Factors_${todayISO()}`,
+                      'landscape',
+                      companyName,
+                      `Seed Base: ${fmt(monthlyCompoundingFactors.seedBase)} · Latest Portfolio: ${fmt(monthlyCompoundingFactors.latestClosing)} · Cumulative Multiplier: ${monthlyCompoundingFactors.overallMultiplier.toFixed(3)}x`,
+                      `CMGR: ${momPortfolioStats.cmgrPct > 0 ? '+' : ''}${momPortfolioStats.cmgrPct.toFixed(2)}%/mo · Annualized CAGR: ${momPortfolioStats.cagrPct.toFixed(1)}%/yr · Generated ${todayISO()}`
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] text-xs font-bold text-[var(--text)] cursor-pointer transition"
+                >
+                  <FileText size={12} />
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsCompoundingDrilldownOpen(false)}
+                  className="p-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                  aria-label="Close compounding factors modal"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+
+            {/* Top Compounding Summary Bar */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[var(--steel-line)] border-b border-[var(--steel-line)] bg-[var(--bg)]/40 font-mono tabular-nums">
+              <div className="p-3.5">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+                  Seed Baseline
+                </div>
+                <div className="text-sm font-bold text-[var(--text)] mt-0.5">
+                  {fmt(monthlyCompoundingFactors.seedBase)}
+                </div>
+              </div>
+              <div className="p-3.5">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+                  Latest Portfolio Total
+                </div>
+                <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                  {fmt(monthlyCompoundingFactors.latestClosing)}
+                </div>
+              </div>
+              <div className="p-3.5">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+                  Active Principal
+                </div>
+                <div className="text-sm font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                  {fmt(monthlyCompoundingFactors.latestActivePrincipal)}
+                </div>
+              </div>
+              <div className="p-3.5">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+                  Cumulative Multiplier
+                </div>
+                <div className="text-sm font-bold text-sky-600 dark:text-sky-400 mt-0.5">
+                  {monthlyCompoundingFactors.overallMultiplier.toFixed(3)}×
+                </div>
+              </div>
+              <div className="p-3.5 col-span-2 sm:col-span-1">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">
+                  CMGR / CAGR Pace
+                </div>
+                <div className="text-sm font-bold text-[var(--yellow)] mt-0.5">
+                  {momPortfolioStats.cmgrPct > 0 ? '+' : ''}
+                  {momPortfolioStats.cmgrPct.toFixed(2)}%/mo · {momPortfolioStats.cagrPct.toFixed(1)}%/yr
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-auto flex-1 flex flex-col">
+              {/* Interactive Financial Factor Breakdown Inspector for Selected Month */}
+              {activeCompoundingRow && (
+                <div className="p-4 border-b border-[var(--steel-line)] bg-[var(--panel-raised)]/35 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--yellow)]/15 border border-[var(--yellow)]/40 text-xs font-mono font-bold text-[var(--yellow)]">
+                        <Calculator size={12} />
+                        <span>
+                          {activeCompoundingRow.monthLabel} ({activeCompoundingRow.monthKey})
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-mono text-[var(--text-dim)]">
+                        {activeCompoundingRow.txCount} {activeCompoundingRow.txCount === 1 ? 'ledger entry' : 'ledger entries'} ·{' '}
+                        {activeCompoundingRow.isSeedMonth
+                          ? 'Initial Seed Month'
+                          : `Factor ${
+                              activeCompoundingRow.monthlyFactor !== null
+                                ? `${activeCompoundingRow.monthlyFactor.toFixed(4)}×`
+                                : '1.0000×'
+                            }`}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {(() => {
+                        const idx = monthlyCompoundingFactors.rows.findIndex(
+                          r => r.monthKey === activeCompoundingRow.monthKey
+                        );
+                        const prevRow = idx > 0 ? monthlyCompoundingFactors.rows[idx - 1] : null;
+                        const nextRow =
+                          idx >= 0 && idx < monthlyCompoundingFactors.rows.length - 1
+                            ? monthlyCompoundingFactors.rows[idx + 1]
+                            : null;
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              disabled={!prevRow}
+                              onClick={() => prevRow && setSelectedCompoundingMonthKey(prevRow.monthKey)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[11px] font-mono text-[var(--text)] disabled:opacity-35 cursor-pointer"
+                              title="Inspect previous month"
+                            >
+                              <ChevronLeft size={12} />
+                              <span>Prev</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!nextRow}
+                              onClick={() => nextRow && setSelectedCompoundingMonthKey(nextRow.monthKey)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[11px] font-mono text-[var(--text)] disabled:opacity-35 cursor-pointer"
+                              title="Inspect next month"
+                            >
+                              <span>Next</span>
+                              <ChevronRight size={12} />
+                            </button>
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </div>
+
+                  {/* Factor Decomposition Visual Equation & Bar */}
+                  <div className="bg-[var(--bg)]/60 border border-[var(--steel-line)] rounded-lg p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                      <span className="text-[var(--text-dim)] uppercase tracking-wider text-[10px]">
+                        Monthly Factor Decomposition Equation
+                      </span>
+                      {activeCompoundingRow.monthlyFactor !== null ? (
+                        <span className="text-[var(--text)] font-bold">
+                          1.0000 (Base) +{' '}
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            {activeCompoundingRow.capitalFactor.toFixed(4)} (Capital)
+                          </span>{' '}
+                          +{' '}
+                          <span className="text-sky-600 dark:text-sky-400">
+                            {activeCompoundingRow.yieldFactor.toFixed(4)} (Profit Yield)
+                          </span>{' '}
+                          ={' '}
+                          <span className="text-amber-600 dark:text-amber-400">
+                            {activeCompoundingRow.monthlyFactor.toFixed(4)}×
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                          Seed Baseline Established: {fmt(activeCompoundingRow.closingValue)} (1.0000×)
+                        </span>
+                      )}
+                    </div>
+
+                    {activeCompoundingRow.monthlyFactor !== null &&
+                      activeCompoundingRow.monthlyFactor > 0 && (() => {
+                        const total = activeCompoundingRow.monthlyFactor;
+                        const baseW = (1 / total) * 100;
+                        const capW = (activeCompoundingRow.capitalFactor / total) * 100;
+                        const yieldW = Math.max(0, 100 - baseW - capW);
+                        return (
+                          <svg
+                            viewBox="0 0 100 6"
+                            preserveAspectRatio="none"
+                            className="w-full h-2.5 rounded-full overflow-hidden bg-[var(--panel-raised)] border border-[var(--steel-line)] block"
+                            role="img"
+                            aria-label="Factor decomposition visual breakdown bar"
+                          >
+                            <rect x={0} y={0} width={baseW} height={6} fill="#64748B" fillOpacity={0.7}>
+                              <title>Opening Base (1.0000x)</title>
+                            </rect>
+                            {capW > 0 && (
+                              <rect x={baseW} y={0} width={capW} height={6} fill="#10B981">
+                                <title>{`Capital Factor: +${activeCompoundingRow.capitalFactor.toFixed(4)}x`}</title>
+                              </rect>
+                            )}
+                            {yieldW > 0 && (
+                              <rect x={baseW + capW} y={0} width={yieldW} height={6} fill="#0EA5E9">
+                                <title>{`Profit Yield Factor: +${activeCompoundingRow.yieldFactor.toFixed(4)}x`}</title>
+                              </rect>
+                            )}
+                          </svg>
+                        );
+                      })()}
+                  </div>
+
+                  {/* 4 Financial Factor Cards */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px] font-mono tabular-nums">
+                    {/* Card A: Capital Velocity */}
+                    <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg p-3 space-y-1.5">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)] font-bold">
+                        1. Capital Flow Factors
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-dim)]">Opening Base</span>
+                        <span className="text-[var(--text)]">{fmt(activeCompoundingRow.openingValue)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-dim)]">+ Capital Added</span>
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          +{fmt(activeCompoundingRow.invested)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-dim)]">− Principal Repaid</span>
+                        <span className="text-amber-600 dark:text-amber-400">
+                          −{fmt(activeCompoundingRow.principalPayback)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between pt-1 border-t border-[var(--steel-line)] font-bold">
+                        <span className="text-[var(--text)]">Active Principal</span>
+                        <span className="text-[var(--text)]">
+                          {fmt(activeCompoundingRow.closingActivePrincipal)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Card B: Return & Yield Factors */}
+                    <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg p-3 space-y-1.5">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)] font-bold">
+                        2. Profit Yield Factors
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-dim)]">+ Month Profit Paid</span>
+                        <span className="text-sky-600 dark:text-sky-400">
+                          +{fmt(activeCompoundingRow.profitPayout)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-dim)]">Yield vs Opening</span>
+                        <span className="text-sky-600 dark:text-sky-400">
+                          +{(activeCompoundingRow.yieldFactor * 100).toFixed(2)}%
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-dim)]">Yield vs Active Cap</span>
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          +{activeCompoundingRow.profitYieldOnActivePct.toFixed(2)}%
+                        </span>
+                      </div>
+                      <div className="flex justify-between pt-1 border-t border-[var(--steel-line)] font-bold">
+                        <span className="text-[var(--text)]">Cumul. Profit Paid</span>
+                        <span className="text-sky-600 dark:text-sky-400">
+                          {fmt(activeCompoundingRow.cumulativeProfitPaid)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Card C: Compounding Mechanics */}
+                    <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg p-3 space-y-1.5">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)] font-bold">
+                        3. Compounding Mechanics
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-dim)]">Monthly Factor</span>
+                        <span className="font-bold text-amber-600 dark:text-amber-400">
+                          {activeCompoundingRow.monthlyFactor !== null
+                            ? `${activeCompoundingRow.monthlyFactor.toFixed(4)}×`
+                            : 'Seed Base'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-dim)]">Chained Factor</span>
+                        <span className="font-bold text-sky-600 dark:text-sky-400">
+                          {activeCompoundingRow.cumulativeMultiplier.toFixed(4)}×
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-[var(--text-dim)]">Annualized Run-Rate</span>
+                        <span className="text-[var(--yellow)]">
+                          {activeCompoundingRow.annualizedMonthRatePct > 0 ? '+' : ''}
+                          {activeCompoundingRow.annualizedMonthRatePct.toFixed(1)}%/yr
+                        </span>
+                      </div>
+                      <div className="flex justify-between pt-1 border-t border-[var(--steel-line)] font-bold">
+                        <span className="text-[var(--text)]">Cumul. Payback %</span>
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          {activeCompoundingRow.paybackRatioPct}%
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Card D: Partner Attribution in Month */}
+                    <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg p-3 space-y-1.5">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)] font-bold">
+                        4. Partner Breakdown
+                      </div>
+                      {activeCompoundingRow.investorBreakdowns.length === 0 ? (
+                        <div className="text-[11px] font-sans text-[var(--text-dim)] pt-2">
+                          No partner transactions recorded in {activeCompoundingRow.monthLabel} (carry-forward compounding month).
+                        </div>
+                      ) : (
+                        <div className="space-y-1 max-h-24 overflow-y-auto pr-0.5">
+                          {activeCompoundingRow.investorBreakdowns.map(inv => (
+                            <div
+                              key={`cmp_inv_${activeCompoundingRow.monthKey}_${inv.investorId}`}
+                              className="flex items-center justify-between gap-2 text-[10px]"
+                            >
+                              <span className="text-[var(--text)] truncate font-sans font-medium">
+                                {inv.investorName}
+                              </span>
+                              <span className="shrink-0 text-right">
+                                {inv.invested > 0 && (
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    +{fmt(inv.invested)}
+                                  </span>
+                                )}
+                                {inv.profitPayout > 0 && (
+                                  <span className="text-sky-600 dark:text-sky-400 ml-1">
+                                    +{fmt(inv.profitPayout)}
+                                  </span>
+                                )}
+                                {inv.principalPayback > 0 && (
+                                  <span className="text-amber-600 dark:text-amber-400 ml-1">
+                                    −{fmt(inv.principalPayback)}
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Month-by-Month Compounding Table */}
+              <div className="overflow-auto flex-1">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="sticky top-0 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] text-[10px] font-mono uppercase tracking-wider text-[var(--text-dim)]">
+                    <tr>
+                      <th className="py-2.5 px-4">Month</th>
+                      <th className="py-2.5 px-3 text-right">Opening Base</th>
+                      <th className="py-2.5 px-3 text-right">+ Capital</th>
+                      <th className="py-2.5 px-3 text-right">+ Profit Paid</th>
+                      <th className="py-2.5 px-3 text-right">− Payback</th>
+                      <th className="py-2.5 px-3 text-right">Closing Total</th>
+                      <th className="py-2.5 px-3 text-right">Cap Factor</th>
+                      <th className="py-2.5 px-3 text-right">Yield Factor</th>
+                      <th className="py-2.5 px-3 text-right">Total Factor</th>
+                      <th className="py-2.5 px-4 text-right">Cumulative ×</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--steel-line)] font-mono tabular-nums">
+                    {monthlyCompoundingFactors.rows
+                      .slice()
+                      .reverse()
+                      .map(row => {
+                        const isSelected = activeCompoundingRow?.monthKey === row.monthKey;
+                        return (
+                          <tr
+                            key={`cmp_fac_${row.monthKey}`}
+                            onClick={() => setSelectedCompoundingMonthKey(row.monthKey)}
+                            className={`cursor-pointer transition ${
+                              isSelected
+                                ? 'bg-[var(--yellow)]/10 ring-1 ring-inset ring-[var(--yellow)]/45'
+                                : 'hover:bg-[var(--panel-raised)]/45'
+                            }`}
+                          >
+                            <td className="py-2.5 px-4 font-semibold text-[var(--text)] whitespace-nowrap">
+                              <span className={isSelected ? 'text-[var(--yellow)]' : ''}>
+                                {row.monthLabel}
+                              </span>
+                              <span className="ml-1.5 text-[10px] text-[var(--text-dim)] font-normal">
+                                ({row.monthKey})
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-[var(--text-dim)] whitespace-nowrap">
+                              {fmt(row.openingValue)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                              {row.invested > 0 ? `+${fmt(row.invested)}` : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-sky-600 dark:text-sky-400 whitespace-nowrap">
+                              {row.profitPayout > 0 ? `+${fmt(row.profitPayout)}` : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                              {row.principalPayback > 0 ? `−${fmt(row.principalPayback)}` : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-[var(--text)] whitespace-nowrap">
+                              {fmt(row.closingValue)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                              {row.monthlyFactor !== null && row.capitalFactor > 0
+                                ? `+${row.capitalFactor.toFixed(4)}×`
+                                : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-sky-600 dark:text-sky-400 whitespace-nowrap">
+                              {row.monthlyFactor !== null && row.yieldFactor > 0
+                                ? `+${row.yieldFactor.toFixed(4)}×`
+                                : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                              {row.monthlyFactor !== null
+                                ? `${row.monthlyFactor.toFixed(4)}×`
+                                : row.isSeedMonth
+                                ? 'Seed Base'
+                                : '1.0000×'}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-bold text-sky-600 dark:text-sky-400 whitespace-nowrap">
+                              {row.cumulativeMultiplier.toFixed(4)}×
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-[var(--steel-line)] bg-[var(--bg)]/35 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--text-dim)]">
+              <span>
+                Click any month row to inspect its financial factor breakdown · Formula: 1 + Cap Factor + Yield Factor = Total Factor
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsCompoundingDrilldownOpen(false)}
+                className="px-3.5 py-1.5 rounded-lg bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 8: PROOF OF INVESTMENT VIEWER (JPG / PNG / PDF)                     */}
+      {/* ========================================================================= */}
+      {viewingProofRecord && viewingProofRecord.proofAttachment && (() => {
+        const proof = viewingProofRecord.proofAttachment;
+        const isPdf =
+          proof.fileType === 'pdf' || viewerProofDataUrl.startsWith('data:application/pdf');
+        const zoomWidthClasses = ['w-3/4', 'w-full', 'w-[125%]', 'w-[150%]', 'w-[200%]'];
+        const zoomPctLabels = ['75%', '100%', '125%', '150%', '200%'];
+        const rotateClass =
+          proofRotationDeg === 90
+            ? 'rotate-90'
+            : proofRotationDeg === 180
+            ? 'rotate-180'
+            : proofRotationDeg === 270
+            ? '-rotate-90'
+            : 'rotate-0';
+
+        return (
+          <div
+            className="fixed inset-0 z-[120] flex items-center justify-center bg-black/85 backdrop-blur-xs p-3 sm:p-6"
+            onClick={() => setViewingProofRecord(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Proof of Investment Document Viewer"
+              onClick={e => e.stopPropagation()}
+              className="w-full max-w-4xl bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+            >
+              <div className="px-5 py-3.5 border-b border-[var(--steel-line)] bg-[var(--panel-raised)] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-500 shrink-0">
+                    {isPdf ? <FileText size={18} /> : <ImageIcon size={18} />}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="font-serif font-bold text-base text-[var(--text)] truncate">
+                        Proof of Investment — {viewingProofRecord.investorName}
+                      </h3>
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-400 text-[10px] font-mono font-bold">
+                        {fmt(viewingProofRecord.amount)}
+                      </span>
+                      {viewingProofRecord.type === 'investment' && (
+                        <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-600 dark:text-amber-300 text-[10px] font-mono font-bold">
+                          {viewingProofRecord.paymentMode === 'installment'
+                            ? viewingProofRecord.installmentLabel || 'Installment'
+                            : 'Full Lump Sum'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] font-mono text-[var(--text-dim)] truncate mt-0.5">
+                      {viewingProofRecord.date} · {viewingProofRecord.method}
+                      {viewingProofRecord.referenceNo ? ` · Ref #${viewingProofRecord.referenceNo}` : ''}
+                      {' · '}
+                      {proof.fileName}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!isPdf && viewerProofDataUrl && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setProofZoomIdx(prev => Math.max(0, prev - 1))}
+                        disabled={proofZoomIdx <= 0}
+                        className="p-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] disabled:opacity-40 cursor-pointer"
+                        title="Zoom out"
+                      >
+                        <ZoomOut size={14} />
+                      </button>
+                      <span className="text-[11px] font-mono text-[var(--text-dim)] px-1 tabular-nums">
+                        {zoomPctLabels[proofZoomIdx]}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setProofZoomIdx(prev => Math.min(4, prev + 1))}
+                        disabled={proofZoomIdx >= 4}
+                        className="p-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] disabled:opacity-40 cursor-pointer"
+                        title="Zoom in"
+                      >
+                        <ZoomIn size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setProofRotationDeg(prev => (((prev + 90) % 360) as 0 | 90 | 180 | 270))
+                        }
+                        className="p-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                        title="Rotate 90 degrees"
+                      >
+                        <RotateCcw size={14} />
+                      </button>
+                    </>
+                  )}
+
+                  {viewerProofDataUrl && (
+                    <a
+                      href={viewerProofDataUrl}
+                      download={proof.fileName || `Investment_Proof_${viewingProofRecord.date}.${isPdf ? 'pdf' : 'jpg'}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] hover:text-[var(--yellow)] text-xs font-bold text-[var(--text)] transition"
+                    >
+                      <Download size={13} />
+                      <span>Download</span>
+                    </a>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setViewingProofRecord(null)}
+                    className="p-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                    aria-label="Close proof viewer"
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-auto bg-[var(--bg)]/80 p-4 flex items-center justify-center min-h-[340px]">
+                {isLoadingProofDoc ? (
+                  <div className="flex flex-col items-center gap-2 text-xs font-mono text-[var(--text-dim)]">
+                    <Loader2 size={24} className="animate-spin text-[var(--yellow)]" />
+                    <span>Loading archived proof document...</span>
+                  </div>
+                ) : !viewerProofDataUrl ? (
+                  <div className="text-xs font-mono text-rose-400">
+                    Unable to locate document file data.
+                  </div>
+                ) : isPdf ? (
+                  <iframe
+                    src={viewerPdfBlobUrl || viewerProofDataUrl}
+                    title={proof.fileName || 'Proof of Investment PDF'}
+                    className="w-full h-[70vh] rounded-lg border border-[var(--steel-line)] bg-white"
+                  />
+                ) : (
+                  <div className="w-full flex items-center justify-center overflow-auto">
+                    <img
+                      src={viewerProofDataUrl}
+                      alt={proof.fileName || 'Proof of Investment'}
+                      className={`${zoomWidthClasses[proofZoomIdx]} max-w-none h-auto max-h-[70vh] object-contain rounded-lg border border-[var(--steel-line)] shadow-lg transition-transform duration-200 ${rotateClass}`}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
