@@ -40,7 +40,8 @@ import {
   SlidersHorizontal,
   X,
   Check,
-  Factory as FactoryIcon
+  Factory as FactoryIcon,
+  Landmark
 } from 'lucide-react';
 import {
   AppState,
@@ -55,6 +56,7 @@ import { fmt, parseDMY, todayISO, generateId } from '../utils/helpers';
 import { computeSystemFinancials, computeCustomerLedgerDetails } from '../utils/mathEngine';
 import { extractAllCheques } from '../utils/chequeManager';
 import { computeBatchProfitabilityDataset } from '../utils/batchProfitability';
+import { computeInvestmentPortfolioSummary } from '../utils/investmentMath';
 import { ChequeManagementWidget } from './ChequeManagementWidget';
 import { ReturnsSummaryWidget } from './ReturnsSummaryWidget';
 import { OVERVIEW_QUICK_ACTIONS, isQuickActionVisible } from '../utils/quickActionsConfig';
@@ -197,6 +199,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const fin = useMemo(
     () => computeSystemFinancials(state, salesPeriod, summaryPeriod),
     [state, salesPeriod, summaryPeriod]
+  );
+
+  const investmentPortfolio = useMemo(
+    () =>
+      computeInvestmentPortfolioSummary({
+        investors: state.investors || [],
+        investments: state.investments || [],
+        operatingProfitBeforeInvestments: fin.periodOperatingProfitBeforeInvestments
+      }),
+    [state.investors, state.investments, fin.periodOperatingProfitBeforeInvestments]
   );
 
   // Build map of partial payments per transaction ID
@@ -1313,6 +1325,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <Layers size={14} className="text-cyan-600 dark:text-cyan-400 shrink-0" />
             <span>Batches</span>
           </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('investments')}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-xs font-bold text-emerald-700 dark:text-emerald-300 transition cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Landmark size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Investments</span>
+          </button>
         </div>
       </div>
 
@@ -1419,6 +1439,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               return <Users size={15} />;
             case 'batch_tracking':
               return <BarChart3 size={15} />;
+            case 'investments':
+              return <Landmark size={15} />;
           }
         };
 
@@ -1443,6 +1465,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   ['Today Orders', 'Daily POS', `${todayMetrics.count} orders (${todayMetrics.pieces} pcs)`],
                   ['Monthly Sales Total', 'Revenue', fmt(fin.periodSalesTotal)],
                   ['Monthly Expenses', 'Expenditure', fmt(fin.periodExpensesTotal)],
+                  ['Investments & Payback Deduction', 'Capital', fmt(fin.periodInvestmentDeductions)],
                   ['Net Profit / Balance', 'Summary', fmt(fin.periodNetProfit)],
                   ['Total Receivables Owed', 'Customer Khata', fmt(fin.totalReceivables)],
                   ['Finished Rods Inventory', 'Stock Value', `${fmt(finishedRodsTotals.totalValue)} (${finishedRodsTotals.totalPieces} pcs)`],
@@ -1475,6 +1498,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               break;
             case 'batch_tracking':
               onNavigate('batch_tracking');
+              break;
+            case 'investments':
+              onNavigate('investments');
               break;
           }
         };
@@ -1944,6 +1970,73 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 <ArrowRight size={12} />
               </button>
             </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ========================================================================= */}
+      {/* SECTION: INVESTMENTS & CAPITAL PAYBACK SUMMARY STRIP                       */}
+      {/* ========================================================================= */}
+      <section className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-4 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <Landmark size={18} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-serif font-bold text-sm sm:text-base text-[var(--text)]">
+                  Investments &amp; Capital Paybacks
+                </h3>
+                <span className="font-serif text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                  سرمایہ کاری و منافع کٹوتی
+                </span>
+              </div>
+              <p className="text-[11px] font-mono text-[var(--text-dim)] truncate">
+                {investmentPortfolio.totalInvestors} investors · Subtracted directly from Net Profit on investment &amp; payback
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 sm:gap-5 font-mono tabular-nums">
+            <div className="text-left sm:text-right">
+              <div className="text-[10px] text-[var(--text-dim)]">Pooled Capital</div>
+              <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                {fmt(investmentPortfolio.totalInvestedCapital)}
+              </div>
+            </div>
+            <div className="text-left sm:text-right">
+              <div className="text-[10px] text-[var(--text-dim)]">Paid Back</div>
+              <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                {fmt(investmentPortfolio.totalPaidBackCombined)}
+              </div>
+            </div>
+            <div className="text-left sm:text-right">
+              <div className="text-[10px] text-[var(--text-dim)]">Principal Due</div>
+              <div className="text-xs font-bold text-[var(--text)]">
+                {fmt(investmentPortfolio.totalRemainingOwed)}
+              </div>
+            </div>
+            <div className="text-left sm:text-right">
+              <div className="text-[10px] text-[var(--text-dim)]">Profit Due</div>
+              <div className="text-xs font-bold text-sky-600 dark:text-sky-400">
+                {fmt(investmentPortfolio.totalRemainingProfitPayableAll)}
+              </div>
+            </div>
+            <div className="text-left sm:text-right">
+              <div className="text-[10px] text-[var(--text-dim)]">Profit Deducted</div>
+              <div className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                -{fmt(fin.periodInvestmentDeductions)}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('investments')}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--yellow)] hover:opacity-90 text-black font-sans text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>Manage Partners</span>
+              <ArrowRight size={13} />
+            </button>
           </div>
         </div>
       </section>
@@ -3571,6 +3664,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               {renderBilingual('Owner Withdrawals', 'ذاتی نکاسی')}
               <span className="font-semibold text-amber-600 dark:text-amber-500 shrink-0">
                 {fmt(fin.periodWithdrawalsTotal)}
+              </span>
+            </div>
+            <div className="flex justify-between items-baseline gap-2">
+              {renderBilingual('Investments & Paybacks', 'سرمایہ کاری کٹوتی')}
+              <span className="font-semibold text-rose-600 dark:text-rose-400 shrink-0">
+                -{fmt(fin.periodInvestmentDeductions)}
               </span>
             </div>
             <div className="border-t border-[var(--steel-line)] pt-2 flex justify-between items-baseline gap-2">

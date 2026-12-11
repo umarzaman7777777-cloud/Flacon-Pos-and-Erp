@@ -28,7 +28,8 @@ import {
   CheckSquare,
   Square,
   ArrowUpDown,
-  BarChart3
+  BarChart3,
+  Landmark
 } from 'lucide-react';
 
 type FilterCategory =
@@ -91,7 +92,9 @@ const TYPE_CONFIG: Record<
   withdrawal: { labelEn: 'Cash Withdrawal', labelUr: 'رقم نکلوائی', icon: DollarSign, color: 'text-emerald-400', bg: 'bg-emerald-500/10 border-emerald-500/30' },
   inquiry: { labelEn: 'Customer Inquiry', labelUr: 'کسٹمر استفسار', icon: FileText, color: 'text-blue-400', bg: 'bg-blue-500/10 border-blue-500/30' },
   raw_stock: { labelEn: 'Inventory Item', labelUr: 'سٹاک آئٹم', icon: Package, color: 'text-cyan-400', bg: 'bg-cyan-500/10 border-cyan-500/30' },
-  product_return: { labelEn: 'Product Return', labelUr: 'پروڈکٹ واپسی', icon: Package, color: 'text-amber-400', bg: 'bg-amber-500/10 border-amber-500/30' }
+  product_return: { labelEn: 'Product Return', labelUr: 'پروڈکٹ واپسی', icon: Package, color: 'text-amber-400', bg: 'bg-amber-500/10 border-amber-500/30' },
+  investor: { labelEn: 'Investor Profile', labelUr: 'سرمایہ کار پروفائل', icon: Landmark, color: 'text-emerald-400', bg: 'bg-emerald-500/10 border-emerald-500/30' },
+  investment_record: { labelEn: 'Investment / Payback', labelUr: 'سرمایہ کاری و واپسی', icon: Landmark, color: 'text-amber-400', bg: 'bg-amber-500/10 border-amber-500/30' }
 };
 
 function isAutoArchivedItem(item: RecycleBinItem): boolean {
@@ -144,7 +147,9 @@ function matchesCategory(item: RecycleBinItem, category: FilterCategory): boolea
         item.itemType === 'expense' ||
         item.itemType === 'withdrawal' ||
         item.itemType === 'inquiry' ||
-        item.itemType === 'product_return'
+        item.itemType === 'product_return' ||
+        item.itemType === 'investor' ||
+        item.itemType === 'investment_record'
       );
     case 'auto_archived':
       return isAutoArchivedItem(item);

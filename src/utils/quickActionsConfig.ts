@@ -111,6 +111,16 @@ export const OVERVIEW_QUICK_ACTIONS: QuickActionDefinition[] = [
     category: 'Factory & Stock',
     accent: 'amber',
     defaultVisible: true
+  },
+  {
+    id: 'investments',
+    label: 'Investments',
+    urduLabel: 'سرمایہ کاری و ادائیگی',
+    description: 'Manage investors, inflows, paybacks, profit deductions, photos & signatures.',
+    targetLabel: 'Investments & Paybacks',
+    category: 'Finance & Reports',
+    accent: 'emerald',
+    defaultVisible: true
   }
 ];
 

@@ -777,6 +777,9 @@ export const INITIAL_STATE: AppState = {
       resolved: false
     }
   ],
+  investors: [],
+  investments: [],
+  dividendSchedules: [],
   signatureUrl: undefined,
   stampUrl: undefined
 };

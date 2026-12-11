@@ -34,11 +34,21 @@ import {
   GatePassData,
   RecycleBinItem,
   RawStockItem,
-  ProductionProjectCostEstimate
+  ProductionProjectCostEstimate,
+  InvestorProfile,
+  InvestmentRecord,
+  DividendSchedule,
+  DividendExecutionLog
 } from './types';
 import { INITIAL_STATE, INITIAL_PRODUCTS } from './utils/initialData';
 import { todayISO, generateId, fmt } from './utils/helpers';
 import { generateBatchTrackingMetadata } from './utils/batchTrackingGenerator';
+import { computeSystemFinancials } from './utils/mathEngine';
+import {
+  computeDividendScheduleDistribution,
+  computeInvestmentPortfolioSummary,
+  getMonthlyScheduleStatus
+} from './utils/investmentMath';
 import {
   hapticAddToCart,
   hapticTransactionComplete,
@@ -79,6 +89,7 @@ import { BackupView } from './components/BackupView';
 import { NotificationsView } from './components/NotificationsView';
 import { ChequesView } from './components/ChequesView';
 import { BatchTrackingDashboardView } from './components/BatchTrackingDashboardView';
+import { InvestmentsView } from './components/InvestmentsView';
 import { extractAllCheques } from './utils/chequeManager';
 import { VoiceModal } from './components/VoiceModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
@@ -367,6 +378,15 @@ export const App: React.FC = () => {
           if (!parsed.productionProjects || !Array.isArray(parsed.productionProjects) || parsed.productionProjects.length === 0) {
             parsed.productionProjects = INITIAL_STATE.productionProjects;
           }
+          if (!Array.isArray(parsed.investors)) {
+            parsed.investors = INITIAL_STATE.investors || [];
+          }
+          if (!Array.isArray(parsed.investments)) {
+            parsed.investments = INITIAL_STATE.investments || [];
+          }
+          if (!Array.isArray(parsed.dividendSchedules)) {
+            parsed.dividendSchedules = INITIAL_STATE.dividendSchedules || [];
+          }
           // Ensure visual settings retain all user-customized preferences (themes, grids, density, etc.)
           parsed.visualSettings = {
             ...INITIAL_STATE.visualSettings,
@@ -406,7 +426,8 @@ export const App: React.FC = () => {
         'backup',
         'notifications',
         'cheques',
-        'batch_tracking'
+        'batch_tracking',
+        'investments'
       ];
       if (paramView && allowedViews.includes(paramView as AppView)) {
         return paramView as AppView;
@@ -1917,6 +1938,22 @@ export const App: React.FC = () => {
     }));
   };
 
+  const handleAdjustProductStock = (productId: number, deltaQty: number) => {
+    if (!deltaQty) return;
+    setState(prev => {
+      const newState: AppState = {
+        ...prev,
+        products: prev.products.map(p =>
+          p.id === productId
+            ? { ...p, stock: Math.max(0, (p.stock || 0) + deltaQty) }
+            : p
+        )
+      };
+      pushStateImmediately(newState);
+      return newState;
+    });
+  };
+
   // ----------------------------------------------------
   // FACTORY & CUSTOMER LEDGER ACTIONS
   // ----------------------------------------------------
@@ -2888,6 +2925,353 @@ export const App: React.FC = () => {
   };
 
   // ----------------------------------------------------
+  // INVESTMENTS & INVESTOR PROFILES ACTIONS
+  // ----------------------------------------------------
+  const handleSaveInvestor = (
+    investorData: Omit<InvestorProfile, 'id' | 'createdAt'>,
+    existingId?: string
+  ): string => {
+    hapticTransactionComplete();
+    const targetId = existingId || generateId('inv_prof');
+    setState(prev => {
+      const existingList = prev.investors || [];
+      let nextInvestors: InvestorProfile[];
+      if (existingId && existingList.some(i => i.id === existingId)) {
+        nextInvestors = existingList.map(i =>
+          i.id === existingId ? { ...i, ...investorData } : i
+        );
+      } else {
+        const created: InvestorProfile = {
+          ...investorData,
+          id: targetId,
+          createdAt: new Date().toISOString()
+        };
+        nextInvestors = [...existingList, created];
+      }
+      // Keep investorName synced on linked records if renamed
+      const nextInvestments = (prev.investments || []).map(rec =>
+        rec.investorId === targetId ? { ...rec, investorName: investorData.name } : rec
+      );
+      const newState: AppState = {
+        ...prev,
+        investors: nextInvestors,
+        investments: nextInvestments
+      };
+      pushStateImmediately(newState);
+      return newState;
+    });
+    return targetId;
+  };
+
+  const handleDeleteInvestor = (investorId: string) => {
+    setState(prev => {
+      const target = (prev.investors || []).find(i => i.id === investorId);
+      if (!target) return prev;
+      const linkedRecords = (prev.investments || []).filter(r => r.investorId === investorId);
+      const binEntry = buildRecycleBinItem({
+        itemType: 'investor',
+        originalId: target.id,
+        title: `Investor: ${target.name}`,
+        subtitle: `${target.roleOrRelation || 'Partner'} · ${linkedRecords.length} ledger records`,
+        amount: linkedRecords.filter(r => r.type === 'investment' && !r.isReversed).reduce((s, r) => s + (r.amount || 0), 0),
+        payload: { investor: target, records: linkedRecords }
+      });
+      const newState: AppState = {
+        ...prev,
+        investors: (prev.investors || []).filter(i => i.id !== investorId),
+        investments: (prev.investments || []).filter(r => r.investorId !== investorId),
+        recycleBin: [binEntry, ...(prev.recycleBin || [])]
+      };
+      pushStateImmediately(newState);
+      return newState;
+    });
+  };
+
+  const handleAddInvestmentRecord = (
+    recordData: Omit<InvestmentRecord, 'id'>
+  ) => {
+    hapticTransactionComplete();
+    setState(prev => {
+      const created: InvestmentRecord = {
+        ...recordData,
+        id: generateId('inv_rec')
+      };
+      const newState: AppState = {
+        ...prev,
+        investments: [created, ...(prev.investments || [])]
+      };
+      pushStateImmediately(newState);
+      return newState;
+    });
+  };
+
+  const handleUpdateInvestmentRecord = (
+    recordId: string,
+    updated: Partial<InvestmentRecord>
+  ) => {
+    hapticTransactionComplete();
+    setState(prev => {
+      const newState: AppState = {
+        ...prev,
+        investments: (prev.investments || []).map(r =>
+          r.id === recordId ? { ...r, ...updated } : r
+        )
+      };
+      pushStateImmediately(newState);
+      return newState;
+    });
+  };
+
+  const handleToggleReverseInvestment = (recordId: string) => {
+    setState(prev => {
+      const newState: AppState = {
+        ...prev,
+        investments: (prev.investments || []).map(r =>
+          r.id === recordId ? { ...r, isReversed: !r.isReversed } : r
+        )
+      };
+      pushStateImmediately(newState);
+      return newState;
+    });
+  };
+
+  const handleDeleteInvestmentRecord = (recordId: string) => {
+    setState(prev => {
+      const target = (prev.investments || []).find(r => r.id === recordId);
+      if (!target) return prev;
+      const binEntry = buildRecycleBinItem({
+        itemType: 'investment_record',
+        originalId: target.id,
+        title: `${target.type === 'investment' ? 'Investment' : target.type === 'payback' ? 'Payback' : 'Profit Payout'}: ${target.investorName}`,
+        subtitle: `${target.date} · ${target.purposeOrNote || target.method || ''}`,
+        amount: target.amount,
+        parentEntityName: target.investorName,
+        payload: target
+      });
+      const newState: AppState = {
+        ...prev,
+        investments: (prev.investments || []).filter(r => r.id !== recordId),
+        recycleBin: [binEntry, ...(prev.recycleBin || [])]
+      };
+      pushStateImmediately(newState);
+      return newState;
+    });
+  };
+
+  // ----------------------------------------------------
+  // MONTHLY DIVIDEND SCHEDULE MANAGEMENT & AUTO-EXECUTION
+  // ----------------------------------------------------
+  const checkedAutoScheduleRef = useRef<Set<string>>(new Set());
+
+  const applyDividendScheduleExecution = (
+    prevState: AppState,
+    scheduleIds: string[],
+    mode: 'automatic' | 'manual'
+  ): { nextState: AppState; executedCount: number; totalPaid: number } => {
+    const schedules = prevState.dividendSchedules || [];
+    const investors = prevState.investors || [];
+    if (schedules.length === 0 || investors.length === 0) {
+      return { nextState: prevState, executedCount: 0, totalPaid: 0 };
+    }
+
+    const monthlyFin = computeSystemFinancials(prevState, 'monthly', 'monthly');
+    const portfolio = computeInvestmentPortfolioSummary({
+      investors,
+      investments: prevState.investments || [],
+      operatingProfitBeforeInvestments: monthlyFin.periodOperatingProfitBeforeInvestments,
+      profitShareBasis: 'net_after_deductions'
+    });
+
+    const investorMap = new Map(investors.map(i => [i.id, i]));
+    const nowDate = new Date();
+    const todayStr = todayISO();
+    const nowTime = nowDate.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    const nowIso = nowDate.toISOString();
+
+    const targetIdSet = new Set(scheduleIds);
+    const createdRecords: InvestmentRecord[] = [];
+    let executedCount = 0;
+    let totalPaid = 0;
+
+    const updatedSchedules = schedules.map(sched => {
+      if (!targetIdSet.has(sched.id)) return sched;
+      const status = getMonthlyScheduleStatus(sched, nowDate);
+      if (sched.lastExecutedMonth === status.currentMonthKey) return sched;
+
+      const dist = computeDividendScheduleDistribution({
+        schedule: sched,
+        investorSummaries: portfolio.investorSummaries,
+        monthlyNetProfit: monthlyFin.periodNetProfit,
+        operatingProfitBeforeInvestments: monthlyFin.periodOperatingProfitBeforeInvestments
+      });
+
+      const payableRows = dist.rows.filter(r => r.payoutAmount > 0);
+      if (payableRows.length === 0 || dist.totalAllocated <= 0) {
+        return sched;
+      }
+
+      const breakdown = payableRows.map(row => {
+        const invProfile = investorMap.get(row.investorId);
+        createdRecords.push({
+          id: generateId('inv_rec'),
+          investorId: row.investorId,
+          investorName: row.investorName,
+          type: 'profit_payout',
+          date: todayStr,
+          time: nowTime,
+          amount: row.payoutAmount,
+          method: sched.method || 'Bank',
+          referenceNo: `DIV-${status.currentMonthKey}`,
+          purposeOrNote: `Monthly Dividend (${sched.name} · ${status.currentMonthKey} · ${row.sharePct}%)`,
+          subtractFromProfit: sched.subtractFromProfit,
+          attachmentSignatureUrl: invProfile?.signatureUrl
+        });
+        return {
+          investorId: row.investorId,
+          investorName: row.investorName,
+          amount: row.payoutAmount,
+          sharePct: row.sharePct
+        };
+      });
+
+      const logEntry: DividendExecutionLog = {
+        id: generateId('div_log'),
+        monthKey: status.currentMonthKey,
+        executedDate: todayStr,
+        executedAt: nowIso,
+        totalDistributed: dist.totalAllocated,
+        investorCount: payableRows.length,
+        mode,
+        breakdown
+      };
+
+      executedCount += 1;
+      totalPaid += dist.totalAllocated;
+
+      return {
+        ...sched,
+        lastExecutedMonth: status.currentMonthKey,
+        lastExecutedAt: nowIso,
+        executionHistory: [logEntry, ...(sched.executionHistory || [])].slice(0, 36)
+      };
+    });
+
+    if (executedCount === 0 || createdRecords.length === 0) {
+      return { nextState: prevState, executedCount: 0, totalPaid: 0 };
+    }
+
+    return {
+      nextState: {
+        ...prevState,
+        investments: [...createdRecords, ...(prevState.investments || [])],
+        dividendSchedules: updatedSchedules
+      },
+      executedCount,
+      totalPaid
+    };
+  };
+
+  useEffect(() => {
+    const schedules = state.dividendSchedules || [];
+    if (schedules.length === 0 || (state.investors || []).length === 0) return;
+
+    const nowDate = new Date();
+    const dueIds: string[] = [];
+
+    schedules.forEach(sched => {
+      if (!sched.isActive || !sched.autoExecuteOnDueDate) return;
+      const status = getMonthlyScheduleStatus(sched, nowDate);
+      const dedupeKey = `${sched.id}_${status.currentMonthKey}`;
+      if (status.isDueNow && !checkedAutoScheduleRef.current.has(dedupeKey)) {
+        checkedAutoScheduleRef.current.add(dedupeKey);
+        dueIds.push(sched.id);
+      }
+    });
+
+    if (dueIds.length === 0) return;
+
+    setState(prev => {
+      const { nextState, executedCount } = applyDividendScheduleExecution(prev, dueIds, 'automatic');
+      if (executedCount > 0) {
+        pushStateImmediately(nextState);
+        return nextState;
+      }
+      return prev;
+    });
+  }, [state.dividendSchedules, state.investors?.length]);
+
+  const handleSaveDividendSchedule = (
+    scheduleData: Omit<DividendSchedule, 'id' | 'createdAt'>,
+    existingId?: string
+  ) => {
+    setState(prev => {
+      const current = prev.dividendSchedules || [];
+      let nextSchedules: DividendSchedule[];
+      if (existingId) {
+        nextSchedules = current.map(s =>
+          s.id === existingId ? { ...s, ...scheduleData } : s
+        );
+      } else {
+        const created: DividendSchedule = {
+          ...scheduleData,
+          id: generateId('div_sched'),
+          createdAt: new Date().toISOString()
+        };
+        nextSchedules = [created, ...current];
+      }
+      const nextState: AppState = {
+        ...prev,
+        dividendSchedules: nextSchedules
+      };
+      pushStateImmediately(nextState);
+      return nextState;
+    });
+  };
+
+  const handleDeleteDividendSchedule = (scheduleId: string) => {
+    setState(prev => {
+      const nextState: AppState = {
+        ...prev,
+        dividendSchedules: (prev.dividendSchedules || []).filter(s => s.id !== scheduleId)
+      };
+      pushStateImmediately(nextState);
+      return nextState;
+    });
+  };
+
+  const handleToggleDividendScheduleActive = (scheduleId: string) => {
+    setState(prev => {
+      const nextState: AppState = {
+        ...prev,
+        dividendSchedules: (prev.dividendSchedules || []).map(s =>
+          s.id === scheduleId ? { ...s, isActive: !s.isActive } : s
+        )
+      };
+      pushStateImmediately(nextState);
+      return nextState;
+    });
+  };
+
+  const handleRunDividendScheduleNow = (scheduleId: string): { executed: boolean; totalPaid: number } => {
+    let result = { executed: false, totalPaid: 0 };
+    hapticTransactionComplete();
+    setState(prev => {
+      const { nextState, executedCount, totalPaid } = applyDividendScheduleExecution(
+        prev,
+        [scheduleId],
+        'manual'
+      );
+      if (executedCount > 0) {
+        result = { executed: true, totalPaid };
+        pushStateImmediately(nextState);
+        return nextState;
+      }
+      return prev;
+    });
+    return result;
+  };
+
+  // ----------------------------------------------------
   // STOCK MANAGEMENT ACTIONS
   // ----------------------------------------------------
   const handleUpdateRawStock = (name: string, deltaWeight: number, deltaItems: number) => {
@@ -2940,12 +3324,12 @@ export const App: React.FC = () => {
           idx === existingIdx
             ? {
                 ...rs,
-                initialWeight: (rs.initialWeight || 0) + incomingWeight,
-                weight: (rs.weight !== undefined ? rs.weight : (rs.initialWeight || 0)) + incomingWeight,
-                initialQuantity: (rs.initialQuantity || 0) + incomingItems,
-                quantity: (rs.quantity !== undefined ? rs.quantity : (rs.initialQuantity || 0)) + incomingItems,
-                initialItems: (rs.initialItems || 0) + incomingItems,
-                items: (rs.items !== undefined ? rs.items : (rs.initialItems || 0)) + incomingItems,
+                initialWeight: Math.max(0, (rs.initialWeight || 0) + Math.max(0, incomingWeight)),
+                weight: Math.max(0, (rs.weight !== undefined ? rs.weight : (rs.initialWeight || 0)) + incomingWeight),
+                initialQuantity: Math.max(0, (rs.initialQuantity || 0) + Math.max(0, incomingItems)),
+                quantity: Math.max(0, (rs.quantity !== undefined ? rs.quantity : (rs.initialQuantity || 0)) + incomingItems),
+                initialItems: Math.max(0, (rs.initialItems || 0) + Math.max(0, incomingItems)),
+                items: Math.max(0, (rs.items !== undefined ? rs.items : (rs.initialItems || 0)) + incomingItems),
                 category: newItem.category || rs.category || 'Raw Material',
                 supplier: newItem.supplier || rs.supplier,
                 supplierAssociation: newItem.supplierAssociation || newItem.supplier || rs.supplierAssociation,
@@ -3481,6 +3865,9 @@ export const App: React.FC = () => {
       cart: Array.isArray(restored.cart) ? restored.cart : [],
       recycleBin: Array.isArray(restored.recycleBin) ? restored.recycleBin : [],
       chequeStatusLogs: Array.isArray(restored.chequeStatusLogs) ? restored.chequeStatusLogs : [],
+      investors: Array.isArray(restored.investors) ? restored.investors : INITIAL_STATE.investors || [],
+      investments: Array.isArray(restored.investments) ? restored.investments : INITIAL_STATE.investments || [],
+      dividendSchedules: Array.isArray(restored.dividendSchedules) ? restored.dividendSchedules : INITIAL_STATE.dividendSchedules || [],
       batchNotes: restored.batchNotes && typeof restored.batchNotes === 'object' ? restored.batchNotes : {},
       visualSettings: {
         ...INITIAL_STATE.visualSettings,
@@ -3695,6 +4082,7 @@ export const App: React.FC = () => {
           companyTagline={state.companyTagline}
           notificationCount={activeInquiryCount}
           chequeAlertCount={chequeAlertCount}
+          investorsCount={(state.investors || []).length}
           isOpen={isSidebarOpen}
           onClose={() => setIsSidebarOpen(false)}
           onOpenGateReceipts={() => setIsUnifiedGateReceiptsOpen(true)}
@@ -3884,6 +4272,8 @@ export const App: React.FC = () => {
               factories={state.factories}
               customerLedgers={state.customerLedgers}
               customLedgersList={state.customLedgersList || []}
+              rawStock={state.rawStock}
+              products={state.products}
               language={state.language}
               companyName={state.companyName}
               selectedLedgerFactory={selectedLedgerFactory}
@@ -3895,6 +4285,8 @@ export const App: React.FC = () => {
               onUpdateLedgerEntry={handleUpdateLedgerEntry}
               onAddCustomLedger={handleAddCustomLedger}
               onOpenCustomLedgerDetail={cl => setSelectedCustomLedger(cl)}
+              onAddRawStock={handleAddRawStock}
+              onAdjustProductStock={handleAdjustProductStock}
             />
           )}
 
@@ -3916,6 +4308,7 @@ export const App: React.FC = () => {
             <RawMaterialView
               suppliers={state.rawSuppliers}
               rawStock={state.rawStock}
+              products={state.products}
               productionProjects={state.productionProjects || []}
               factories={state.factories}
               customLedgers={state.customLedgersList}
@@ -3931,6 +4324,7 @@ export const App: React.FC = () => {
               onUpdateRawEntry={handleUpdateRawEntry}
               onAttachGatePass={handleAttachRawGatePass}
               onAddRawStock={handleAddRawStock}
+              onAdjustProductStock={handleAdjustProductStock}
               onSaveProject={handleSaveProductionProject}
               onDeleteProject={handleDeleteProductionProject}
               onNavigate={setActiveView}
@@ -3978,6 +4372,24 @@ export const App: React.FC = () => {
               onAddWithdrawal={handleAddWithdrawal}
               onReverseWithdrawal={handleReverseWithdrawal}
               onUpdateWithdrawal={handleUpdateWithdrawal}
+            />
+          )}
+
+          {activeView === 'investments' && (
+            <InvestmentsView
+              state={state}
+              language={state.language}
+              companyName={state.companyName || 'Falcon Rod Maker'}
+              onSaveInvestor={handleSaveInvestor}
+              onDeleteInvestor={handleDeleteInvestor}
+              onAddInvestmentRecord={handleAddInvestmentRecord}
+              onUpdateInvestmentRecord={handleUpdateInvestmentRecord}
+              onToggleReverseInvestment={handleToggleReverseInvestment}
+              onDeleteInvestmentRecord={handleDeleteInvestmentRecord}
+              onSaveDividendSchedule={handleSaveDividendSchedule}
+              onDeleteDividendSchedule={handleDeleteDividendSchedule}
+              onToggleDividendScheduleActive={handleToggleDividendScheduleActive}
+              onRunDividendScheduleNow={handleRunDividendScheduleNow}
             />
           )}
 

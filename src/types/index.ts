@@ -35,7 +35,8 @@ export type AppView =
   | 'settings'
   | 'printer'
   | 'cheques'
-  | 'batch_tracking';
+  | 'batch_tracking'
+  | 'investments';
 
 export type PrinterConnectionType = 'wifi' | 'bluetooth' | 'wired';
 export type PrinterPaperSize =
@@ -117,7 +118,8 @@ export type OverviewQuickActionId =
   | 'daily_expense'
   | 'customer_khata'
   | 'labour_wages'
-  | 'batch_tracking';
+  | 'batch_tracking'
+  | 'investments';
 
 export type BackgroundStyle = 'blueprint' | 'steel_mesh' | 'radial_glow' | 'clean_matte';
 export type BackgroundIntensity = 'subtle' | 'balanced' | 'vivid';
@@ -438,6 +440,12 @@ export interface CustomerLedgerEntry {
   txnId?: string;
   batchId?: string;
   receiptUrl?: string;
+  contraStockType?: 'raw' | 'product' | 'custom';
+  contraItemName?: string;
+  contraQty?: number;
+  contraUnit?: string;
+  contraRate?: number;
+  contraStockApplied?: boolean;
   device?: string;
 }
 
@@ -601,6 +609,13 @@ export interface RawEntry {
   expectedDeliveryDate?: string;
   gatePost?: string;
   batchId?: string;
+  contraStockType?: 'raw' | 'product' | 'custom';
+  contraDirection?: 'received_from_party' | 'given_to_party';
+  contraItemName?: string;
+  contraQty?: number;
+  contraUnit?: string;
+  contraRate?: number;
+  contraStockApplied?: boolean;
   device?: string;
 }
 
@@ -759,6 +774,12 @@ export interface CustomLedgerEntry {
   material?: string;
   jobWorkTxnIds?: string[];
   receiptUrl?: string;
+  contraStockType?: 'raw' | 'product' | 'custom';
+  contraItemName?: string;
+  contraQty?: number;
+  contraUnit?: string;
+  contraRate?: number;
+  contraStockApplied?: boolean;
   device?: string;
 }
 
@@ -825,6 +846,75 @@ export interface Expense {
   device?: string;
 }
 
+export type InvestmentEntryType = 'investment' | 'payback' | 'profit_payout';
+
+export interface InvestorProfile {
+  id: string;
+  name: string;
+  phone?: string;
+  cnic?: string;
+  address?: string;
+  roleOrRelation?: string;
+  profitSharePct?: number;
+  agreementDate?: string;
+  photoUrl?: string;
+  signatureUrl?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface InvestmentRecord {
+  id: string;
+  investorId: string;
+  investorName: string;
+  type: InvestmentEntryType;
+  date: string;
+  time?: string;
+  amount: number;
+  method: string;
+  referenceNo?: string;
+  purposeOrNote: string;
+  subtractFromProfit: boolean;
+  isReversed?: boolean;
+  attachmentSignatureUrl?: string;
+  device?: string;
+}
+
+export type DividendBasisMode = 'capital_pro_rata' | 'agreed_share' | 'equal_split';
+export type DividendPoolSource = 'live_net_profit' | 'live_operating_profit' | 'fixed_pool';
+
+export interface DividendExecutionLog {
+  id: string;
+  monthKey: string; // YYYY-MM
+  executedDate: string; // YYYY-MM-DD
+  executedAt: string; // ISO
+  totalDistributed: number;
+  investorCount: number;
+  mode: 'automatic' | 'manual';
+  breakdown?: { investorId: string; investorName: string; amount: number; sharePct: number }[];
+}
+
+export interface DividendSchedule {
+  id: string;
+  name: string;
+  isActive: boolean;
+  dayOfMonth: number; // 1..31 (29-31 treated as last day of shorter months)
+  basisMode: DividendBasisMode;
+  profitPoolSource: DividendPoolSource;
+  fixedPoolOrAmount: number;
+  ownerRetainedPct: number;
+  includedInvestorIds?: string[];
+  method: string;
+  subtractFromProfit: boolean;
+  autoExecuteOnDueDate: boolean;
+  startMonth: string; // YYYY-MM
+  lastExecutedMonth?: string; // YYYY-MM
+  lastExecutedAt?: string;
+  executionHistory?: DividendExecutionLog[];
+  notes?: string;
+  createdAt: string;
+}
+
 export interface AppState {
   theme: AppTheme;
   logoTheme: LogoTheme;
@@ -882,6 +972,9 @@ export interface AppState {
   customerPayments: CustomerPayment[];
   rawStock: RawStockItem[];
   productionProjects?: ProductionProjectCostEstimate[];
+  investors?: InvestorProfile[];
+  investments?: InvestmentRecord[];
+  dividendSchedules?: DividendSchedule[];
   cart: CartLine[];
   nextTxnId: string;
   inquiries: Inquiry[];
@@ -943,7 +1036,9 @@ export type RecycleBinItemType =
   | 'withdrawal'
   | 'inquiry'
   | 'raw_stock'
-  | 'product_return';
+  | 'product_return'
+  | 'investor'
+  | 'investment_record';
 
 export interface RecycleBinItem {
   id: string;

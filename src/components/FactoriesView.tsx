@@ -20,7 +20,8 @@ import {
   CheckCircle2,
   X,
   Scale,
-  Receipt
+  Receipt,
+  Package
 } from 'lucide-react';
 import {
   Factory,
@@ -29,7 +30,9 @@ import {
   CustomLedger,
   AppLanguage,
   LedgerColumnConfig,
-  ExportDocumentConfig
+  ExportDocumentConfig,
+  RawStockItem,
+  Product
 } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { fmt, todayISO, downloadCSV, amountInWordsEnglish, amountInWordsUrdu, exportTablePDF } from '../utils/helpers';
@@ -47,6 +50,8 @@ interface FactoriesViewProps {
   factories: Factory[];
   customerLedgers: CustomerLedgerAccount[];
   customLedgersList: CustomLedger[];
+  rawStock?: RawStockItem[];
+  products?: Product[];
   language: AppLanguage;
   companyName: string;
   selectedLedgerFactory: string | null;
@@ -58,18 +63,22 @@ interface FactoriesViewProps {
   onUpdateLedgerEntry?: (factoryName: string, entryId: string, updatedData: Partial<CustomerLedgerEntry>) => void;
   onAddCustomLedger: (name: string) => void;
   onOpenCustomLedgerDetail: (cl: CustomLedger) => void;
+  onAddRawStock?: (item: RawStockItem) => void;
+  onAdjustProductStock?: (productId: number, deltaQty: number) => void;
 }
 
 type DirectoryFilter = 'all' | 'owing' | 'advance' | 'settled';
 type DirectorySort = 'highest_due' | 'lowest_balance' | 'name_asc' | 'most_active';
 type DirectoryLayout = 'cards' | 'table';
-type LedgerEntryMode = 'payment' | 'debit' | 'adjustment';
+type LedgerEntryMode = 'payment' | 'debit' | 'adjustment' | 'contra';
 type LedgerEntryFilter = 'all' | 'debits' | 'credits';
 
 export const FactoriesView: React.FC<FactoriesViewProps> = ({
   factories = [],
   customerLedgers = [],
   customLedgersList = [],
+  rawStock = [],
+  products = [],
   language,
   companyName,
   selectedLedgerFactory,
@@ -80,7 +89,9 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
   onDeleteLedgerEntry,
   onUpdateLedgerEntry,
   onAddCustomLedger,
-  onOpenCustomLedgerDetail
+  onOpenCustomLedgerDetail,
+  onAddRawStock,
+  onAdjustProductStock
 }) => {
   // Directory Controls
   const [searchQuery, setSearchQuery] = useState('');
@@ -119,6 +130,15 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
   const [entryTax, setEntryTax] = useState('0');
   const [entryErrorMsg, setEntryErrorMsg] = useState<string | null>(null);
   const [showExtendedPaymentFields, setShowExtendedPaymentFields] = useState(false);
+
+  // Material / Product Contra Payback State
+  const [contraStockType, setContraStockType] = useState<'raw' | 'product' | 'custom'>('raw');
+  const [contraItemName, setContraItemName] = useState('');
+  const [contraSelectedProductId, setContraSelectedProductId] = useState<string>('');
+  const [contraQty, setContraQty] = useState('');
+  const [contraUnit, setContraUnit] = useState('kg');
+  const [contraRate, setContraRate] = useState('');
+  const [contraAddToStock, setContraAddToStock] = useState(true);
 
   // Column Customizer & Studio State
   const [isStudioOpen, setIsStudioOpen] = useState(false);
@@ -320,16 +340,62 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
     setEntryErrorMsg(null);
   };
 
+  const isContraActive = entryMode === 'contra' || entryMethod === 'Material / Product Contra';
+
+  const handleContraQtyOrRateChange = (newQty: string, newRate: string) => {
+    setContraQty(newQty);
+    setContraRate(newRate);
+    const q = parseFloat(newQty) || 0;
+    const r = parseFloat(newRate) || 0;
+    if (q > 0 && r > 0) {
+      setEntryCredit(String(Math.round(q * r)));
+    }
+  };
+
+  const handleSelectContraType = (nextType: 'raw' | 'product' | 'custom') => {
+    setContraStockType(nextType);
+    if (nextType === 'product') {
+      setContraUnit('pcs');
+      const firstProd = products[0];
+      if (firstProd) {
+        setContraSelectedProductId(String(firstProd.id));
+        setContraItemName(firstProd.name);
+        if (firstProd.price > 0) {
+          const rStr = String(firstProd.price);
+          setContraRate(rStr);
+          const q = parseFloat(contraQty) || 0;
+          if (q > 0) setEntryCredit(String(Math.round(q * firstProd.price)));
+        }
+      }
+    } else if (nextType === 'raw') {
+      setContraUnit('kg');
+      setContraSelectedProductId('');
+      if (rawStock[0] && !contraItemName) {
+        setContraItemName(rawStock[0].name);
+      }
+    } else {
+      setContraUnit('kg');
+      setContraSelectedProductId('');
+    }
+  };
+
   const handleAddEntrySubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLedgerFactory) return;
 
-    const debit = entryMode === 'payment' ? 0 : parseFloat(entryDebit) || 0;
+    const debit = entryMode === 'payment' || entryMode === 'contra' ? 0 : parseFloat(entryDebit) || 0;
     const credit = entryMode === 'debit' ? 0 : parseFloat(entryCredit) || 0;
+
+    if (isContraActive && !contraItemName.trim()) {
+      setEntryErrorMsg('Enter or select the received product / raw material name.');
+      return;
+    }
 
     if (debit <= 0 && credit <= 0) {
       setEntryErrorMsg(
-        entryMode === 'payment'
+        entryMode === 'contra'
+          ? 'Enter quantity and unit rate (or Credit Value) to deduct from balance.'
+          : entryMode === 'payment'
           ? 'Enter a payment amount greater than zero.'
           : entryMode === 'debit'
           ? 'Enter a billed/debit amount greater than zero.'
@@ -343,12 +409,66 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
     const taxAmt = debit > 0 && taxPercent > 0 ? Math.round((debit * taxPercent) / 100) : 0;
     const finalDebit = debit > 0 && taxAmt > 0 ? debit + taxAmt : debit;
 
-    const defaultDesc =
-      entryMode === 'payment'
-        ? `Payment Received (${entryMethod})`
-        : entryMode === 'debit'
-        ? 'Invoice / Work Billed'
-        : 'Adjustment entry';
+    const qtyNum = parseFloat(contraQty) || 0;
+    const rateNum = parseFloat(contraRate) || 0;
+    const cleanContraName = contraItemName.trim();
+    const effectiveMethod = isContraActive
+      ? 'Material / Product Contra'
+      : credit > 0 || entryMethod !== 'Cash'
+      ? entryMethod
+      : undefined;
+
+    const contraDetailStr =
+      isContraActive && cleanContraName
+        ? `${qtyNum > 0 ? `${qtyNum} ${contraUnit} ` : ''}${cleanContraName}${
+            rateNum > 0 ? ` @ ${fmt(rateNum)}/${contraUnit}` : ''
+          } (Deducted ${fmt(credit)} from balance${
+            contraAddToStock && contraStockType !== 'custom' ? ' · Added to Stock' : ''
+          })`
+        : '';
+
+    const defaultDesc = isContraActive
+      ? `Material/Product Payback: ${cleanContraName}${
+          qtyNum > 0 ? ` (${qtyNum} ${contraUnit})` : ''
+        }`
+      : entryMode === 'payment'
+      ? `Payment Received (${entryMethod})`
+      : entryMode === 'debit'
+      ? 'Invoice / Work Billed'
+      : 'Adjustment entry';
+
+    // Sync workshop inventory if requested for contra material/product received
+    let stockApplied = false;
+    if (isContraActive && contraAddToStock && qtyNum > 0 && cleanContraName) {
+      if (contraStockType === 'raw' && onAddRawStock) {
+        const isWeight = contraUnit === 'kg' || contraUnit === 'grams';
+        const weightKg = contraUnit === 'grams' ? qtyNum / 1000 : isWeight ? qtyNum : 0;
+        const itemCount = !isWeight ? Math.round(qtyNum) : 0;
+        onAddRawStock({
+          id: `rs_contra_${Date.now()}`,
+          name: cleanContraName,
+          category: 'Contra / Barter Receipt',
+          initialWeight: weightKg,
+          weight: weightKg,
+          initialQuantity: itemCount,
+          quantity: itemCount,
+          initialItems: itemCount,
+          items: itemCount,
+          unit: contraUnit,
+          supplier: selectedLedgerFactory,
+          lastUpdated: entryDate || todayISO()
+        });
+        stockApplied = true;
+      } else if (contraStockType === 'product' && onAdjustProductStock) {
+        const targetProduct =
+          products.find(p => String(p.id) === contraSelectedProductId) ||
+          products.find(p => p.name.toLowerCase() === cleanContraName.toLowerCase());
+        if (targetProduct) {
+          onAdjustProductStock(targetProduct.id, Math.round(qtyNum));
+          stockApplied = true;
+        }
+      }
+    }
 
     onAddLedgerEntry(selectedLedgerFactory, {
       date: entryDate || todayISO(),
@@ -356,15 +476,25 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
       desc: entryDesc.trim() || defaultDesc,
       debit: finalDebit,
       credit,
-      method: credit > 0 || entryMethod !== 'Cash' ? entryMethod : undefined,
+      method: effectiveMethod,
       paidBy: entryPaidBy.trim() || undefined,
       paidTo: entryPaidTo.trim() || undefined,
       accountNumber: entryAccountNumber.trim() || undefined,
       bankName: entryBankName.trim() || undefined,
       chequeNo: entryChequeNo.trim() || undefined,
-      detail: entryDetail.trim() || undefined,
+      detail: [entryDetail.trim(), contraDetailStr].filter(Boolean).join(' · ') || undefined,
       taxPercent: taxPercent > 0 ? taxPercent : undefined,
-      taxAmt: taxAmt > 0 ? taxAmt : undefined
+      taxAmt: taxAmt > 0 ? taxAmt : undefined,
+      ...(isContraActive
+        ? {
+            contraStockType,
+            contraItemName: cleanContraName,
+            contraQty: qtyNum > 0 ? qtyNum : undefined,
+            contraUnit,
+            contraRate: rateNum > 0 ? rateNum : undefined,
+            contraStockApplied: stockApplied
+          }
+        : {})
     });
 
     setEntryDesc('');
@@ -377,6 +507,13 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
     setEntryBankName('');
     setEntryChequeNo('');
     setEntryTax('0');
+    setContraItemName('');
+    setContraQty('');
+    setContraRate('');
+    setContraSelectedProductId('');
+    if (entryMode !== 'contra') {
+      setEntryMethod('Cash');
+    }
   };
 
   const getExportEntries = () =>
@@ -1244,6 +1381,14 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                         {colConfig.showDesc && (
                           <td className="p-2.5" data-label="Description" data-card-role="detail">
                             <div className="text-[var(--text)] font-semibold">{e.desc}</div>
+                            {e.contraItemName && (
+                              <div className="text-[11px] text-emerald-500 font-mono tabular-nums mt-0.5">
+                                Barter Contra: {e.contraQty ? `${e.contraQty} ${e.contraUnit || ''} ` : ''}
+                                {e.contraItemName}
+                                {e.contraRate ? ` @ ${fmt(e.contraRate)}` : ''}
+                                {e.contraStockApplied ? ' · Stock Added' : ''}
+                              </div>
+                            )}
                             {e.taxAmt && (
                               <div className="text-[11px] text-[var(--yellow)] font-mono tabular-nums">
                                 Includes Tax ({e.taxPercent}%): {fmt(e.taxAmt)}
@@ -1362,15 +1507,16 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
               className="mt-3 pt-3 border-t border-[var(--steel-line)] space-y-2.5 text-xs shrink-0"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex p-0.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
+                <div className="inline-flex flex-wrap p-0.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)]">
                   <button
                     type="button"
                     onClick={() => {
                       setEntryMode('payment');
+                      if (entryMethod === 'Material / Product Contra') setEntryMethod('Cash');
                       setEntryErrorMsg(null);
                     }}
                     className={`px-3 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
-                      entryMode === 'payment'
+                      entryMode === 'payment' && entryMethod !== 'Material / Product Contra'
                         ? 'bg-emerald-500 text-black font-bold'
                         : 'text-[var(--text-dim)] hover:text-[var(--text)]'
                     }`}
@@ -1381,7 +1527,28 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setEntryMode('contra');
+                      setEntryMethod('Material / Product Contra');
+                      if (!contraItemName && contraStockType === 'raw' && rawStock[0]) {
+                        setContraItemName(rawStock[0].name);
+                      }
+                      setEntryErrorMsg(null);
+                    }}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
+                      isContraActive
+                        ? 'bg-sky-500 text-black font-bold'
+                        : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                    title="Settle balance using Raw Material or Finished Products instead of cash"
+                  >
+                    <Package size={13} />
+                    <span>Material / Product Payback</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
                       setEntryMode('debit');
+                      if (entryMethod === 'Material / Product Contra') setEntryMethod('Cash');
                       setEntryErrorMsg(null);
                     }}
                     className={`px-3 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition ${
@@ -1397,6 +1564,7 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                     type="button"
                     onClick={() => {
                       setEntryMode('adjustment');
+                      if (entryMethod === 'Material / Product Contra') setEntryMethod('Cash');
                       setEntryErrorMsg(null);
                     }}
                     className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer transition ${
@@ -1424,6 +1592,164 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                 </div>
               )}
 
+              {/* Material / Product Barter Contra Panel */}
+              {isContraActive && (
+                <div className="p-3 rounded-xl bg-[var(--panel-raised)] border border-sky-500/40 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-sky-400 font-bold text-xs">
+                      <Package size={14} />
+                      <span>Material / Product Payback Details (Deducts Value From Client Balance)</span>
+                    </div>
+                    <div className="inline-flex rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectContraType('raw')}
+                        className={`px-2 py-0.5 rounded font-semibold cursor-pointer transition ${
+                          contraStockType === 'raw' ? 'bg-sky-500 text-black' : 'text-[var(--text-dim)]'
+                        }`}
+                      >
+                        Raw Material
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectContraType('product')}
+                        className={`px-2 py-0.5 rounded font-semibold cursor-pointer transition ${
+                          contraStockType === 'product' ? 'bg-sky-500 text-black' : 'text-[var(--text-dim)]'
+                        }`}
+                      >
+                        Finished Product
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectContraType('custom')}
+                        className={`px-2 py-0.5 rounded font-semibold cursor-pointer transition ${
+                          contraStockType === 'custom' ? 'bg-sky-500 text-black' : 'text-[var(--text-dim)]'
+                        }`}
+                      >
+                        Other Item
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <div className="sm:col-span-5">
+                      <label className="block text-[10px] font-mono uppercase text-[var(--text-dim)] mb-1">
+                        {contraStockType === 'product'
+                          ? 'Product Received'
+                          : contraStockType === 'raw'
+                          ? 'Raw Material Received'
+                          : 'Item / Material Name'}
+                      </label>
+                      {contraStockType === 'product' && products.length > 0 ? (
+                        <select
+                          value={contraSelectedProductId}
+                          onChange={e => {
+                            const pid = e.target.value;
+                            setContraSelectedProductId(pid);
+                            const prod = products.find(p => String(p.id) === pid);
+                            if (prod) {
+                              setContraItemName(prod.name);
+                              setContraUnit('pcs');
+                              const nextRate = String(prod.price || '');
+                              setContraRate(nextRate);
+                              const q = parseFloat(contraQty) || 0;
+                              if (q > 0 && prod.price > 0) {
+                                setEntryCredit(String(Math.round(q * prod.price)));
+                              }
+                            }
+                          }}
+                          className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] focus:outline-none focus:border-sky-400"
+                        >
+                          <option value="">-- Choose Product --</option>
+                          {products.map(p => (
+                            <option key={`contra_prod_${p.id}`} value={String(p.id)}>
+                              {p.name} ({fmt(p.price)})
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <>
+                          <input
+                            type="text"
+                            list="factory-contra-raw-list"
+                            value={contraItemName}
+                            onChange={e => setContraItemName(e.target.value)}
+                            placeholder="e.g. M.S. Steel Pipe, Scrap, Copper Wire..."
+                            className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] focus:outline-none focus:border-sky-400"
+                          />
+                          <datalist id="factory-contra-raw-list">
+                            {rawStock.map(rs => (
+                              <option key={`contra_rs_${rs.id}`} value={rs.name} />
+                            ))}
+                          </datalist>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-mono uppercase text-[var(--text-dim)] mb-1">
+                        Qty / Weight
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={contraQty}
+                        onChange={e => handleContraQtyOrRateChange(e.target.value, contraRate)}
+                        placeholder="0"
+                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text)] focus:outline-none focus:border-sky-400 tabular-nums"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-mono uppercase text-[var(--text-dim)] mb-1">
+                        Unit
+                      </label>
+                      <select
+                        value={contraUnit}
+                        onChange={e => setContraUnit(e.target.value)}
+                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2 py-1.5 text-xs font-mono text-[var(--text)] focus:outline-none focus:border-sky-400 cursor-pointer"
+                      >
+                        <option value="kg">kg</option>
+                        <option value="grams">grams</option>
+                        <option value="pcs">pcs</option>
+                        <option value="bundles">bundles</option>
+                        <option value="boxes">boxes</option>
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label className="block text-[10px] font-mono uppercase text-[var(--text-dim)] mb-1">
+                        Unit Rate (Rs / {contraUnit})
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={contraRate}
+                        onChange={e => handleContraQtyOrRateChange(contraQty, e.target.value)}
+                        placeholder="Rate in Rs"
+                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--text)] focus:outline-none focus:border-sky-400 tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  {contraStockType !== 'custom' && (
+                    <label className="flex items-center gap-2 text-[11px] text-[var(--text)] cursor-pointer select-none pt-0.5">
+                      <input
+                        type="checkbox"
+                        checked={contraAddToStock}
+                        onChange={e => setContraAddToStock(e.target.checked)}
+                        className="rounded accent-sky-500 cursor-pointer"
+                      />
+                      <span>
+                        Auto-add received {contraStockType === 'raw' ? 'raw material' : 'product qty'} to workshop stock
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                 <div className="sm:col-span-3 relative">
                   <Calendar size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)] pointer-events-none" />
@@ -1439,13 +1765,15 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                   value={entryDesc}
                   onChange={e => setEntryDesc(e.target.value)}
                   placeholder={
-                    entryMode === 'payment'
+                    isContraActive
+                      ? 'Optional note (auto-fills item, qty & rate if blank)'
+                      : entryMode === 'payment'
                       ? 'Receipt note (e.g. Cash deposit / Bank transfer)'
                       : 'Particulars (e.g. Order #0012 / Rod batch)'
                   }
                   className="sm:col-span-5 bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-3 py-2 text-xs text-[var(--text)] focus:outline-none focus:border-[var(--yellow)]"
                 />
-                {entryMode !== 'payment' && (
+                {entryMode !== 'payment' && entryMode !== 'contra' && (
                   <input
                     type="number"
                     min="0"
@@ -1465,7 +1793,7 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                     step="any"
                     value={entryCredit}
                     onChange={e => setEntryCredit(e.target.value)}
-                    placeholder="Credit / Paid (Rs)"
+                    placeholder={isContraActive ? 'Total Value Deducted (Rs)' : 'Credit / Paid (Rs)'}
                     className={`${
                       entryMode === 'adjustment' ? 'sm:col-span-2' : 'sm:col-span-4'
                     } bg-[var(--panel-raised)] border border-emerald-500/40 rounded-lg px-3 py-2 text-xs font-mono font-bold text-[var(--green)] focus:outline-none focus:border-emerald-400`}
@@ -1524,7 +1852,13 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                 <div className="flex items-center gap-2 flex-wrap">
                   <select
                     value={entryMethod}
-                    onChange={e => setEntryMethod(e.target.value)}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setEntryMethod(val);
+                      if (val === 'Material / Product Contra' && entryMode === 'debit') {
+                        setEntryMode('contra');
+                      }
+                    }}
                     className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] cursor-pointer"
                   >
                     <option value="Cash">Cash</option>
@@ -1532,9 +1866,10 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                     <option value="Bank Transfer">Bank Transfer</option>
                     <option value="Cheque">Cheque</option>
                     <option value="JazzCash / EasyPaisa">JazzCash / EasyPaisa</option>
+                    <option value="Material / Product Contra">Material / Product Contra (Barter)</option>
                   </select>
 
-                  {entryMode !== 'payment' && (
+                  {entryMode !== 'payment' && entryMode !== 'contra' && (
                     <select
                       value={entryTax}
                       onChange={e => setEntryTax(e.target.value)}
@@ -1555,13 +1890,21 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                 <button
                   type="submit"
                   className={`px-4 py-2 rounded-lg font-bold text-xs shadow-xs transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                    entryMode === 'payment'
+                    isContraActive
+                      ? 'bg-sky-500 hover:bg-sky-400 text-black'
+                      : entryMode === 'payment'
                       ? 'bg-emerald-500 hover:bg-emerald-400 text-black'
                       : 'bg-[var(--yellow)] hover:opacity-90 text-black'
                   }`}
                 >
                   <CheckCircle2 size={14} />
-                  <span>{entryMode === 'payment' ? 'Record Payment' : 'Save Ledger Entry'}</span>
+                  <span>
+                    {isContraActive
+                      ? 'Deduct Material / Product Value'
+                      : entryMode === 'payment'
+                      ? 'Record Payment'
+                      : 'Save Ledger Entry'}
+                  </span>
                 </button>
               </div>
             </form>

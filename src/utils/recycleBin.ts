@@ -48,12 +48,14 @@ const RESTORE_PRIORITY: Record<RecycleBinItemType, number> = {
   scrap_buyer: 1,
   product: 1,
   raw_stock: 1,
+  investor: 1,
   transaction: 2,
   payment: 3,
   expense: 3,
   withdrawal: 3,
   inquiry: 3,
   product_return: 3,
+  investment_record: 3,
   factory_ledger_entry: 4,
   custom_ledger_entry: 4,
   paint_entry: 4,
@@ -461,6 +463,37 @@ export function restoreItemFromBin(binItem: RecycleBinItem, state: AppState): Ap
         ...state,
         recycleBin: currentBin,
         productReturns: alreadyExists ? state.productReturns : [ret, ...(state.productReturns || [])]
+      };
+    }
+
+    case 'investor': {
+      const investor = payload.investor || payload;
+      const linkedRecords = Array.isArray(payload.records) ? payload.records : [];
+      const existingInvestors = state.investors || [];
+      const alreadyExists = existingInvestors.some(i => i.id === investor.id);
+      const existingInvestments = state.investments || [];
+      const mergedInvestments = [...existingInvestments];
+      for (const rec of linkedRecords) {
+        if (rec && rec.id && !mergedInvestments.some(r => r.id === rec.id)) {
+          mergedInvestments.unshift(rec);
+        }
+      }
+      return {
+        ...state,
+        recycleBin: currentBin,
+        investors: alreadyExists ? existingInvestors : [...existingInvestors, investor],
+        investments: mergedInvestments
+      };
+    }
+
+    case 'investment_record': {
+      const record = payload;
+      const existingInvestments = state.investments || [];
+      const alreadyExists = existingInvestments.some(r => r.id === record.id);
+      return {
+        ...state,
+        recycleBin: currentBin,
+        investments: alreadyExists ? existingInvestments : [record, ...existingInvestments]
       };
     }
 

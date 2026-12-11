@@ -1214,6 +1214,7 @@ export const CustomLedgerDetailModal: React.FC<CustomLedgerDetailModalProps> = (
                     <option value="Bank Transfer">Bank Transfer</option>
                     <option value="Cheque">Cheque</option>
                     <option value="JazzCash / EasyPaisa">JazzCash / EasyPaisa</option>
+                    <option value="Material / Product Contra">Material / Product Contra (Barter)</option>
                   </select>
                 </div>
 

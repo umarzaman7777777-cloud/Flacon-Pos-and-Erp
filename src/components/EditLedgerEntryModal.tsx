@@ -93,6 +93,7 @@ const PAYMENT_METHODS = [
   'Cheque',
   'JazzCash / EasyPaisa',
   'Pay Order',
+  'Material / Product Contra',
   'Account Adjustment'
 ];
 

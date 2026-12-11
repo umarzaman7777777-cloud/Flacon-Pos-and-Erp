@@ -56,7 +56,8 @@ import {
   Users,
   Info,
   PenTool,
-  Stamp
+  Stamp,
+  Landmark
 } from 'lucide-react';
 import { OfficialCertificationStudio } from './OfficialCertificationStudio';
 import { OAuthDebugLogsSection } from './OAuthDebugLogsSection';
@@ -863,6 +864,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return Users;
       case 'batch_tracking':
         return Layers;
+      case 'investments':
+        return Landmark;
     }
   };
 

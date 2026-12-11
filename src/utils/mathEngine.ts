@@ -658,6 +658,18 @@ export function computeSystemFinancials(
     }
   });
 
+  // Investor inflows & paybacks in cash
+  const activeInvestments = (state.investments || []).filter(inv => !inv.isReversed);
+  activeInvestments.forEach(inv => {
+    const isCash = !inv.method || inv.method.toLowerCase().includes('cash');
+    if (!isCash) return;
+    if (inv.type === 'investment') {
+      cashInflow += Number(inv.amount) || 0;
+    } else {
+      cashOutflow += Number(inv.amount) || 0;
+    }
+  });
+
   const cashInHand = cashInflow - cashOutflow;
 
   // 2. RECEIVABLES & PAYABLES
@@ -763,16 +775,29 @@ export function computeSystemFinancials(
   const filteredWithdrawals = state.withdrawals.filter(w => !w.isReversed && matchesPeriod(w.date, summaryPeriod));
   const periodWithdrawalsTotal = filteredWithdrawals.reduce((s, w) => s + w.amount, 0);
 
+  const filteredInvestments = activeInvestments.filter(inv => matchesPeriod(inv.date, summaryPeriod));
+  const periodInvestmentIn = filteredInvestments
+    .filter(inv => inv.type === 'investment')
+    .reduce((s, inv) => s + (Number(inv.amount) || 0), 0);
+  const periodPaybackOut = filteredInvestments
+    .filter(inv => inv.type === 'payback' || inv.type === 'profit_payout')
+    .reduce((s, inv) => s + (Number(inv.amount) || 0), 0);
+  const periodInvestmentDeductions = filteredInvestments
+    .filter(inv => inv.subtractFromProfit !== false)
+    .reduce((s, inv) => s + (Number(inv.amount) || 0), 0);
+
   const summarySalesTxns = state.transactions.filter(t => matchesPeriod(t.date, summaryPeriod));
   const summarySalesTotal = summarySalesTxns.reduce((s, t) => s + t.total, 0);
 
   const periodGrossProfit =
     summarySalesTotal - (filteredMaterialPayments + filteredLabourPayments + filteredPainterPayments);
-  const periodNetProfit =
+  const periodOperatingProfitBeforeInvestments =
     summarySalesTotal -
     periodExpensesTotal -
     (filteredMaterialPayments + filteredLabourPayments + filteredPainterPayments) -
     periodWithdrawalsTotal;
+  const periodNetProfit =
+    periodOperatingProfitBeforeInvestments - periodInvestmentDeductions;
 
   return {
     cashInHand,
@@ -798,6 +823,10 @@ export function computeSystemFinancials(
     filteredLabourPayments,
     filteredPainterPayments,
     periodWithdrawalsTotal,
+    periodInvestmentIn,
+    periodPaybackOut,
+    periodInvestmentDeductions,
+    periodOperatingProfitBeforeInvestments,
     periodGrossProfit,
     periodNetProfit
   };

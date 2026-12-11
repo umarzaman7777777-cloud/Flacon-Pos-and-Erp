@@ -26,7 +26,8 @@ import {
   Trash2,
   Cloud,
   CreditCard,
-  GitBranch
+  GitBranch,
+  Landmark
 } from 'lucide-react';
 import { AppLanguage, AppView } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
@@ -46,6 +47,7 @@ interface SidebarProps {
   onOpenGateReceipts?: () => void;
   recycleBinCount?: number;
   chequeAlertCount?: number;
+  investorsCount?: number;
   onOpenRecycleBin?: () => void;
   onOpenGmailVault?: () => void;
   isOpen?: boolean;
@@ -60,6 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   companyTagline = 'Fan Accessories • Gujrat',
   notificationCount,
   chequeAlertCount = 0,
+  investorsCount = 0,
   onSelectView,
   onSelectCategory,
   onOpenAbout,
@@ -185,6 +188,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <GitBranch size={16} className="shrink-0" />
             {renderBilingual('Batch Tracking', 'بیچ ٹریکنگ ڈیش بورڈ')}
+          </button>
+
+          <button
+            type="button"
+            id="sidebar-nav-investments"
+            onClick={() => handleNavClick('investments')}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition ${
+              currentView === 'investments'
+                ? 'bg-[var(--yellow)] text-black shadow font-bold'
+                : 'bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 hover:border-emerald-500/45'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Landmark size={16} className="shrink-0" />
+              {renderBilingual('Investments & Payback', 'سرمایہ کاری و واپسی')}
+            </div>
+            {investorsCount > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums shrink-0 ml-1 ${
+                  currentView === 'investments'
+                    ? 'bg-black/20 text-black'
+                    : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-200'
+                }`}
+              >
+                {investorsCount}
+              </span>
+            )}
           </button>
 
           <button

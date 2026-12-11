@@ -42,7 +42,8 @@ import {
   ProductionProjectCostEstimate,
   Factory,
   CustomLedger,
-  Worker
+  Worker,
+  Product
 } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { fmt, todayISO, downloadCSV, exportTablePDF } from '../utils/helpers';
@@ -67,6 +68,7 @@ import { calculateSupplierPerformance } from '../utils/supplierPerformance';
 interface RawMaterialViewProps {
   suppliers: RawSupplier[];
   rawStock?: RawStockItem[];
+  products?: Product[];
   productionProjects?: ProductionProjectCostEstimate[];
   factories?: Factory[];
   customLedgers?: CustomLedger[];
@@ -82,6 +84,7 @@ interface RawMaterialViewProps {
   onUpdateRawEntry?: (supplierName: string, entryId: string, updatedData: any) => void;
   onAttachGatePass?: (supplierName: string, entryId: string, gatePass: GatePassData) => void;
   onAddRawStock?: (item: RawStockItem) => void;
+  onAdjustProductStock?: (productId: number, deltaQty: number) => void;
   onSaveProject?: (project: ProductionProjectCostEstimate) => void;
   onDeleteProject?: (id: string) => void;
   onNavigate?: (view: any) => void;
@@ -90,6 +93,7 @@ interface RawMaterialViewProps {
 export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
   suppliers,
   rawStock = [],
+  products = [],
   productionProjects = [],
   factories = [],
   customLedgers = [],
@@ -105,6 +109,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
   onUpdateRawEntry,
   onAttachGatePass,
   onAddRawStock,
+  onAdjustProductStock,
   onSaveProject,
   onDeleteProject,
   onNavigate
@@ -159,6 +164,16 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
   const [entryBankName, setEntryBankName] = useState('');
   const [entryAccountNumber, setEntryAccountNumber] = useState('');
   const [entryChequeNo, setEntryChequeNo] = useState('');
+
+  // Contra / Product or Material Payback State
+  const [contraDirection, setContraDirection] = useState<'given_to_party' | 'received_from_party'>('given_to_party');
+  const [contraStockType, setContraStockType] = useState<'product' | 'raw' | 'custom'>('product');
+  const [contraItemName, setContraItemName] = useState('');
+  const [contraSelectedProductId, setContraSelectedProductId] = useState('');
+  const [contraQty, setContraQty] = useState('');
+  const [contraUnit, setContraUnit] = useState('pcs');
+  const [contraRate, setContraRate] = useState('');
+  const [contraApplyStock, setContraApplyStock] = useState(true);
 
   // Add Raw Material Inventory Modal State
   const [isAddMaterialModalOpen, setIsAddMaterialModalOpen] = useState(false);
@@ -385,6 +400,42 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
     }
   };
 
+  const isContraMethod = method === 'Material / Product Contra';
+
+  const handleRawContraQtyRateChange = (newQty: string, newRate: string, dir = contraDirection) => {
+    setContraQty(newQty);
+    setContraRate(newRate);
+    const q = parseFloat(newQty) || 0;
+    const r = parseFloat(newRate) || 0;
+    if (q > 0 && r > 0) {
+      const val = String(Math.round(q * r));
+      if (dir === 'given_to_party') {
+        setDebit(val);
+        setCredit('');
+      } else {
+        setCredit(val);
+        setDebit('');
+      }
+    }
+  };
+
+  const handleToggleContraMode = () => {
+    if (isContraMethod) {
+      setMethod('Cash');
+    } else {
+      setMethod('Material / Product Contra');
+      if (!contraItemName && contraStockType === 'product' && products[0]) {
+        setContraSelectedProductId(String(products[0].id));
+        setContraItemName(products[0].name);
+        setContraUnit('pcs');
+        if (products[0].price > 0) setContraRate(String(products[0].price));
+      } else if (!contraItemName && contraStockType === 'raw' && rawStock[0]) {
+        setContraItemName(rawStock[0].name);
+        setContraUnit('kg');
+      }
+    }
+  };
+
   const handleAddEntry = (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedSupplierIdx === null) return;
@@ -394,6 +445,85 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
     const dVal = parseFloat(debit) || 0;
     const cVal = parseFloat(credit) || 0;
     if (dVal <= 0 && cVal <= 0) return;
+
+    if (isContraMethod) {
+      const qtyNum = parseFloat(contraQty) || 0;
+      const rateNum = parseFloat(contraRate) || 0;
+      const cleanName = contraItemName.trim() || stockName || 'Material / Product';
+      const dirLabel =
+        contraDirection === 'given_to_party'
+          ? 'Given Product/Material (Deducted Payable)'
+          : 'Received Material/Product (Settles Advance/Bill)';
+
+      let stockApplied = false;
+      if (contraApplyStock && qtyNum > 0 && contraStockType !== 'custom') {
+        const sign = contraDirection === 'received_from_party' ? 1 : -1;
+        if (contraStockType === 'product' && onAdjustProductStock) {
+          const prod =
+            products.find(p => String(p.id) === contraSelectedProductId) ||
+            products.find(p => p.name.toLowerCase() === cleanName.toLowerCase());
+          if (prod) {
+            onAdjustProductStock(prod.id, Math.round(qtyNum) * sign);
+            stockApplied = true;
+          }
+        } else if (contraStockType === 'raw' && onAddRawStock) {
+          const isWeight = contraUnit === 'kg' || contraUnit === 'grams';
+          const weightKg = (contraUnit === 'grams' ? qtyNum / 1000 : isWeight ? qtyNum : 0) * sign;
+          const itemCount = (!isWeight ? Math.round(qtyNum) : 0) * sign;
+          onAddRawStock({
+            id: `rs_sup_contra_${Date.now()}`,
+            name: cleanName,
+            category: 'Supplier Contra Settlement',
+            initialWeight: Math.max(0, weightKg),
+            weight: weightKg,
+            initialQuantity: Math.max(0, itemCount),
+            quantity: itemCount,
+            initialItems: Math.max(0, itemCount),
+            items: itemCount,
+            unit: contraUnit,
+            supplier: s.name,
+            lastUpdated: date
+          });
+          stockApplied = true;
+        }
+      }
+
+      const contraNote = `${qtyNum > 0 ? `${qtyNum} ${contraUnit} ` : ''}${cleanName}${
+        rateNum > 0 ? ` @ ${fmt(rateNum)}/${contraUnit}` : ''
+      } · ${dirLabel}${stockApplied ? ' · Stock Synced' : ''}`;
+
+      onAddRawEntry(s.name, {
+        date,
+        time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+        desc: desc.trim() || `Contra Payback: ${cleanName}${qtyNum > 0 ? ` (${qtyNum} ${contraUnit})` : ''}`,
+        stockName: cleanName,
+        rate: rateNum > 0 ? rateNum : undefined,
+        debit: dVal,
+        credit: cVal,
+        method: 'Material / Product Contra',
+        detail: [detail.trim(), contraNote].filter(Boolean).join(' · '),
+        paidBy: entryPaidBy.trim() || undefined,
+        paidTo: entryPaidTo.trim() || undefined,
+        receivedBy: receivedBy.trim() || 'Gate Officer: M. Tariq',
+        contraStockType,
+        contraDirection,
+        contraItemName: cleanName,
+        contraQty: qtyNum > 0 ? qtyNum : undefined,
+        contraUnit,
+        contraRate: rateNum > 0 ? rateNum : undefined,
+        contraStockApplied: stockApplied
+      });
+
+      setDesc('');
+      setDebit('');
+      setCredit('');
+      setContraItemName('');
+      setContraQty('');
+      setContraRate('');
+      setContraSelectedProductId('');
+      setDetail('');
+      return;
+    }
 
     // Weight and items parsed conditionally based on selected entry mode
     const hasWeight = entryMode === 'weight' || entryMode === 'both';
@@ -1452,6 +1582,14 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                               </td>
                               <td className="p-2.5 sm:max-w-[180px]" data-label="Description" data-card-role="detail">
                                 <div className="font-medium text-[var(--text)]">{e.desc}</div>
+                                {e.contraItemName && (
+                                  <div className="text-[10px] text-sky-400 font-mono tabular-nums mt-0.5">
+                                    Contra: {e.contraQty ? `${e.contraQty} ${e.contraUnit || ''} ` : ''}
+                                    {e.contraItemName}
+                                    {e.contraRate ? ` @ ${fmt(e.contraRate)}` : ''}
+                                    {e.contraStockApplied ? ' · Stock Synced' : ''}
+                                  </div>
+                                )}
                                 {e.isReturn && (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-red-500/15 border border-red-500/30 text-red-400 text-[9px] font-bold uppercase mt-0.5">
                                     Return (Stock Deducted)
@@ -1758,6 +1896,19 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                   <div className="flex items-center gap-3 flex-wrap">
                     <button
                       type="button"
+                      onClick={handleToggleContraMode}
+                      className={`text-[10px] px-2.5 py-1 rounded-lg border flex items-center gap-1 cursor-pointer font-bold transition ${
+                        isContraMethod
+                          ? 'bg-sky-500 text-black border-sky-400 shadow'
+                          : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-sky-400 hover:border-sky-400'
+                      }`}
+                      title="Record product or material exchange instead of cash payment"
+                    >
+                      <Package size={11} />
+                      <span>{isContraMethod ? 'Contra Barter: ON' : 'Product / Material Payback'}</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setShowDeliverySlaFields(!showDeliverySlaFields)}
                       className="text-[10px] text-sky-400 hover:underline flex items-center gap-1 cursor-pointer font-bold"
                     >
@@ -1773,6 +1924,193 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Product / Material Barter Contra Panel */}
+                {isContraMethod && (
+                  <div className="p-3 rounded-lg bg-[var(--panel-raised)] border border-sky-500/40 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-sky-400 font-bold text-xs">
+                        <Package size={14} />
+                        <span>Product / Material Contra Settlement (Non-Cash Payback)</span>
+                      </div>
+                      <div className="inline-flex rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] p-0.5 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContraDirection('given_to_party');
+                            handleRawContraQtyRateChange(contraQty, contraRate, 'given_to_party');
+                          }}
+                          className={`px-2 py-1 rounded font-bold cursor-pointer transition ${
+                            contraDirection === 'given_to_party'
+                              ? 'bg-emerald-500 text-black'
+                              : 'text-[var(--text-dim)]'
+                          }`}
+                        >
+                          We Give Item (Deduct Payable / Debit)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContraDirection('received_from_party');
+                            handleRawContraQtyRateChange(contraQty, contraRate, 'received_from_party');
+                          }}
+                          className={`px-2 py-1 rounded font-bold cursor-pointer transition ${
+                            contraDirection === 'received_from_party'
+                              ? 'bg-sky-500 text-black'
+                              : 'text-[var(--text-dim)]'
+                          }`}
+                        >
+                          Supplier Gives Item (Adds Stock / Credit)
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <div className="sm:col-span-3">
+                        <label className="block text-[10px] font-mono uppercase text-[var(--text-dim)] mb-1">
+                          Item Category
+                        </label>
+                        <select
+                          value={contraStockType}
+                          onChange={e => {
+                            const nextType = e.target.value as 'product' | 'raw' | 'custom';
+                            setContraStockType(nextType);
+                            if (nextType === 'product') {
+                              setContraUnit('pcs');
+                              if (products[0]) {
+                                setContraSelectedProductId(String(products[0].id));
+                                setContraItemName(products[0].name);
+                                if (products[0].price > 0) {
+                                  handleRawContraQtyRateChange(contraQty, String(products[0].price));
+                                }
+                              }
+                            } else if (nextType === 'raw') {
+                              setContraUnit('kg');
+                              setContraSelectedProductId('');
+                              if (rawStock[0]) setContraItemName(rawStock[0].name);
+                            } else {
+                              setContraSelectedProductId('');
+                            }
+                          }}
+                          className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1.5 text-xs text-[var(--text)]"
+                        >
+                          <option value="product">Finished Product</option>
+                          <option value="raw">Raw Material</option>
+                          <option value="custom">Other / Custom Item</option>
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-4">
+                        <label className="block text-[10px] font-mono uppercase text-[var(--text-dim)] mb-1">
+                          Product / Material Name
+                        </label>
+                        {contraStockType === 'product' && products.length > 0 ? (
+                          <select
+                            value={contraSelectedProductId}
+                            onChange={e => {
+                              const pid = e.target.value;
+                              setContraSelectedProductId(pid);
+                              const prod = products.find(p => String(p.id) === pid);
+                              if (prod) {
+                                setContraItemName(prod.name);
+                                setContraUnit('pcs');
+                                if (prod.price > 0) {
+                                  handleRawContraQtyRateChange(contraQty, String(prod.price));
+                                }
+                              }
+                            }}
+                            className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1.5 text-xs text-[var(--text)]"
+                          >
+                            <option value="">-- Select Product --</option>
+                            {products.map(p => (
+                              <option key={`raw_contra_p_${p.id}`} value={String(p.id)}>
+                                {p.name} ({fmt(p.price)})
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <>
+                            <input
+                              type="text"
+                              list="raw-contra-items-list"
+                              value={contraItemName}
+                              onChange={e => setContraItemName(e.target.value)}
+                              placeholder="Enter material / item name"
+                              className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1.5 text-xs text-[var(--text)]"
+                            />
+                            <datalist id="raw-contra-items-list">
+                              {rawItemNames.map(m => (
+                                <option key={`rc_${m}`} value={m} />
+                              ))}
+                            </datalist>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] font-mono uppercase text-[var(--text-dim)] mb-1">
+                          Qty / Wt
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={contraQty}
+                          onChange={e => handleRawContraQtyRateChange(e.target.value, contraRate)}
+                          placeholder="0"
+                          className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1.5 text-xs font-mono text-[var(--text)] tabular-nums"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-1">
+                        <label className="block text-[10px] font-mono uppercase text-[var(--text-dim)] mb-1">
+                          Unit
+                        </label>
+                        <select
+                          value={contraUnit}
+                          onChange={e => setContraUnit(e.target.value)}
+                          className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded px-1 py-1.5 text-xs font-mono text-[var(--text)]"
+                        >
+                          <option value="pcs">pcs</option>
+                          <option value="kg">kg</option>
+                          <option value="grams">g</option>
+                          <option value="bundles">bndl</option>
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] font-mono uppercase text-[var(--text-dim)] mb-1">
+                          Rate (Rs)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={contraRate}
+                          onChange={e => handleRawContraQtyRateChange(contraQty, e.target.value)}
+                          placeholder="Rate"
+                          className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded px-2 py-1.5 text-xs font-mono text-[var(--text)] tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    {contraStockType !== 'custom' && (
+                      <label className="flex items-center gap-2 text-[11px] text-[var(--text)] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={contraApplyStock}
+                          onChange={e => setContraApplyStock(e.target.checked)}
+                          className="rounded accent-sky-500 cursor-pointer"
+                        />
+                        <span>
+                          {contraDirection === 'given_to_party'
+                            ? `Auto-deduct given ${contraStockType === 'product' ? 'product qty' : 'raw material'} from workshop stock`
+                            : `Auto-add received ${contraStockType === 'product' ? 'product qty' : 'raw material'} to workshop stock`}
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                )}
 
                 {/* Delivery Order / Expected / Gate Arrival Dates (optional for SLA tracking) */}
                 {showDeliverySlaFields && (
@@ -1834,11 +2172,13 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                     </label>
                     <input
                       type="text"
-                      required
+                      required={!isContraMethod}
                       value={desc}
                       onChange={e => setDesc(e.target.value)}
                       placeholder={
-                        entryMode === 'quantity'
+                        isContraMethod
+                          ? 'Optional contra note (auto-fills item & qty if blank)'
+                          : entryMode === 'quantity'
                           ? `e.g. ${stockName} - ${itemsIn || '500'} ${itemUnit}`
                           : entryMode === 'weight'
                           ? `e.g. ${stockName} - ${weightIn || '450'} ${weightUnit}`
@@ -2148,6 +2488,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                       <option value="Bank">Bank</option>
                       <option value="Online">Online</option>
                       <option value="Cheque">Cheque</option>
+                      <option value="Material / Product Contra">Material / Product Contra</option>
                     </select>
                   </div>
 
