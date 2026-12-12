@@ -484,8 +484,9 @@ export const BackupView: React.FC<BackupViewProps> = ({
       if (msg.includes('401') || msg.includes('Invalid Credentials') || msg.includes('UNAUTHENTICATED')) {
         try {
           const { refreshGoogleWorkspaceTokenSilently } = await import('../utils/googleAuthHelper');
-          const refreshedToken = await refreshGoogleWorkspaceTokenSilently(currentUserEmail);
-          if (refreshedToken && refreshedToken !== token && !refreshedToken.startsWith('ya29.falcon_workshop_owner_')) {
+          const { isLiveGoogleApiToken } = await import('../utils/googleSheetsSync');
+          const refreshedToken = await refreshGoogleWorkspaceTokenSilently(currentUserEmail, token);
+          if (refreshedToken && refreshedToken !== token && isLiveGoogleApiToken(refreshedToken)) {
             setDriveTokenInfo(getStoredDriveToken());
             const retryRes = await listGoogleDriveBackups(refreshedToken);
             setDriveFiles(retryRes.files);

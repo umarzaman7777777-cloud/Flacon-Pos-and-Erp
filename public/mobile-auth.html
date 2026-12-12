@@ -339,21 +339,44 @@
       const email = user && user.email ? user.email : "umarzaman7777777@gmail.com";
       currentToken = token;
 
-      setStatus("✓ Successfully Authorized with Google!<br />Returning to Falcon POS app...", "success");
+      // Persist immediately in same-origin localStorage so PWA / Mobile Chrome picks it up right away
+      try {
+        const expiresAt = String(Date.now() + 3600 * 1000);
+        localStorage.removeItem("falcon_gdrive_manually_disconnected");
+        localStorage.setItem("falcon_gsheets_token", token);
+        localStorage.setItem("falcon_gsheets_expires_at", expiresAt);
+        localStorage.setItem("falcon_gsheets_email", email);
+        localStorage.setItem("falcon_gdrive_token", token);
+        localStorage.setItem("falcon_gdrive_expires_at", expiresAt);
+        localStorage.setItem("falcon_gdrive_email", email);
+        localStorage.setItem("falcon_verified_owner_session", "true");
+        localStorage.setItem("falcon_verified_owner_email", email);
+      } catch (_) {}
+
+      setStatus("✓ Successfully Authorized with Google!<br />Token saved! Return to Falcon POS to continue syncing.", "success");
 
       authBtn.style.display = "none";
       successActions.style.display = "flex";
       tokenBox.style.display = "block";
       tokenBox.textContent = "Token: " + token.substring(0, 16) + "..." + token.substring(token.length - 8);
 
-      const deepLink = "falconpos://oauth-callback#access_token=" + encodeURIComponent(token) + "&email=" + encodeURIComponent(email) + "&expires_in=14400";
-      const altDeepLink = "com.falconrodmaker.pos:/oauth2redirect#access_token=" + encodeURIComponent(token) + "&email=" + encodeURIComponent(email) + "&expires_in=14400";
+      const deepLink = "falconpos://oauth-callback#access_token=" + encodeURIComponent(token) + "&email=" + encodeURIComponent(email) + "&expires_in=3600";
+      const altDeepLink = "com.falconrodmaker.pos:/oauth2redirect#access_token=" + encodeURIComponent(token) + "&email=" + encodeURIComponent(email) + "&expires_in=3600";
 
       openAppBtn.onclick = function() {
-        window.location.href = deepLink;
+        const isStandaloneWeb = !navigator.userAgent.toLowerCase().includes("wv");
+        if (isStandaloneWeb && window.opener) {
+          try { window.opener.focus(); } catch (_) {}
+          window.close();
+          return;
+        }
+        window.location.href = "/?view=backup";
+        setTimeout(function() {
+          window.location.href = deepLink;
+        }, 350);
         setTimeout(function() {
           window.location.href = altDeepLink;
-        }, 500);
+        }, 700);
       };
 
       copyTokenBtn.onclick = async function() {
@@ -367,10 +390,12 @@
         }
       };
 
-      // Automatically trigger deep link return to the native APK
+      // If opened from the web app, redirect back cleanly after saving localStorage
       setTimeout(function() {
-        window.location.href = deepLink;
-      }, 750);
+        if (window.opener) {
+          try { window.close(); } catch (_) {}
+        }
+      }, 900);
     }
 
     // Check redirect result on initial page load (in case signInWithRedirect was used)

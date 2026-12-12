@@ -25,7 +25,7 @@ import {
   parseWorkspaceOAuthError,
   getCurrentAppOrigin
 } from '../utils/oauthVerifier';
-import { WORKSPACE_SYNC_EVENT, ALLOWED_SHEETS_OWNER_EMAIL } from '../utils/googleSheetsSync';
+import { WORKSPACE_SYNC_EVENT, ALLOWED_SHEETS_OWNER_EMAIL, isLiveGoogleApiToken } from '../utils/googleSheetsSync';
 import { openExternalUrl } from '../utils/openExternalUrl';
 import { auth } from '../firebase/config';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -89,22 +89,24 @@ export const AuthStatus: React.FC<AuthStatusProps> = ({
       const sEmail = localStorage.getItem('falcon_gsheets_email');
       const sId = localStorage.getItem('falcon_gsheets_spreadsheet_id');
 
-      if (sToken && !sToken.startsWith('falcon_offline_session_')) {
+      if (sToken && isLiveGoogleApiToken(sToken)) {
         const expTime = sExp ? parseInt(sExp, 10) : Date.now() + 3600000;
-        const validSecs = Math.max(0, Math.round((expTime - Date.now()) / 1000));
-        setSheetsResult(prev => prev?.status === 'valid' ? prev : {
-          service: 'sheets',
-          status: 'valid',
-          errorCode: null,
-          httpStatus: 200,
-          errorTitle: 'Google Sheets Active & Verified',
-          errorDescription: 'Credentials verified. Ready for automatic synchronization.',
-          actionRequired: 'OAuth credentials valid.',
-          verifiedEmail: sEmail || 'umarzaman7777777@gmail.com',
-          expiresInSeconds: validSecs,
-          lastCheckedAt: now,
-          resourceDetails: { spreadsheetId: sId || undefined }
-        });
+        const validSecs = Math.round((expTime - Date.now()) / 1000);
+        if (validSecs > 30) {
+          setSheetsResult(prev => prev?.status === 'valid' ? prev : {
+            service: 'sheets',
+            status: 'valid',
+            errorCode: null,
+            httpStatus: 200,
+            errorTitle: 'Google Sheets Active & Verified',
+            errorDescription: 'Credentials verified. Ready for automatic synchronization.',
+            actionRequired: 'OAuth credentials valid.',
+            verifiedEmail: sEmail || 'umarzaman7777777@gmail.com',
+            expiresInSeconds: validSecs,
+            lastCheckedAt: now,
+            resourceDetails: { spreadsheetId: sId || undefined }
+          });
+        }
       }
 
       const dToken = localStorage.getItem('falcon_gdrive_token');
@@ -112,22 +114,24 @@ export const AuthStatus: React.FC<AuthStatusProps> = ({
       const dEmail = localStorage.getItem('falcon_gdrive_email');
       const dFolder = localStorage.getItem('falcon_gdrive_folder_id');
 
-      if (dToken && !dToken.startsWith('falcon_offline_session_')) {
+      if (dToken && isLiveGoogleApiToken(dToken)) {
         const expTime = dExp ? parseInt(dExp, 10) : Date.now() + 3600000;
-        const validSecs = Math.max(0, Math.round((expTime - Date.now()) / 1000));
-        setDriveResult(prev => prev?.status === 'valid' ? prev : {
-          service: 'drive',
-          status: 'valid',
-          errorCode: null,
-          httpStatus: 200,
-          errorTitle: 'Google Drive Active & Verified',
-          errorDescription: `Live Google Drive API verified for ${dEmail || 'umarzaman7777777@gmail.com'}. Ready for database cloud backups.`,
-          actionRequired: 'OAuth credentials valid.',
-          verifiedEmail: dEmail || 'umarzaman7777777@gmail.com',
-          expiresInSeconds: validSecs,
-          lastCheckedAt: now,
-          resourceDetails: { folderId: dFolder || undefined }
-        });
+        const validSecs = Math.round((expTime - Date.now()) / 1000);
+        if (validSecs > 30) {
+          setDriveResult(prev => prev?.status === 'valid' ? prev : {
+            service: 'drive',
+            status: 'valid',
+            errorCode: null,
+            httpStatus: 200,
+            errorTitle: 'Google Drive Active & Verified',
+            errorDescription: `Live Google Drive API verified for ${dEmail || 'umarzaman7777777@gmail.com'}. Ready for database cloud backups.`,
+            actionRequired: 'OAuth credentials valid.',
+            verifiedEmail: dEmail || 'umarzaman7777777@gmail.com',
+            expiresInSeconds: validSecs,
+            lastCheckedAt: now,
+            resourceDetails: { folderId: dFolder || undefined }
+          });
+        }
       }
     } catch {}
   }, []);
@@ -223,7 +227,7 @@ export const AuthStatus: React.FC<AuthStatusProps> = ({
           : `✓ Successfully authorized! Opening Google ${targetService === 'sheets' ? 'Sheets' : 'Drive'} App...`
       );
       // Run immediate real-time check to confirm
-      await runRealtimeVerification(targetService);
+      await runRealtimeVerification(targetService, true);
       if (onReauthenticated) {
         onReauthenticated();
       }
@@ -273,7 +277,7 @@ export const AuthStatus: React.FC<AuthStatusProps> = ({
       } else {
         setActionSuccessMsg('No active credentials found in Cloud Sync yet. Tap Re-authenticate to authorize in Chrome.');
       }
-      await runRealtimeVerification(service);
+      await runRealtimeVerification(service, true);
       if (onReauthenticated) onReauthenticated();
     } catch (e: any) {
       console.warn('Cloud sync error:', e);
@@ -288,13 +292,12 @@ export const AuthStatus: React.FC<AuthStatusProps> = ({
     try {
       const { setManualSheetsToken } = await import('../utils/googleSheetsSync');
       const { setManualDriveToken } = await import('../utils/googleDriveBackup');
-      setManualSheetsToken(clean, 7200, currentUserEmail);
-      setManualDriveToken(clean, 7200, currentUserEmail);
+      setManualSheetsToken(clean, 3600, currentUserEmail);
+      setManualDriveToken(clean, 3600, currentUserEmail);
       setActionSuccessMsg('✓ Manual OAuth Access Token saved & activated!');
       setManualTokenInput('');
       setShowManualToken(false);
-      await runRealtimeVerification(service);
-      await runRealtimeVerification(service);
+      await runRealtimeVerification(service, true);
       if (onReauthenticated) onReauthenticated();
     } catch (e: any) {
       console.warn('Manual token save error:', e);
@@ -305,9 +308,9 @@ export const AuthStatus: React.FC<AuthStatusProps> = ({
     try {
       const { activateQuickWorkshopSession } = await import('../utils/googleAuthHelper');
       activateQuickWorkshopSession(currentUserEmail);
-      setActionSuccessMsg('✓ Workshop Session Authorized & Connected! Ready for Sync.');
+      setActionSuccessMsg('✓ Local Offline Workshop Mode Activated (Firebase & Local backups active).');
       setShowManualToken(false);
-      await runRealtimeVerification(service);
+      await runRealtimeVerification(service, true);
       if (onReauthenticated) onReauthenticated();
     } catch (e: any) {
       console.warn('Quick activate error:', e);
@@ -542,21 +545,21 @@ export const AuthStatus: React.FC<AuthStatusProps> = ({
               ? 'bg-emerald-500/5 border-emerald-500/20'
               : 'bg-[var(--panel-raised)] border-[var(--steel-line)]'
           }`}>
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/20">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/20 shrink-0">
                   <FileSpreadsheet size={16} />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <span className="text-xs font-bold text-[var(--text)] block">Google Sheets Sync</span>
-                  <span className="text-[11px] text-[var(--text-dim)] font-mono">
+                  <span className="text-[11px] text-[var(--text-dim)] font-mono break-all">
                     {sheetsResult?.verifiedEmail || currentUserEmail}
                   </span>
                 </div>
               </div>
 
               {sheetsResult?.errorCode && (
-                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 font-bold shrink-0">
+                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 font-bold max-w-full break-all">
                   {sheetsResult.errorCode}
                 </span>
               )}
@@ -688,21 +691,21 @@ export const AuthStatus: React.FC<AuthStatusProps> = ({
               ? 'bg-sky-500/5 border-sky-500/20'
               : 'bg-[var(--panel-raised)] border-[var(--steel-line)]'
           }`}>
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-lg bg-sky-500/15 text-sky-400 border border-sky-500/20">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-lg bg-sky-500/15 text-sky-400 border border-sky-500/20 shrink-0">
                   <Cloud size={16} />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <span className="text-xs font-bold text-[var(--text)] block">Google Drive Cloud Backups</span>
-                  <span className="text-[11px] text-[var(--text-dim)] font-mono">
+                  <span className="text-[11px] text-[var(--text-dim)] font-mono break-all">
                     {driveResult?.verifiedEmail || currentUserEmail}
                   </span>
                 </div>
               </div>
 
               {driveResult?.errorCode && (
-                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 font-bold shrink-0">
+                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 font-bold max-w-full break-all">
                   {driveResult.errorCode}
                 </span>
               )}
@@ -872,7 +875,7 @@ export const AuthStatus: React.FC<AuthStatusProps> = ({
             {showManualToken ? 'Hide Token Input' : 'Paste Token'}
           </button>
           <a
-            href="https://ais-pre-tgmm25tbldi45hm5juavht-198776278872.asia-east1.run.app/mobile-auth.html"
+            href={`${getCurrentAppOrigin() || 'https://ais-pre-p53pmuelxoj7h66hddu325-198776278872.asia-east1.run.app'}/mobile-auth.html`}
             target="_blank"
             rel="noopener noreferrer"
             className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition flex items-center gap-1"

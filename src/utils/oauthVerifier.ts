@@ -6,7 +6,9 @@ import {
   notifyWorkspaceSyncUpdated,
   syncSheetsTokenFromCloud,
   storeSheetsToken,
-  isRealGoogleOAuthToken
+  isRealGoogleOAuthToken,
+  isLiveGoogleApiToken,
+  isSyntheticWorkshopToken
 } from './googleSheetsSync';
 import {
   clearDriveToken,
@@ -145,7 +147,7 @@ export function parseWorkspaceOAuthError(error: any, service: WorkspaceServiceTy
   ) {
     const liveUrl = typeof window !== 'undefined' && window.location.origin.includes('run.app')
       ? window.location.origin
-      : 'https://ais-pre-tgmm25tbldi45hm5juavht-198776278872.asia-east1.run.app';
+      : 'https://ais-pre-p53pmuelxoj7h66hddu325-198776278872.asia-east1.run.app';
     const result: OAuthVerificationResult = {
       service,
       status: 'invalid',
@@ -547,7 +549,20 @@ export async function verifyWorkspaceOAuth(service: WorkspaceServiceType, forceN
     };
   }
 
-  if (!rawToken || !isRealGoogleOAuthToken(rawToken)) {
+  if (!rawToken || !isLiveGoogleApiToken(rawToken)) {
+    if (isSyntheticWorkshopToken(rawToken)) {
+      return {
+        service,
+        status: 'missing',
+        errorCode: null,
+        httpStatus: null,
+        errorTitle: 'Local Offline Mode Active',
+        errorDescription: `Running in local workshop mode. Firebase Cloud & Local backups work automatically; connect Google to sync ${service === 'sheets' ? 'Sheets' : 'Drive'}.`,
+        actionRequired: `Tap "Connect Google ${service === 'sheets' ? 'Sheets' : 'Drive'}" below to link your Google account.`,
+        verifiedEmail: userEmail,
+        lastCheckedAt: now
+      };
+    }
     if (rawToken && (rawToken.startsWith('falcon_') || rawToken.startsWith('mock_'))) {
       if (service === 'sheets') clearSheetsToken();
       if (service === 'drive') clearDriveToken();
@@ -558,32 +573,32 @@ export async function verifyWorkspaceOAuth(service: WorkspaceServiceType, forceN
       errorCode: null,
       httpStatus: null,
       errorTitle: `${service === 'sheets' ? 'Google Sheets' : 'Google Drive'} Ready to Connect`,
-      errorDescription: 'No active Google OAuth credential linked. Operating in local offline mode.',
-      actionRequired: 'Connect Google account when you wish to sync sheets & drive.',
+      errorDescription: 'No active Google OAuth credential linked. Firebase Cloud & Local backups continue running automatically.',
+      actionRequired: 'Connect Google account when you wish to sync Sheets & Drive.',
       lastCheckedAt: now
     };
   }
 
   // Step 2: Smart token check & Automatic Silent Refresh
-  let expiresAt = expiresStr ? parseInt(expiresStr, 10) : (Date.now() + 30 * 24 * 3600 * 1000);
+  let expiresAt = expiresStr ? parseInt(expiresStr, 10) : (Date.now() + 3600 * 1000);
 
-  // If local timestamp seems expired or close, attempt automatic silent refresh first
+  // If local timestamp seems expired or close, attempt genuine silent refresh first
   if (expiresAt && Date.now() > expiresAt - 30000) {
     try {
-      const silentToken = await refreshGoogleWorkspaceTokenSilently(userEmail);
-      if (silentToken) {
+      const silentToken = await refreshGoogleWorkspaceTokenSilently(userEmail, rawToken);
+      if (silentToken && isLiveGoogleApiToken(silentToken) && silentToken !== rawToken) {
         rawToken = silentToken;
         expiresAt = Date.now() + 3600 * 1000;
       } else {
         if (service === 'sheets') {
           const synced = await syncSheetsTokenFromCloud();
-          if (synced && synced.token && !synced.token.startsWith('falcon_offline_session_')) {
+          if (synced && synced.token && isLiveGoogleApiToken(synced.token) && synced.token !== rawToken) {
             rawToken = synced.token;
             expiresAt = synced.expiresAt;
           }
         } else {
           const synced = await syncDriveTokenFromCloud();
-          if (synced && synced.token && !synced.token.startsWith('falcon_offline_session_')) {
+          if (synced && synced.token && isLiveGoogleApiToken(synced.token) && synced.token !== rawToken) {
             rawToken = synced.token;
             expiresAt = synced.expiresAt;
           }
@@ -641,9 +656,9 @@ export async function verifyWorkspaceOAuth(service: WorkspaceServiceType, forceN
         const rawText = errJson.error_description || errJson.error || `HTTP ${tokenInfoRes.status}`;
 
         if (tokenInfoRes.status === 400 || tokenInfoRes.status === 401) {
-          // Attempt silent background recovery first before giving up
-          const recovered = await refreshGoogleWorkspaceTokenSilently(userEmail);
-          if (recovered) {
+          // Attempt genuine silent/cloud recovery first (excluding the token that just failed)
+          const recovered = await refreshGoogleWorkspaceTokenSilently(userEmail, rawToken);
+          if (recovered && isLiveGoogleApiToken(recovered) && recovered !== rawToken) {
             rawToken = recovered;
             // Retry token verification once with recovered token
             try {
@@ -665,15 +680,14 @@ export async function verifyWorkspaceOAuth(service: WorkspaceServiceType, forceN
           }
 
           if (!tokenData) {
-            // Keep the token in store for seamless offline/background reconnection rather than wiping immediately
             return {
               service,
               status: 'expired',
               errorCode: 'HTTP_401_TOKEN_EXPIRED',
               httpStatus: tokenInfoRes.status,
-              errorTitle: 'Google Session Auto-Renewing',
-              errorDescription: `Google token renewing in background (${rawText}). Credentials preserved.`,
-              actionRequired: 'Background auto-sync will reconnect smoothly when active.',
+              errorTitle: 'Google Session Expired (1-Hour Limit)',
+              errorDescription: `Google access tokens expire every hour (${rawText}). Firebase Cloud & Local backups remain active automatically.`,
+              actionRequired: 'Tap "Re-authenticate" below (or "Chrome Bridge" on mobile) to refresh Google Sheets & Drive access.',
               verifiedEmail: userEmail,
               latencyMs,
               lastCheckedAt: now,
@@ -908,7 +922,10 @@ export async function reauthenticateWorkspaceService(
   preferredEmail?: string
 ): Promise<string> {
   const email = preferredEmail || ALLOWED_SHEETS_OWNER_EMAIL;
-  // Clear cached tokens first so fresh authorization is requested
+  // Clear cached tokens & verification cache first so fresh authorization is requested
+  delete verificationCache['sheets'];
+  delete verificationCache['drive'];
+  sharedTokenInfoCache = null;
   clearSheetsToken();
   clearDriveToken();
 
@@ -919,14 +936,15 @@ export async function reauthenticateWorkspaceService(
 
   const res = await performUniversalGoogleSignIn({
     preferredEmail: email,
-    scopes
+    scopes,
+    forceRefresh: true
   });
 
-  if (res?.accessToken) {
-    storeSheetsToken(res.accessToken, 3600, email);
-    storeDriveToken(res.accessToken, 3600, email);
+  if (res?.accessToken && isLiveGoogleApiToken(res.accessToken)) {
+    storeSheetsToken(res.accessToken, res.expiresIn || 3600, email);
+    storeDriveToken(res.accessToken, res.expiresIn || 3600, email);
     notifyWorkspaceSyncUpdated();
     return res.accessToken;
   }
-  throw new Error('Google authorization was not completed. You can tap "Enter Token" or "Quick Connect" to authorize immediately.');
+  throw new Error('Google authorization was not completed. Tap "Chrome Bridge" on mobile or paste a valid OAuth token.');
 }

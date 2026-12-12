@@ -20,7 +20,8 @@ import {
   WORKSPACE_SYNC_EVENT,
   notifyWorkspaceSyncUpdated,
   ALLOWED_SHEETS_OWNER_EMAIL,
-  isRealGoogleOAuthToken
+  isRealGoogleOAuthToken,
+  isLiveGoogleApiToken
 } from '../utils/googleSheetsSync';
 import {
   getStoredDriveToken,
@@ -140,7 +141,20 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
   const isBackingUpRef = useRef(false);
   const isAutoSyncingRef = useRef(false);
   const lastResumeSyncTimeRef = useRef(0);
+  const driveAuthFailureNotifiedRef = useRef(false);
+  const lastFailedDriveTokenRef = useRef<string | null>(null);
   const currentUserEmail = auth.currentUser?.email || ALLOWED_SHEETS_OWNER_EMAIL;
+
+  // Reset failure notification guard whenever a fresh Google Drive token arrives
+  useEffect(() => {
+    if (
+      driveTokenInfo?.token &&
+      isLiveGoogleApiToken(driveTokenInfo.token) &&
+      driveTokenInfo.token !== lastFailedDriveTokenRef.current
+    ) {
+      driveAuthFailureNotifiedRef.current = false;
+    }
+  }, [driveTokenInfo?.token]);
 
   // Refresh local state from storage
   const refreshWorkspaceState = useCallback(() => {
@@ -199,23 +213,43 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
 
   // Recurring Auto-Backup Engine (Single Clean Snapshot at Chosen Time Interval or Day/Time Schedule)
   useEffect(() => {
-    if (!driveAutoBackup || !driveTokenInfo?.token || !isRealGoogleOAuthToken(driveTokenInfo.token)) return;
+    if (!driveAutoBackup || !driveTokenInfo?.token || !isLiveGoogleApiToken(driveTokenInfo.token)) return;
 
     const checkAndTriggerBackup = async () => {
       if (isBackingUpRef.current) return;
+      if (
+        driveAuthFailureNotifiedRef.current &&
+        lastFailedDriveTokenRef.current === driveTokenInfo.token
+      ) {
+        return;
+      }
+
       const nextDate = getNextDriveBackupDate(lastDriveBackup, driveAutoBackupInterval, driveAutomationSchedule);
       if (Date.now() >= nextDate.getTime()) {
         console.info('[Workspace Sync] Scheduled Auto-Backup Due: Backing up database to Google Drive...');
         isBackingUpRef.current = true;
         try {
+          let activeToken = driveTokenInfo.token;
+          if (driveTokenInfo.expiresAt && Date.now() >= driveTokenInfo.expiresAt - 60000) {
+            const refreshed = await refreshGoogleWorkspaceTokenSilently(currentUserEmail, activeToken);
+            if (refreshed && isLiveGoogleApiToken(refreshed) && refreshed !== activeToken) {
+              activeToken = refreshed;
+            } else {
+              throw new Error('Google Drive session expired (HTTP 401). Please tap Reconnect to refresh credentials.');
+            }
+          }
+
           const { jsonString, filename } = getDatabaseJSONString(appState, currentUserEmail, terminalId, true);
-          const uploaded = await uploadBackupToGoogleDrive(driveTokenInfo.token, {
+          const uploaded = await uploadBackupToGoogleDrive(activeToken, {
             fileName: filename,
             fileContent: jsonString,
             mimeType: 'application/json',
             description: `Falcon Rod Maker POS - Scheduled Auto-Backup (${appState.transactions?.length || 0} txns, ${appState.products?.length || 0} products)`
           });
           const nowIso = new Date().toISOString();
+          driveAuthFailureNotifiedRef.current = false;
+          lastFailedDriveTokenRef.current = null;
+          setDriveError(null);
           setLastDriveBackup(nowIso);
           setLastDriveBackupTime(nowIso);
           setDriveBackupsCount(prev => prev + 1);
@@ -229,14 +263,34 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
           }).catch(() => {});
 
           // Auto-prune older backups to retain latest 6 snapshots
-          pruneGoogleDriveBackups(driveTokenInfo.token, 6).catch(() => {});
+          pruneGoogleDriveBackups(activeToken, 6).catch(() => {});
         } catch (e: any) {
+          const msg = String(e?.message || '');
+          const isAuthIssue =
+            msg.includes('401') ||
+            msg.toLowerCase().includes('expired') ||
+            msg.toLowerCase().includes('invalid credentials') ||
+            msg.toLowerCase().includes('unauthenticated');
           console.warn('[Workspace Sync] Scheduled auto-backup failed:', e);
-          notifyBackupEvent({
-            status: 'error',
-            title: '⚠️ Scheduled Backup Failed',
-            body: e?.message || 'Could not upload scheduled Drive backup. Tap to check Backup & Sync.'
-          }).catch(() => {});
+          if (isAuthIssue) {
+            lastFailedDriveTokenRef.current = driveTokenInfo.token;
+            setDriveError('Google Drive session expired (HTTP 401). Tap Reconnect to resume scheduled backups.');
+            if (!driveAuthFailureNotifiedRef.current) {
+              driveAuthFailureNotifiedRef.current = true;
+              notifyBackupEvent({
+                status: 'error',
+                title: '⚠️ Scheduled Backup Failed',
+                body: 'Google Drive session expired (HTTP 401). Tap Reconnect to refresh Drive access — Firebase & Local backups remain active.',
+                tag: 'falcon-backup-drive-auth'
+              }).catch(() => {});
+            }
+          } else {
+            notifyBackupEvent({
+              status: 'error',
+              title: '⚠️ Scheduled Backup Failed',
+              body: msg || 'Could not upload scheduled Drive backup. Tap to check Backup & Sync.'
+            }).catch(() => {});
+          }
         } finally {
           isBackingUpRef.current = false;
         }
@@ -245,11 +299,15 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
 
     const checker = setInterval(checkAndTriggerBackup, 30000); // Check every 30s
     return () => clearInterval(checker);
-  }, [driveAutoBackup, driveTokenInfo?.token, lastDriveBackup, driveAutoBackupInterval, driveAutomationSchedule, appState, currentUserEmail, terminalId]);
+  }, [driveAutoBackup, driveTokenInfo?.token, driveTokenInfo?.expiresAt, lastDriveBackup, driveAutoBackupInterval, driveAutomationSchedule, appState, currentUserEmail, terminalId]);
 
-  // Check Drive backups count if token exists and is valid
+  // Check Drive backups count if token exists and is genuinely live
   useEffect(() => {
-    if (driveTokenInfo?.token && isRealGoogleOAuthToken(driveTokenInfo.token)) {
+    if (
+      driveTokenInfo?.token &&
+      isLiveGoogleApiToken(driveTokenInfo.token) &&
+      (!driveTokenInfo.expiresAt || driveTokenInfo.expiresAt > Date.now() + 30000)
+    ) {
       listGoogleDriveBackups(driveTokenInfo.token)
         .then(res => {
           setDriveBackupsCount(res.files.length);
@@ -259,7 +317,7 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
           console.warn('Silent drive list check:', err);
         });
     }
-  }, [driveTokenInfo?.token]);
+  }, [driveTokenInfo?.token, driveTokenInfo?.expiresAt]);
 
   // Automated Workspace Sync on App Launch and On-Demand
   const autoSyncNow = useCallback(async (customState?: AppState): Promise<boolean> => {
@@ -270,8 +328,8 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
     isAutoSyncingRef.current = true;
 
     const stateToSync = customState || appState;
-    const existingToken = getStoredSheetsToken() || getStoredDriveToken();
-    const hasValidLocalToken = Boolean(existingToken?.token && isRealGoogleOAuthToken(existingToken.token));
+    const existingToken = getStoredSheetsToken(false) || getStoredDriveToken(false);
+    const hasValidLocalToken = Boolean(existingToken?.token && isLiveGoogleApiToken(existingToken.token));
     
     // Only flag as auto-authenticating if we do not already have a valid local token
     if (!hasValidLocalToken) {
@@ -285,7 +343,7 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
       await initPersistentStorage();
       const activeToken = await autoAuthenticateAndGetActiveToken(currentUserEmail);
 
-      if (!activeToken || !isRealGoogleOAuthToken(activeToken)) {
+      if (!activeToken || !isLiveGoogleApiToken(activeToken)) {
         setIsAutoAuthenticating(false);
         refreshWorkspaceState();
         return false;
@@ -932,11 +990,11 @@ export function useWorkspaceSync(appState: AppState, terminalId: string = 'defau
   // Calculate high-level status for header indicator
   const hasRealSheets = Boolean(
     sheetsTokenInfo?.token &&
-    isRealGoogleOAuthToken(sheetsTokenInfo.token)
+    isLiveGoogleApiToken(sheetsTokenInfo.token)
   );
   const hasRealDrive = Boolean(
     driveTokenInfo?.token &&
-    isRealGoogleOAuthToken(driveTokenInfo.token)
+    isLiveGoogleApiToken(driveTokenInfo.token)
   );
   const sheetsConnected = hasRealSheets && !sheetsError;
   const driveConnected = hasRealDrive && !driveError;

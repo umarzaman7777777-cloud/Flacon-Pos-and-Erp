@@ -90,11 +90,20 @@ export interface FullSyncReport {
   totalRowsSynced: number;
 }
 
+export function isSyntheticWorkshopToken(token?: string | null): boolean {
+  if (!token || typeof token !== 'string') return false;
+  return token.trim().startsWith('ya29.falcon_workshop_owner_');
+}
+
 export function isRealGoogleOAuthToken(token?: string | null): boolean {
   if (!token || typeof token !== 'string') return false;
   const t = token.trim();
   // Valid Google OAuth2 access tokens for Google APIs ALWAYS begin with "ya29."
   return t.startsWith('ya29.') && t.length > 20;
+}
+
+export function isLiveGoogleApiToken(token?: string | null): boolean {
+  return isRealGoogleOAuthToken(token) && !isSyntheticWorkshopToken(token);
 }
 
 /**
@@ -349,10 +358,10 @@ export async function requestGoogleSheetsToken(
   preferredEmail: string = ALLOWED_SHEETS_OWNER_EMAIL,
   forceRefresh: boolean = false
 ): Promise<string> {
-  // 0. Return existing active token if valid and not force-refreshing
+  // 0. Return existing active token only if genuinely live and not expired
   if (!forceRefresh) {
-    const cached = getStoredSheetsToken();
-    if (cached && cached.token && !cached.token.startsWith('falcon_offline_session_')) {
+    const cached = getStoredSheetsToken(false);
+    if (cached && cached.token && isLiveGoogleApiToken(cached.token)) {
       return cached.token;
     }
   }

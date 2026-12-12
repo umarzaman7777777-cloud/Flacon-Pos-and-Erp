@@ -3,8 +3,9 @@ import { Browser } from '@capacitor/browser';
 import { App } from '@capacitor/app';
 import { auth } from '../firebase/config';
 import { GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, User } from 'firebase/auth';
-import { storeSheetsToken, notifyWorkspaceSyncUpdated, getStoredSheetsToken, clearSheetsToken, isRealGoogleOAuthToken } from './googleSheetsSync';
+import { storeSheetsToken, notifyWorkspaceSyncUpdated, getStoredSheetsToken, clearSheetsToken, isRealGoogleOAuthToken, isLiveGoogleApiToken } from './googleSheetsSync';
 import { storeDriveToken, getStoredDriveToken, clearDriveToken } from './googleDriveBackup';
+import firebaseConfig from '../../firebase-applet-config.json';
 
 export const ANDROID_PACKAGE_NAME = 'com.falconrodmaker.pos';
 export const ALLOWED_OWNER_EMAILS = [
@@ -17,9 +18,9 @@ export const ALLOWED_OWNER_EMAILS = [
 export const OAUTH_REDIRECT_URI = 'https://gen-lang-client-0360687883.firebaseapp.com/__/auth/handler';
 
 export const LIVE_APP_URL =
-  typeof window !== 'undefined' && window.location.origin.includes('run.app')
+  typeof window !== 'undefined' && window.location?.origin && !window.location.origin.includes('localhost')
     ? window.location.origin
-    : 'https://ais-pre-tgmm25tbldi45hm5juavht-198776278872.asia-east1.run.app';
+    : 'https://ais-pre-p53pmuelxoj7h66hddu325-198776278872.asia-east1.run.app';
 
 export const DEFAULT_GOOGLE_SCOPES = [
   'openid',
@@ -211,28 +212,31 @@ export async function autoAuthenticateAndGetActiveToken(preferredEmail: string =
     await initPersistentStorage();
   } catch {}
 
-  const currentSheets = getStoredSheetsToken();
-  const currentDrive = getStoredDriveToken();
+  const currentSheets = getStoredSheetsToken(false);
+  const currentDrive = getStoredDriveToken(false);
 
-  // 1. Check local stored token: accept existing tokens directly if they are real Google OAuth tokens
-  if (currentSheets?.token && isRealGoogleOAuthToken(currentSheets.token)) {
+  // 1. Check local stored token: accept existing tokens only if genuinely live and un-expired
+  if (currentSheets?.token && isLiveGoogleApiToken(currentSheets.token)) {
     return currentSheets.token;
   }
 
-  if (currentDrive?.token && isRealGoogleOAuthToken(currentDrive.token)) {
+  if (currentDrive?.token && isLiveGoogleApiToken(currentDrive.token)) {
     return currentDrive.token;
   }
 
-  // 2. Check Firestore cloud sync for existing tokens across devices
+  // 2. Check Firestore cloud sync for fresh active tokens across devices
   try {
     const { autoSyncWorkspaceFromCloud } = await import('./persistentStorage');
     const cloudSyncResult = await autoSyncWorkspaceFromCloud();
     if (cloudSyncResult.sheetsSynced || cloudSyncResult.driveSynced) {
-      const refreshedLocal = getStoredSheetsToken() || getStoredDriveToken();
-      if (refreshedLocal?.token && isRealGoogleOAuthToken(refreshedLocal.token)) {
+      const refreshedLocal = getStoredSheetsToken(false) || getStoredDriveToken(false);
+      if (refreshedLocal?.token && isLiveGoogleApiToken(refreshedLocal.token)) {
         console.info('[Falcon Auth] ✓ Restored active token from Firestore cloud sync.');
-        storeSheetsToken(refreshedLocal.token, 315360000, preferredEmail);
-        storeDriveToken(refreshedLocal.token, 315360000, preferredEmail);
+        const remainingSec = refreshedLocal.expiresAt
+          ? Math.max(300, Math.floor((refreshedLocal.expiresAt - Date.now()) / 1000))
+          : 3600;
+        storeSheetsToken(refreshedLocal.token, remainingSec, preferredEmail);
+        storeDriveToken(refreshedLocal.token, remainingSec, preferredEmail);
         return refreshedLocal.token;
       }
     }
@@ -243,7 +247,7 @@ export async function autoAuthenticateAndGetActiveToken(preferredEmail: string =
   // 3. Check redirect result (if returning from redirect OAuth on mobile)
   try {
     const redir = await checkRedirectAuthResult();
-    if (redir?.accessToken && isRealGoogleOAuthToken(redir.accessToken)) {
+    if (redir?.accessToken && isLiveGoogleApiToken(redir.accessToken)) {
       return redir.accessToken;
     }
   } catch {}
@@ -252,38 +256,41 @@ export async function autoAuthenticateAndGetActiveToken(preferredEmail: string =
 }
 
 /**
- * Silently refreshes Google Workspace (Sheets & Drive) access tokens in the background
- * using Firebase Auth and Firestore cloud sync without throwing origin_mismatch errors.
+ * Attempts genuine silent refresh of Google Workspace (Sheets & Drive) access tokens:
+ * 1. Checks Firestore cloud sync for a newer un-expired token pushed by another terminal.
+ * 2. Attempts silent Google Identity Services (prompt: '') when running in a standard web browser.
+ * Never returns the same stale/expired or synthetic token.
  */
-export async function refreshGoogleWorkspaceTokenSilently(preferredEmail: string = 'umarzaman7777777@gmail.com'): Promise<string | null> {
-  // 1. Check Firestore cloud sync first
+export async function refreshGoogleWorkspaceTokenSilently(
+  preferredEmail: string = 'umarzaman7777777@gmail.com',
+  expiredTokenToExclude?: string | null
+): Promise<string | null> {
+  // 1. Check Firestore cloud sync first for a genuinely fresher token from another terminal
   try {
     const { autoSyncWorkspaceFromCloud } = await import('./persistentStorage');
-    const cloudSyncResult = await autoSyncWorkspaceFromCloud();
-    if (cloudSyncResult.sheetsSynced || cloudSyncResult.driveSynced) {
-      const refreshedLocal = getStoredSheetsToken() || getStoredDriveToken();
-      if (refreshedLocal?.token && (!refreshedLocal.expiresAt || refreshedLocal.expiresAt > Date.now())) {
-        return refreshedLocal.token;
-      }
+    await autoSyncWorkspaceFromCloud();
+    const refreshedLocal = getStoredSheetsToken(false) || getStoredDriveToken(false);
+    if (
+      refreshedLocal?.token &&
+      isLiveGoogleApiToken(refreshedLocal.token) &&
+      refreshedLocal.token !== expiredTokenToExclude &&
+      (!refreshedLocal.expiresAt || refreshedLocal.expiresAt > Date.now() + 30000)
+    ) {
+      return refreshedLocal.token;
     }
   } catch (e) {
     console.debug('[Falcon Auth] Silent cloud sync notice:', e);
   }
 
-  // 2. Firebase Auth active session token verification
-  if (auth.currentUser) {
+  // 2. Try silent Google Identity Services (GIS) refresh on standard web browsers (if cookies/origin permit)
+  if (typeof window !== 'undefined' && !isLocalhostOrMobileApp()) {
     try {
-      await auth.currentUser.getIdToken(true);
-      const currentSheets = getStoredSheetsToken();
-      if (currentSheets?.token) {
-        return currentSheets.token;
+      const gisToken = await requestGoogleAccessTokenViaGIS(preferredEmail, false);
+      if (gisToken && isLiveGoogleApiToken(gisToken) && gisToken !== expiredTokenToExclude) {
+        return gisToken;
       }
-      const currentDrive = getStoredDriveToken();
-      if (currentDrive?.token) {
-        return currentDrive.token;
-      }
-    } catch (fbErr) {
-      console.debug('[Falcon Auth] Firebase session token check notice:', fbErr);
+    } catch {
+      // Silent refresh requires user interaction or third-party cookie permission
     }
   }
 
@@ -346,19 +353,99 @@ export function parseOAuthUrlParams(url: string): Record<string, string> {
   return params;
 }
 
+let gisLoadPromise: Promise<boolean> | null = null;
+
+function ensureGisClientLoaded(): Promise<boolean> {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  if (window.google?.accounts?.oauth2?.initTokenClient) return Promise.resolve(true);
+  if (gisLoadPromise) return gisLoadPromise;
+
+  gisLoadPromise = new Promise<boolean>((resolve) => {
+    try {
+      const existing = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
+      if (existing) {
+        setTimeout(() => resolve(Boolean(window.google?.accounts?.oauth2?.initTokenClient)), 1200);
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      const timer = setTimeout(() => resolve(false), 3000);
+      script.onload = () => {
+        clearTimeout(timer);
+        resolve(Boolean(window.google?.accounts?.oauth2?.initTokenClient));
+      };
+      script.onerror = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      document.head.appendChild(script);
+    } catch {
+      resolve(false);
+    }
+  });
+
+  return gisLoadPromise;
+}
+
 /**
  * Direct Google Identity Services (GIS) Token Request
- * Interacts directly with accounts.google.com to retrieve a real Google OAuth access token (ya29...)
- * WITHOUT routing through gen-lang-client-0360687883.firebaseapp.com, completely eliminating
- * the blank white screen error on mobile Android devices.
+ * Supports silent renewal (`interactive = false`, `prompt: ''`) when browser Google cookies & origin allow it.
  */
 export async function requestGoogleAccessTokenViaGIS(
-  _preferredEmail: string = 'umarzaman7777777@gmail.com',
-  _interactive: boolean = false
+  preferredEmail: string = 'umarzaman7777777@gmail.com',
+  interactive: boolean = false
 ): Promise<string | null> {
-  // Disabled: GIS client requires exact static origin whitelisting in Google Cloud Console
-  // which fails on dynamic preview origins and webviews with Error 400 origin_mismatch.
-  return null;
+  if (typeof window === 'undefined' || !firebaseConfig?.oAuthClientId) return null;
+  const loaded = await ensureGisClientLoaded();
+  if (!loaded || !window.google?.accounts?.oauth2?.initTokenClient) return null;
+
+  return new Promise<string | null>((resolve) => {
+    let settled = false;
+    const timeout = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    }, interactive ? 45000 : 3500);
+
+    try {
+      const client = window.google.accounts.oauth2.initTokenClient({
+        client_id: firebaseConfig.oAuthClientId,
+        scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file',
+        hint: preferredEmail,
+        callback: (resp: any) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          if (resp?.access_token && isLiveGoogleApiToken(resp.access_token)) {
+            const expiresIn = Number(resp.expires_in) || 3600;
+            storeSheetsToken(resp.access_token, expiresIn, preferredEmail);
+            storeDriveToken(resp.access_token, expiresIn, preferredEmail);
+            notifyWorkspaceSyncUpdated();
+            resolve(resp.access_token);
+          } else {
+            resolve(null);
+          }
+        },
+        error_callback: () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          resolve(null);
+        }
+      });
+
+      client.requestAccessToken({ prompt: interactive ? 'select_account' : '' });
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        resolve(null);
+      }
+    }
+  });
 }
 
 /**
@@ -372,18 +459,18 @@ export async function performUniversalGoogleSignIn(options: GoogleAuthOptions = 
   const preferredEmail = options.preferredEmail || 'umarzaman7777777@gmail.com';
   const scopes = options.scopes || DEFAULT_GOOGLE_SCOPES;
 
-  // 1. Check if a valid real token is already cached in local memory (skip if forceRefresh is true)
+  // 1. Check if a genuinely live, non-expired token is already cached (skip if forceRefresh is true)
   if (!options.forceRefresh) {
-    const localSheets = getStoredSheetsToken();
-    if (localSheets?.token && isRealGoogleOAuthToken(localSheets.token)) {
+    const localSheets = getStoredSheetsToken(false);
+    if (localSheets?.token && isLiveGoogleApiToken(localSheets.token)) {
       return {
         accessToken: localSheets.token,
         expiresIn: 3600,
         userEmail: localSheets.userEmail || preferredEmail
       };
     }
-    const localDrive = getStoredDriveToken();
-    if (localDrive?.token && isRealGoogleOAuthToken(localDrive.token)) {
+    const localDrive = getStoredDriveToken(false);
+    if (localDrive?.token && isLiveGoogleApiToken(localDrive.token)) {
       return {
         accessToken: localDrive.token,
         expiresIn: 3600,
@@ -535,7 +622,10 @@ export async function purgeAndResetAllGoogleTokens(): Promise<void> {
  * Silently refreshes Google OAuth tokens in the background without user interaction.
  * Uses Firebase Auth and Firestore cloud sync to retrieve active tokens.
  */
-export async function refreshGoogleTokensSilently(preferredEmail: string = 'umarzaman7777777@gmail.com'): Promise<string | null> {
-  return refreshGoogleWorkspaceTokenSilently(preferredEmail);
+export async function refreshGoogleTokensSilently(
+  preferredEmail: string = 'umarzaman7777777@gmail.com',
+  expiredTokenToExclude?: string | null
+): Promise<string | null> {
+  return refreshGoogleWorkspaceTokenSilently(preferredEmail, expiredTokenToExclude);
 }
 

@@ -1,4 +1,4 @@
-import { notifyWorkspaceSyncUpdated, isNativeOrLocalEnvironment, storeSheetsToken, isRealGoogleOAuthToken, fetchWithTimeout } from './googleSheetsSync';
+import { notifyWorkspaceSyncUpdated, isNativeOrLocalEnvironment, storeSheetsToken, isRealGoogleOAuthToken, isLiveGoogleApiToken, fetchWithTimeout } from './googleSheetsSync';
 import { getPersistent, setPersistent, removePersistent, publishWorkspaceTokensToFirestore, autoSyncWorkspaceFromCloud } from './persistentStorage';
 
 declare global {
@@ -478,10 +478,10 @@ export async function requestGoogleDriveToken(
   preferredEmail?: string,
   forceRefresh: boolean = false
 ): Promise<string> {
-  // 0. Return existing active token if valid and not force-refreshing
+  // 0. Return existing active token only if genuinely live and not expired
   if (!forceRefresh) {
-    const cached = getStoredDriveToken();
-    if (cached && cached.token && !cached.token.startsWith('falcon_offline_session_')) {
+    const cached = getStoredDriveToken(false);
+    if (cached && cached.token && isLiveGoogleApiToken(cached.token)) {
       return cached.token;
     }
   }
@@ -496,14 +496,14 @@ export async function requestGoogleDriveToken(
         'https://www.googleapis.com/auth/spreadsheets',
         'https://www.googleapis.com/auth/drive.file'
       ],
-      forceRefresh
+      forceRefresh: forceRefresh || true
     });
 
     const accessToken = authResult.accessToken;
 
     if (!accessToken) {
-      const fallback = getStoredDriveToken() || (await import('./googleSheetsSync')).getStoredSheetsToken();
-      if (fallback?.token) {
+      const fallback = getStoredDriveToken(false) || (await import('./googleSheetsSync')).getStoredSheetsToken(false);
+      if (fallback?.token && isLiveGoogleApiToken(fallback.token)) {
         return fallback.token;
       }
       throw new Error('Google Drive authorization was not completed. You can tap "Enter Token" or "Quick Connect" to authorize immediately.');
@@ -550,13 +550,12 @@ export async function getOrCreateBackupFolder(accessToken: string): Promise<{ id
   }, 10000);
 
   if (searchRes.status === 401) {
-    console.warn('[DriveBackup] HTTP 401 on folder query. Attempting smooth cloud recovery...');
+    console.warn('[DriveBackup] HTTP 401 on folder query. Attempting cloud/silent recovery...');
     try {
-      const { autoSyncWorkspaceFromCloud } = await import('./persistentStorage');
-      await autoSyncWorkspaceFromCloud();
-      const fresh = getStoredDriveToken();
-      if (fresh?.token && fresh.token !== currentToken) {
-        return getOrCreateBackupFolder(fresh.token);
+      const { refreshGoogleWorkspaceTokenSilently } = await import('./googleAuthHelper');
+      const recovered = await refreshGoogleWorkspaceTokenSilently(undefined, currentToken);
+      if (recovered && isLiveGoogleApiToken(recovered) && recovered !== currentToken) {
+        return getOrCreateBackupFolder(recovered);
       }
     } catch {}
     notifyWorkspaceSyncUpdated();
@@ -657,13 +656,12 @@ export async function uploadBackupToGoogleDrive(
   }, 15000);
 
   if (uploadRes.status === 401) {
-    console.warn('[DriveBackup] HTTP 401 on upload. Attempting smooth cloud recovery...');
+    console.warn('[DriveBackup] HTTP 401 on upload. Attempting cloud/silent recovery...');
     try {
-      const { autoSyncWorkspaceFromCloud } = await import('./persistentStorage');
-      await autoSyncWorkspaceFromCloud();
-      const fresh = getStoredDriveToken();
-      if (fresh?.token && fresh.token !== currentUploadToken) {
-        return uploadBackupToGoogleDrive(fresh.token, options);
+      const { refreshGoogleWorkspaceTokenSilently } = await import('./googleAuthHelper');
+      const recovered = await refreshGoogleWorkspaceTokenSilently(undefined, currentUploadToken);
+      if (recovered && isLiveGoogleApiToken(recovered) && recovered !== currentUploadToken) {
+        return uploadBackupToGoogleDrive(recovered, options);
       }
     } catch {}
     notifyWorkspaceSyncUpdated();
