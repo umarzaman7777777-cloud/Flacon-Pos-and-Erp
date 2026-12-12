@@ -61,7 +61,8 @@ import {
   PlusCircle,
   ArrowUpDown,
   Building,
-  QrCode
+  QrCode,
+  MessageCircle
 } from 'lucide-react';
 import {
   Transaction,
@@ -72,7 +73,8 @@ import {
   RawStockItem,
   Product,
   Expense,
-  ProductionProjectCostEstimate
+  ProductionProjectCostEstimate,
+  Factory as FactoryAccount
 } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { fmt, downloadCSV } from '../utils/helpers';
@@ -99,10 +101,13 @@ import {
   computeBatchProfitabilityDataset,
   resolveEffectiveBatchId
 } from '../utils/batchProfitability';
+import { shareOrderOnWhatsApp, resolveOrderClientContact } from '../utils/whatsappShare';
+import { hapticTap } from '../utils/haptics';
 
 interface TransactionsViewProps {
   transactions: Transaction[];
   customerPayments: CustomerPayment[];
+  factories?: FactoryAccount[];
   rawSuppliers?: RawSupplier[];
   rawStock?: RawStockItem[];
   products?: Product[];
@@ -152,6 +157,7 @@ const getBatchPriorityRank = (priority: BatchPriorityLevel, mode: BatchSortMode)
 export const TransactionsView: React.FC<TransactionsViewProps> = ({
   transactions,
   customerPayments,
+  factories = [],
   rawSuppliers = [],
   rawStock = [],
   products = [],
@@ -204,6 +210,29 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const [payDetail, setPayDetail] = useState('');
   const [exportingJpgId, setExportingJpgId] = useState<string | null>(null);
   const [bulkExportSuccess, setBulkExportSuccess] = useState(false);
+  const [whatsappSentId, setWhatsappSentId] = useState<string | null>(null);
+
+  const handleShareWhatsAppOrder = async (
+    txn: Transaction,
+    variant: 'order' | 'invoice' = 'order'
+  ) => {
+    hapticTap();
+    try {
+      await shareOrderOnWhatsApp({
+        transaction: txn,
+        customerPayments,
+        companyName,
+        factories,
+        variant
+      });
+      setWhatsappSentId(txn.id);
+      setTimeout(() => {
+        setWhatsappSentId(prev => (prev === txn.id ? null : prev));
+      }, 2200);
+    } catch (err) {
+      console.warn('WhatsApp share error:', err);
+    }
+  };
 
   useEffect(() => subscribeToPrintLogs(setPrintLogs), []);
 
@@ -2951,8 +2980,29 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                               <span>Print Batch Label</span>
                             </button>
 
-                            {/* Print / Export Icons Group */}
+                            {/* Print / Export / WhatsApp Icons Group */}
                             <div className="flex items-center border border-[var(--steel-line)] rounded bg-[var(--panel-raised)] overflow-hidden shrink-0">
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  handleShareWhatsAppOrder(txn, 'order');
+                                }}
+                                className={`p-1 transition cursor-pointer ${
+                                  whatsappSentId === txn.id
+                                    ? 'bg-emerald-500 text-black'
+                                    : 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500 hover:text-black'
+                                }`}
+                                title={(() => {
+                                  const contact = resolveOrderClientContact(txn, factories);
+                                  return contact.phoneDigits
+                                    ? `Share formatted summary on WhatsApp (${contact.rawContact})`
+                                    : 'Share formatted summary on WhatsApp';
+                                })()}
+                                aria-label={`Share Order #${txn.id} on WhatsApp`}
+                              >
+                                {whatsappSentId === txn.id ? <Check size={11} strokeWidth={2.5} /> : <MessageCircle size={11} />}
+                              </button>
                               <button
                                 type="button"
                                 onClick={e => {
@@ -3529,6 +3579,29 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                     >
                       <QrCode size={12} />
                       <span>Print Batch Label</span>
+                    </button>
+
+                    {/* Direct WhatsApp Share Button */}
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        handleShareWhatsAppOrder(txn, 'order');
+                      }}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-bold text-[10px] uppercase transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        whatsappSentId === txn.id
+                          ? 'bg-emerald-500 border-emerald-400 text-black'
+                          : 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-black'
+                      }`}
+                      title={(() => {
+                        const contact = resolveOrderClientContact(txn, factories);
+                        return contact.phoneDigits
+                          ? `Share formatted summary on WhatsApp (${contact.rawContact})`
+                          : 'Share formatted summary on WhatsApp';
+                      })()}
+                    >
+                      {whatsappSentId === txn.id ? <Check size={12} strokeWidth={2.5} /> : <MessageCircle size={12} />}
+                      <span>{whatsappSentId === txn.id ? 'Sent' : 'WhatsApp'}</span>
                     </button>
 
                     {/* Docs Group */}
@@ -4566,6 +4639,19 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                             </button>
                             <button
                               type="button"
+                              onClick={() => handleShareWhatsAppOrder(txn, 'order')}
+                              className={`flex items-center gap-1 px-2.5 py-1 rounded border text-[10px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                                whatsappSentId === txn.id
+                                  ? 'bg-emerald-500 border-emerald-400 text-black'
+                                  : 'bg-emerald-500/15 hover:bg-emerald-500 hover:text-black border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                              title="Share formatted order summary on WhatsApp"
+                            >
+                              {whatsappSentId === txn.id ? <Check size={11} strokeWidth={2.5} /> : <MessageCircle size={11} />}
+                              <span>{whatsappSentId === txn.id ? 'Sent' : 'WhatsApp'}</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setSelectedPdfTxn(txn)}
                               className="flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-[10px] text-[var(--text-dim)] hover:text-[var(--yellow)] transition cursor-pointer whitespace-nowrap shrink-0"
                               title="View Thermal / Invoice"
@@ -4616,6 +4702,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
         <OrderDetailsModal
           transaction={inspectOrderTxn}
           customerPayments={customerPayments}
+          factories={factories}
           language={language}
           companyName={companyName}
           onClose={() => setInspectOrderTxn(null)}
@@ -4827,6 +4914,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
         <TransactionPdfModal
           transaction={selectedPdfTxn}
           customerPayments={customerPayments}
+          factories={factories}
           companyName={companyName}
           language={language}
           onClose={() => setSelectedPdfTxn(null)}

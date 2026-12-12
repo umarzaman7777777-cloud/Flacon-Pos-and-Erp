@@ -15,9 +15,11 @@ import {
   Eye,
   Truck,
   Sliders,
-  Share2
+  Share2,
+  MessageCircle,
+  Phone
 } from 'lucide-react';
-import { Transaction, CustomerPayment, AppLanguage, PrintPageSetup } from '../types';
+import { Transaction, CustomerPayment, AppLanguage, PrintPageSetup, Factory } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { fmt, amountInWordsEnglish, amountInWordsUrdu } from '../utils/helpers';
 import {
@@ -34,10 +36,17 @@ import { getEffectivePageSetup, PAPER_SIZE_SPECS } from '../utils/printSetupHelp
 import { buildOrderDetailsUrl, getQrVectorData } from '../utils/qrCodeHelper';
 import { getSavedSignatureAssets, subscribeToSignatureAssets } from '../utils/signatureStore';
 import { getSavedExportConfig } from '../utils/exportSettingsHelper';
+import {
+  shareOrderOnWhatsApp,
+  resolveOrderClientContact,
+  formatOrderWhatsAppMessage
+} from '../utils/whatsappShare';
+import { hapticTap } from '../utils/haptics';
 
 interface TransactionPdfModalProps {
   transaction: Transaction | null;
   customerPayments: CustomerPayment[];
+  factories?: Factory[];
   companyName: string;
   language: AppLanguage;
   onClose: () => void;
@@ -47,6 +56,7 @@ interface TransactionPdfModalProps {
 export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
   transaction,
   customerPayments,
+  factories = [],
   companyName,
   language,
   onClose,
@@ -64,12 +74,17 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
   const [isPageSetupOpen, setIsPageSetupOpen] = useState(false);
   const [isSharingPdf, setIsSharingPdf] = useState(false);
   const [sharePdfSuccess, setSharePdfSuccess] = useState(false);
+  const [whatsappShared, setWhatsappShared] = useState(false);
   const [signatureAssets, setSignatureAssets] = useState(() => getSavedSignatureAssets());
 
   useEffect(() => {
     setSignatureAssets(getSavedSignatureAssets());
     return subscribeToSignatureAssets(assets => setSignatureAssets(assets));
   }, []);
+
+  useEffect(() => {
+    setWhatsappShared(false);
+  }, [transaction?.id]);
 
   if (!transaction) return null;
 
@@ -204,11 +219,37 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
     });
   };
 
+  const clientContact = resolveOrderClientContact(transaction, factories);
+
   const handleCopySummary = () => {
-    const summary = `Invoice #${transaction.id}\nCustomer: ${transaction.factory || 'Walk-in'}\nTotal: Rs ${fmt(transaction.total)}\nDue: Rs ${fmt(dueAmount)}\nItems: ${transaction.itemsSummary}`;
-    navigator.clipboard.writeText(summary);
+    const summary = formatOrderWhatsAppMessage({
+      transaction,
+      customerPayments,
+      companyName,
+      variant: 'invoice'
+    });
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(summary).catch(() => {});
+    }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleShareWhatsApp = async () => {
+    hapticTap();
+    try {
+      await shareOrderOnWhatsApp({
+        transaction,
+        customerPayments,
+        companyName,
+        factories,
+        variant: 'invoice'
+      });
+      setWhatsappShared(true);
+      setTimeout(() => setWhatsappShared(false), 2500);
+    } catch (err) {
+      console.warn('WhatsApp invoice share error:', err);
+    }
   };
 
   const paperSpec = PAPER_SIZE_SPECS[pageSetup.paperSize] || PAPER_SIZE_SPECS.a4;
@@ -307,6 +348,25 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
                   <span>PDF</span>
                 </>
               )}
+            </button>
+
+            {/* Direct WhatsApp Formatted Message Button */}
+            <button
+              type="button"
+              onClick={handleShareWhatsApp}
+              title={
+                clientContact.phoneDigits
+                  ? `Send formatted invoice summary via WhatsApp to ${clientContact.rawContact}`
+                  : 'Send formatted invoice summary via WhatsApp'
+              }
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer shadow-xs active:scale-95 ${
+                whatsappShared
+                  ? 'bg-emerald-500 border-emerald-400 text-black'
+                  : 'bg-emerald-500/20 border-emerald-500/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-black'
+              }`}
+            >
+              {whatsappShared ? <Check size={14} strokeWidth={2.5} /> : <MessageCircle size={14} />}
+              <span>{whatsappShared ? 'WhatsApp Sent!' : 'WhatsApp'}</span>
             </button>
 
             {/* Share PDF Button */}
@@ -466,6 +526,12 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
                 <div className="text-sm font-bold text-[var(--text)] truncate">
                   {transaction.factory || 'Walk-in Counter Order'}
                 </div>
+                {clientContact.rawContact && (
+                  <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 flex items-center gap-1">
+                    <Phone size={10} />
+                    <span>{clientContact.rawContact}</span>
+                  </div>
+                )}
                 <div className="text-[10px] text-[var(--text-dim)] mt-1">
                   Status: <span className="text-[var(--text)] font-semibold">{transaction.confirmed ? 'Confirmed Order' : 'Draft / Unconfirmed'}</span>
                 </div>
@@ -740,6 +806,18 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleShareWhatsApp}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                whatsappShared
+                  ? 'bg-emerald-500 border-emerald-400 text-black'
+                  : 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-black'
+              }`}
+            >
+              {whatsappShared ? <Check size={13} strokeWidth={2.5} /> : <MessageCircle size={13} />}
+              <span>{whatsappShared ? 'WhatsApp Opened' : 'Send WhatsApp'}</span>
+            </button>
             <button
               type="button"
               onClick={handlePrintDocument}

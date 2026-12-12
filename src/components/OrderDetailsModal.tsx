@@ -19,8 +19,10 @@ import {
   CheckCheck,
   Ban,
   PenTool,
+  MessageCircle,
+  Phone,
 } from 'lucide-react';
-import { Transaction, AppLanguage, CustomerPayment } from '../types';
+import { Transaction, AppLanguage, CustomerPayment, Factory } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { fmt } from '../utils/helpers';
 import { parseTransactionItems, printThermalReceiptDocument } from '../utils/transactionPdf';
@@ -31,10 +33,17 @@ import {
   subscribeToPrintLogs,
   ThermalPrintLogEntry
 } from '../utils/printLogManager';
+import {
+  shareOrderOnWhatsApp,
+  resolveOrderClientContact,
+  formatOrderWhatsAppMessage
+} from '../utils/whatsappShare';
+import { hapticTap } from '../utils/haptics';
 
 interface OrderDetailsModalProps {
   transaction: Transaction | null;
   customerPayments: CustomerPayment[];
+  factories?: Factory[];
   language: AppLanguage;
   companyName: string;
   onClose: () => void;
@@ -49,6 +58,7 @@ interface OrderDetailsModalProps {
 export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   transaction,
   customerPayments,
+  factories = [],
   language,
   companyName,
   onClose,
@@ -61,6 +71,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
 }) => {
   const [isExportingJpg, setIsExportingJpg] = useState(false);
   const [copiedSlip, setCopiedSlip] = useState(false);
+  const [whatsappShared, setWhatsappShared] = useState(false);
   const [confirmingNil, setConfirmingNil] = useState(false);
   const [printLogs, setPrintLogs] = useState<ThermalPrintLogEntry[]>(() => getPrintLogs());
 
@@ -68,6 +79,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
 
   useEffect(() => {
     setCopiedSlip(false);
+    setWhatsappShared(false);
     setConfirmingNil(false);
   }, [transaction?.id]);
 
@@ -115,32 +127,38 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     }
   };
 
-  const handleCopySlip = () => {
-    const lineSummary = items
-      .map((it, idx) => `${idx + 1}. ${it.name}${it.size ? ` (${it.size})` : ''} — ${it.qty} pcs × ${fmt(it.rate)} = ${fmt(it.total)}`)
-      .join('\n');
+  const clientContact = resolveOrderClientContact(transaction, factories);
 
-    const slipText = [
-      `${companyName || 'Falcon Engineering'} — Order #${transaction.id}`,
-      `Date: ${transaction.date} ${transaction.time}`,
-      `Customer: ${transaction.factory || 'Walk-in Customer'}`,
-      transaction.batchId ? `Batch Lot: ${transaction.batchId}` : null,
-      transaction.gateSequenceNo ? `Gate Pass: ${transaction.gateSequenceNo}` : `Gate Pass: ${isDelivered ? 'Verified' : 'Awaiting Pass'}`,
-      '',
-      'Items Booked:',
-      lineSummary,
-      '',
-      `Total: ${fmt(transaction.total)} | Paid: ${fmt(totalPaid)} | Due: ${fmt(due)}`,
-      `Status: ${transaction.confirmed ? 'In Sales' : 'Booked (Pending)'}`
-    ]
-      .filter(Boolean)
-      .join('\n');
+  const handleCopySlip = () => {
+    const slipText = formatOrderWhatsAppMessage({
+      transaction,
+      customerPayments,
+      companyName,
+      variant: 'order'
+    });
 
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(slipText).catch(() => {});
     }
     setCopiedSlip(true);
     setTimeout(() => setCopiedSlip(false), 2000);
+  };
+
+  const handleShareWhatsApp = async () => {
+    hapticTap();
+    try {
+      await shareOrderOnWhatsApp({
+        transaction,
+        customerPayments,
+        companyName,
+        factories,
+        variant: 'order'
+      });
+      setWhatsappShared(true);
+      setTimeout(() => setWhatsappShared(false), 2500);
+    } catch (err) {
+      console.warn('WhatsApp share error:', err);
+    }
   };
 
   return (
@@ -198,7 +216,24 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            <button
+              type="button"
+              onClick={handleShareWhatsApp}
+              className={`whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                whatsappShared
+                  ? 'bg-emerald-500 border-emerald-400 text-black'
+                  : 'bg-emerald-500/15 border-emerald-500/45 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-black'
+              }`}
+              title={
+                clientContact.phoneDigits
+                  ? `Send formatted order summary via WhatsApp to ${clientContact.rawContact}`
+                  : 'Send formatted order summary via WhatsApp'
+              }
+            >
+              {whatsappShared ? <Check size={13} strokeWidth={2.5} /> : <MessageCircle size={13} />}
+              <span>{whatsappShared ? 'WhatsApp Sent' : 'WhatsApp'}</span>
+            </button>
             <button
               type="button"
               onClick={handleCopySlip}
@@ -229,7 +264,14 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <span className="text-[10px] uppercase font-bold tracking-wider text-[var(--text-dim)] flex items-center gap-1">
                   <Building size={12} /> Customer / Workshop
                 </span>
-                <span className="text-[10px] font-mono text-[var(--text-dim)]">Account</span>
+                {clientContact.rawContact ? (
+                  <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                    <Phone size={10} />
+                    <span>{clientContact.rawContact}</span>
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-mono text-[var(--text-dim)]">Account</span>
+                )}
               </div>
               <div className="text-sm font-bold text-[var(--text)] font-sans">
                 {transaction.factory || 'Walk-in Customer'}

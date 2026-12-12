@@ -10,7 +10,8 @@ import {
   Printer,
   UploadCloud,
   CheckCircle2,
-  X
+  X,
+  MessageCircle
 } from 'lucide-react';
 import {
   AppState,
@@ -49,6 +50,7 @@ import {
   computeInvestmentPortfolioSummary,
   getMonthlyScheduleStatus
 } from './utils/investmentMath';
+import { shareOrderOnWhatsApp } from './utils/whatsappShare';
 import {
   hapticAddToCart,
   hapticTransactionComplete,
@@ -4280,6 +4282,7 @@ export const App: React.FC = () => {
           {activeView === 'transactions' && (
             <TransactionsView
               transactions={state.transactions}
+              factories={state.factories}
               rawSuppliers={state.rawSuppliers}
               customerPayments={state.customerPayments}
               rawStock={state.rawStock}
@@ -4957,7 +4960,7 @@ export const App: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-2 pt-1 border-t border-[var(--steel-line)]/50">
+          <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--steel-line)]/50">
             <button
               type="button"
               onClick={() => {
@@ -4971,6 +4974,24 @@ export const App: React.FC = () => {
             >
               <Printer size={13} />
               <span>Print Slip</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                hapticTap();
+                shareOrderOnWhatsApp({
+                  transaction: orderSuccessToast.txn,
+                  customerPayments: state.customerPayments,
+                  companyName: state.companyName,
+                  factories: state.factories,
+                  variant: 'order'
+                });
+              }}
+              className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 border border-emerald-500/45 text-emerald-700 dark:text-emerald-300 hover:text-black font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+              title="Send formatted order summary directly via WhatsApp"
+            >
+              <MessageCircle size={13} />
+              <span>WhatsApp</span>
             </button>
             <button
               type="button"
