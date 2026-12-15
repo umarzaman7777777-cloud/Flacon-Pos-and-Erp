@@ -45,7 +45,9 @@ import {
   Database,
   Calculator,
   RotateCcw,
-  Box
+  Box,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { Product, AppLanguage, RecipeItem, ExportedItem, RodBlueprintSpecs } from '../types';
 import { DesignBlueprintStudio, RodBlueprintSvgOverlay } from './DesignBlueprintStudio';
@@ -740,6 +742,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   const [savedSpecFeedbackId, setSavedSpecFeedbackId] = useState<number | null>(null);
   const [selectedQtys, setSelectedQtys] = useState<Record<number, number>>({});
   const [compareIds, setCompareIds] = useState<number[]>([]);
+  const [expandedCardIds, setExpandedCardIds] = useState<Record<number, boolean>>({});
   const [activeTab, setActiveTab] = useState<'catalog' | 'custom_designer' | 'exports'>(initialTab);
   const [customCartAdded, setCustomCartAdded] = useState(false);
   const [catalogDeleteTarget, setCatalogDeleteTarget] = useState<Product | null>(null);
@@ -2396,11 +2399,27 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
               const isAdded = cartFeedback === product.id;
               const isSpecSaved = savedSpecFeedbackId === product.id;
               const isCompared = compareIds.includes(product.id);
+              const isExpanded = !!expandedCardIds[product.id];
+              const cardDiaLabel = effectiveSpec.diameterInches || effectiveSpec.clampSize || '3/4"';
+              const cardDiaMm = formatDiameterMm(cardDiaLabel);
+              const cardWallMm = getGaugeWallMm(activeGauge);
+              const cardIdMm = Math.max(1, Math.round((parseFloat(cardDiaMm) - 2 * cardWallMm) * 10) / 10);
+              const cardWeightBreakdown = computeRodSpecsWeightKg({
+                rodType: effectiveSpec.rodType,
+                lengthInches: sizeVal,
+                diameterInches: cardDiaLabel,
+                clampSize: effectiveSpec.clampSize,
+                gauge: activeGauge,
+                clampGauge: effectiveSpec.clampGauge,
+                hasTopClamp: effectiveSpec.hasTopClamp,
+                hasBottomClamp: effectiveSpec.hasBottomClamp,
+                hasSafetySlit: effectiveSpec.hasSafetySlit
+              });
 
               return (
                 <div
                   key={product.id}
-                  className={`bg-[var(--panel)] border rounded-2xl p-4 flex flex-col justify-between group transition-all duration-150 ${
+                  className={`product-gallery-card bg-[var(--panel)] border rounded-2xl p-4 flex flex-col justify-between group ${
                     isCompared ? 'border-[var(--yellow)]' : 'border-[var(--steel-line)] hover:border-[var(--yellow)]/60'
                   }`}
                 >
@@ -2437,34 +2456,100 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Engineering Specs Grid */}
-                      <div className="grid grid-cols-3 gap-2 py-2 border-y border-[var(--steel-line)] text-center text-[11px] tabular-nums">
-                        <div>
-                          <span className="text-[10px] text-[var(--text-dim)] block">Length</span>
-                          <span className="font-bold text-[var(--text)]">{sizeVal}&quot;</span>
-                        </div>
-                        <div>
-                          <span className="text-[10px] text-[var(--text-dim)] block">Gauge · Clamps</span>
-                          <span className="font-bold text-[var(--text)]">
-                            {activeGauge.replace(' Gauge', 'G')} ·{' '}
-                            {effectiveSpec.hasTopClamp && effectiveSpec.hasBottomClamp
-                              ? 'Dual'
-                              : !effectiveSpec.hasTopClamp && !effectiveSpec.hasBottomClamp
-                              ? 'Bare'
-                              : effectiveSpec.hasTopClamp
-                              ? 'Top'
-                              : 'Bottom'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[10px] text-[var(--text-dim)] block">Weight (kg)</span>
-                          <span className="font-bold text-[var(--yellow)]">{unitWeightLabel}</span>
-                          {activeQty > 1 && (
-                            <span className="block text-[9px] text-[var(--text-dim)]">
-                              Batch: {totalOrderKg.toFixed(2)} kg
-                            </span>
-                          )}
-                        </div>
+                      {/* Click-to-Expand Engineering Specs & Component Metrics Card Section */}
+                      <div className="border-y border-[var(--steel-line)]">
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          onClick={() =>
+                            setExpandedCardIds(prev => ({ ...prev, [product.id]: !prev[product.id] }))
+                          }
+                          className="w-full py-2 text-left cursor-pointer hover:bg-[var(--panel-raised)]/40 transition-colors rounded focus:outline-none"
+                          title={isExpanded ? 'Collapse engineering specifications' : 'Expand full engineering specifications and component metrics'}
+                        >
+                          <div className="grid grid-cols-3 gap-2 text-center text-[11px] tabular-nums">
+                            <div>
+                              <span className="text-[10px] text-[var(--text-dim)] block">Length</span>
+                              <span className="font-bold text-[var(--text)]">{sizeVal}&quot;</span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-[var(--text-dim)] block">Gauge · Clamps</span>
+                              <span className="font-bold text-[var(--text)]">
+                                {activeGauge.replace(' Gauge', 'G')} ·{' '}
+                                {effectiveSpec.hasTopClamp && effectiveSpec.hasBottomClamp
+                                  ? 'Dual'
+                                  : !effectiveSpec.hasTopClamp && !effectiveSpec.hasBottomClamp
+                                  ? 'Bare'
+                                  : effectiveSpec.hasTopClamp
+                                  ? 'Top'
+                                  : 'Bottom'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-[var(--text-dim)] block">Weight (kg)</span>
+                              <span className="font-bold text-[var(--yellow)]">{unitWeightLabel}</span>
+                              {activeQty > 1 && (
+                                <span className="block text-[9px] text-[var(--text-dim)]">
+                                  Batch: {totalOrderKg.toFixed(2)} kg
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="mt-1.5 flex items-center justify-center gap-1 text-[10px] font-mono text-[var(--text-dim)] hover:text-[var(--yellow)]">
+                            <span>{isExpanded ? 'Hide Engineering Specs' : 'Engineering Specs & Metrics'}</span>
+                            {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                          </div>
+                        </button>
+
+                        {isExpanded && (
+                          <div className="pb-2.5 pt-2 border-t border-[var(--steel-line)]/70 space-y-1.5 font-mono text-[10px] tabular-nums">
+                            <div className="grid grid-cols-2 gap-x-2 gap-y-1.5">
+                              <div>
+                                <span className="block text-[9px] text-[var(--text-dim)]">Pipe OD / ID / Wall</span>
+                                <span className="font-semibold text-[var(--text)]">
+                                  Ø{cardDiaLabel} ({cardDiaMm}mm) · ID {cardIdMm}mm · {cardWallMm.toFixed(2)}mm
+                                </span>
+                              </div>
+                              <div>
+                                <span className="block text-[9px] text-[var(--text-dim)]">Metric Length &amp; Price/kg</span>
+                                <span className="font-semibold text-[var(--text)]">
+                                  {Math.round(sizeVal * 25.4)}mm · {fmt(ratePerKg)}/kg
+                                </span>
+                              </div>
+                              <div>
+                                <span className="block text-[9px] text-[var(--text-dim)]">Weight Breakdown</span>
+                                <span className="font-semibold text-[var(--yellow)]">
+                                  Pipe {cardWeightBreakdown.pipeWeightKg.toFixed(2)} + Clamp{' '}
+                                  {cardWeightBreakdown.fittingsWeightKg.toFixed(2)} kg
+                                </span>
+                              </div>
+                              <div>
+                                <span className="block text-[9px] text-[var(--text-dim)]">Clamp Assembly</span>
+                                <span className="font-semibold text-sky-400">
+                                  {formatClampTypeLabel(effectiveSpec.clampStyle)} ({effectiveSpec.clampGauge || activeGauge})
+                                </span>
+                              </div>
+                              <div>
+                                <span className="block text-[9px] text-[var(--text-dim)]">Drilled Bores &amp; Pin</span>
+                                <span className="text-[var(--text)]">
+                                  Ø{effectiveSpec.holeSizeMm || 8}mm · Top {effectiveSpec.topHoleCount ?? 1} / Bot{' '}
+                                  {effectiveSpec.bottomHoleCount ?? 2}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="block text-[9px] text-[var(--text-dim)]">Ends &amp; Routing</span>
+                                <span className="text-[var(--text)] capitalize">
+                                  {effectiveSpec.threadType && effectiveSpec.threadType !== 'without_thread'
+                                    ? effectiveSpec.threadType.replace(/_/g, ' ')
+                                    : 'Plain Ends'}
+                                  {effectiveSpec.hasSafetySlit ? ' · Slit' : ''}
+                                  {effectiveSpec.hasWireConduit !== false ? ' · Conduit' : ''}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Variant & Batch Quantity Selectors */}

@@ -13,10 +13,13 @@ import {
   ZoomOut,
   Layers,
   Focus,
-  Maximize2
+  Maximize2,
+  X,
+  Crosshair
 } from 'lucide-react';
 import { RodBlueprintSpecs } from '../types';
 import {
+  computeRodSpecsWeightKg,
   formatClampTypeLabel,
   formatDiameterMm,
   formatWeightKg,
@@ -35,11 +38,23 @@ export interface Rod3DViewerProps {
 
 type CameraPreset = 'iso' | 'top_clamp' | 'bottom_clamp' | 'front' | 'side';
 
+interface PartSpecMetadata {
+  id: string;
+  name: string;
+  category: string;
+  material: string;
+  dimensions: string;
+  detail: string;
+  accentColor: string;
+}
+
 // Pre-allocated scratch math helpers (Zero GC in render loop)
 const _vTargetPos = new THREE.Vector3();
 const _vTargetLook = new THREE.Vector3();
 const _offset = new THREE.Vector3();
 const _spherical = new THREE.Spherical();
+const _raycaster = new THREE.Raycaster();
+const _pointerNdc = new THREE.Vector2();
 
 const MIN_ZOOM_PCT = 20;
 const MAX_ZOOM_PCT = 250;
@@ -440,7 +455,17 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
   const [controlsCollapsed, setControlsCollapsed] = useState<boolean>(compact);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('iso');
   const [zoomPct, setZoomPct] = useState<number>(100);
+  const [hoveredTooltip, setHoveredTooltip] = useState<{
+    part: PartSpecMetadata;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [selectedPart, setSelectedPart] = useState<PartSpecMetadata | null>(null);
+  const [selectedCardExpanded, setSelectedCardExpanded] = useState<boolean>(false);
+  const [headerSpecExpanded, setHeaderSpecExpanded] = useState<boolean>(false);
 
+  const selectedPartIdRef = useRef<string | null>(null);
+  const clearSelectionFnRef = useRef<(() => void) | null>(null);
   const explodedTargetRef = useRef<number>(0);
   const autoRotateRef = useRef<boolean>(false);
   const presetTriggerRef = useRef<{ active: boolean; preset: CameraPreset }>({
@@ -834,6 +859,24 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
     const rodRoot = new THREE.Group();
     scene.add(rodRoot);
 
+    const tagPart = (rootObj: THREE.Object3D, spec: PartSpecMetadata) => {
+      rootObj.traverse(child => {
+        if ((child as THREE.Mesh).isMesh) {
+          child.userData.partSpec = spec;
+        }
+      });
+    };
+
+    const diaMmNum = parseFloat(formatDiameterMm(diaLabel)) || 19;
+    const wallMmVal = getGaugeWallMm(specs.gauge);
+    const idMmVal = Math.max(1, Math.round((diaMmNum - 2 * wallMmVal) * 10) / 10);
+    const pinMatLabel =
+      specs.garterPinMaterial === 'brass'
+        ? 'Solid Brass'
+        : specs.garterPinMaterial === 'stainless_steel'
+        ? 'SS-304 Stainless Steel'
+        : 'Yellow Zinc-Plated Steel';
+
     // Part 1: Main Pipe Assembly
     const pipeGroup = new THREE.Group();
     const tubeGeo = buildHollowTubeGeometry(outerR, innerR, pipeWorldLen);
@@ -843,6 +886,7 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
     pipeGroup.add(tubeMesh);
 
     // Part 2: Threaded ends if configured
+    const threadGroups: THREE.Group[] = [];
     const addEndThreads = (yCenter: number) => {
       const threadGroup = new THREE.Group();
       for (let i = 0; i < 8; i++) {
@@ -853,6 +897,7 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
         threadGroup.add(ring);
       }
       pipeGroup.add(threadGroup);
+      threadGroups.push(threadGroup);
     };
     if (specs.threadType === 'top_only' || specs.threadType === 'both_ends') {
       addEndThreads(pipeWorldLen * 0.5 - outerR * 0.58);
@@ -862,6 +907,7 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
     }
 
     // Part 3: Safety Slit & Drilled Bore Holes on Pipe
+    const boreMeshes: THREE.Mesh[] = [];
     const holeR = Math.max(outerR * 0.22, Math.min(outerR * 0.42, outerR * ((specs.holeSizeMm || 8) / 22)));
     const addCrossHole = (yPos: number) => {
       const collarGeo = new THREE.CylinderGeometry(holeR * 1.15, holeR * 1.15, outerR * 2.08, 18);
@@ -869,6 +915,7 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
       const holeSleeve = new THREE.Mesh(collarGeo, boreDarkMat);
       holeSleeve.position.y = yPos;
       pipeGroup.add(holeSleeve);
+      boreMeshes.push(holeSleeve);
     };
     if ((specs.topHoleCount ?? 1) > 0) {
       addCrossHole(pipeWorldLen * 0.5 - outerR * 1.1);
@@ -884,7 +931,47 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
       const slitMesh = new THREE.Mesh(slitGeo, boreDarkMat);
       slitMesh.position.y = pipeWorldLen * 0.5 - outerR * 1.9;
       pipeGroup.add(slitMesh);
+      boreMeshes.push(slitMesh);
     }
+
+    // Tag main pipe first, then override sub-features (threads, bores, conduit)
+    tagPart(pipeGroup, {
+      id: 'main_pipe',
+      name: 'Main Hollow Steel Pipe',
+      category: 'Primary Tube',
+      material: `${specs.finishColor || 'MS Steel'} · ${specs.gauge} SWG`,
+      dimensions: `L ${specs.lengthInches}" (${Math.round(specs.lengthInches * 25.4)}mm) · OD Ø${diaLabel} (${diaMmNum}mm) · Wall ${wallMmVal.toFixed(2)}mm`,
+      detail: `ID Ø${idMmVal}mm · ${
+        specs.threadType && specs.threadType !== 'without_thread'
+          ? `Machined Thread (${specs.threadType.replace(/_/g, ' ')})`
+          : 'Plain Deburred Ends'
+      }${unitWeightKg ? ` · Est. ${formatWeightKg(unitWeightKg)}` : ''}`,
+      accentColor: '#fbbf24'
+    });
+
+    threadGroups.forEach((tg, idx) =>
+      tagPart(tg, {
+        id: `pipe_threads_${idx}`,
+        name: 'Machined End Threads',
+        category: 'Pipe End Feature',
+        material: 'Rolled Steel / Zinc Chromate',
+        dimensions: `Pitch 1.5mm · OD Ø${diaLabel} (${diaMmNum}mm)`,
+        detail: `Precision threaded coupling zone (${(specs.threadType || 'threaded').replace(/_/g, ' ')})`,
+        accentColor: '#f59e0b'
+      })
+    );
+
+    boreMeshes.forEach((bm, idx) =>
+      tagPart(bm, {
+        id: `pipe_bore_${idx}`,
+        name: specs.hasSafetySlit && idx === boreMeshes.length - 1 ? 'Safety Wire Slit & Pin Bore' : 'CNC Cross-Drilled Pin Bore',
+        category: 'Machined Passage',
+        material: 'Chamfered Through-Bore',
+        dimensions: `Ø${specs.holeSizeMm || 8}mm Cross-Hole · Top ${specs.topHoleCount ?? 1} / Bot ${specs.bottomHoleCount ?? 2}`,
+        detail: 'Burr-free alignment hole for garter safety pin & concealed wiring',
+        accentColor: '#38bdf8'
+      })
+    );
 
     // Part 4: Internal Wire Conduit (Twin insulated leads emerging gently for inspection when exploded)
     const conduitGroup = new THREE.Group();
@@ -905,6 +992,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
       conduitGroup.add(wireAMesh, wireBMesh);
       pipeGroup.add(conduitGroup);
       registerExplodable(explodableParts, conduitGroup, 0, outerR * 2.1, outerR * 1.2);
+      tagPart(conduitGroup, {
+        id: 'wire_conduit',
+        name: 'Internal Twin Wire Conduit',
+        category: 'Electrical Routing',
+        material: 'PVC-Insulated Copper Core',
+        dimensions: `Clearance Core ID Ø${idMmVal}mm · Span ${specs.lengthInches}"+`,
+        detail: 'Concealed phase/neutral power leads routed inside hollow rod',
+        accentColor: '#fb923c'
+      });
     }
 
     rodRoot.add(pipeGroup);
@@ -922,6 +1018,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
       topRingGroup.position.y = topRingBaseY;
       rodRoot.add(topRingGroup);
       registerExplodable(explodableParts, topRingGroup, 0, outerR * 2.2, 0);
+      tagPart(topRingGroup, {
+        id: 'top_canopy_ring',
+        name: 'Top Canopy Trim Ring',
+        category: 'Isolation Collar',
+        material: 'Molded Anti-Vibration Elastomer',
+        dimensions: `ID Ø${diaMmNum}mm · OD ${(diaMmNum * 1.18).toFixed(1)}mm`,
+        detail: 'Seals upper ceiling canopy cup & prevents metal-on-metal rattle',
+        accentColor: '#94a3b8'
+      });
 
       const botCollar = new THREE.Mesh(collarGeo, darkRubberMat);
       botCollar.castShadow = true;
@@ -929,11 +1034,24 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
       botRingGroup.position.y = botRingBaseY;
       rodRoot.add(botRingGroup);
       registerExplodable(explodableParts, botRingGroup, 0, -outerR * 2.2, 0);
+      tagPart(botRingGroup, {
+        id: 'bot_canopy_ring',
+        name: 'Bottom Canopy Trim Ring',
+        category: 'Isolation Collar',
+        material: 'Molded Anti-Vibration Elastomer',
+        dimensions: `ID Ø${diaMmNum}mm · OD ${(diaMmNum * 1.18).toFixed(1)}mm`,
+        detail: 'Cushions lower motor coupling cup against powder-coat wear',
+        accentColor: '#94a3b8'
+      });
     }
 
     // Clamp Assembly Builder (supports all 3 Factory Clamp Types with articulated bolt/weld/bobbin separation!)
     const buildClampAssembly = (isTop: boolean): THREE.Group => {
       const clampGroup = new THREE.Group();
+      const posPrefix = isTop ? 'Top' : 'Bottom';
+      const idPrefix = isTop ? 'top' : 'bot';
+      const clampG = specs.clampGauge || specs.gauge;
+      const clampSz = specs.clampSize || diaLabel;
 
       if (clampType === 'non_welded') {
         // Exact Non-Welded Shackle from user photo:
@@ -951,18 +1069,30 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
           armThick
         );
 
+        const armsGroup = new THREE.Group();
         const rightArm = new THREE.Mesh(armGeo, zincGoldMat);
         rightArm.castShadow = true;
         rightArm.receiveShadow = true;
-        clampGroup.add(rightArm);
+        armsGroup.add(rightArm);
         registerExplodable(explodableParts, rightArm, outerR * 1.25, 0, 0);
 
         const leftArm = new THREE.Mesh(armGeo, zincGoldMat);
         leftArm.scale.x = -1;
         leftArm.castShadow = true;
         leftArm.receiveShadow = true;
-        clampGroup.add(leftArm);
+        armsGroup.add(leftArm);
         registerExplodable(explodableParts, leftArm, -outerR * 1.25, 0, 0);
+
+        clampGroup.add(armsGroup);
+        tagPart(armsGroup, {
+          id: `${idPrefix}_shackle_arms`,
+          name: `${posPrefix} Non-Welded Y-Shackle Arms`,
+          category: 'Non-Welded Clamp',
+          material: `Stamped Yellow-Zinc Steel (${clampG})`,
+          dimensions: `Fit ${clampSz} · Twin Formed Y-Brackets`,
+          detail: 'Bolt-on curved shackle cheeks — high tensile grip without arc welding',
+          accentColor: '#eab308'
+        });
 
         // Concave Grooved Black Rubber Bobbin Spool between upper shackle arms
         const bobbinGeo = buildRubberBobbinGeometry(
@@ -976,6 +1106,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
         bobbinMesh.receiveShadow = true;
         clampGroup.add(bobbinMesh);
         registerExplodable(explodableParts, bobbinMesh, 0, outerR * 1.65, 0);
+        tagPart(bobbinMesh, {
+          id: `${idPrefix}_rubber_bobbin`,
+          name: `${posPrefix} Concave Rubber Bobbin`,
+          category: 'Vibration Isolator',
+          material: 'Shore-70A Nitrile Black Rubber',
+          dimensions: `Spool OD ${(diaMmNum * 1.05).toFixed(1)}mm · Grooved Saddle`,
+          detail: 'Seats onto ceiling J-hook / fan yoke to absorb oscillation noise',
+          accentColor: '#38bdf8'
+        });
 
         // Upper Bobbin Through-Bolt + Hex Nut + Split Cotter Pin (along X)
         const upperBoltLen = (bobbinHalfW + armThick) * 2.55;
@@ -990,6 +1129,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
         upperBolt.position.y = armSpan * 0.85;
         clampGroup.add(upperBolt);
         registerExplodable(explodableParts, upperBolt, -outerR * 2.55, outerR * 1.65, 0);
+        tagPart(upperBolt, {
+          id: `${idPrefix}_upper_bolt`,
+          name: `${posPrefix} Bobbin Pivot Bolt & Cotter`,
+          category: 'Mounting Fastener',
+          material: 'Zinc-Gold Carbon Steel + Split Cotter',
+          dimensions: 'M8 Hex Through-Bolt · Nut + Washer + Cotter Pin',
+          detail: 'Carries suspended ceiling hook / rubber spool load between shackle ears',
+          accentColor: '#facc15'
+        });
 
         // Lower Clamp Through-Bolt + Hex Nut + Split Cotter Pin clamping onto pipe OD
         const lowerBoltLen = (outerR + armThick) * 2.8;
@@ -1004,6 +1152,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
         lowerBolt.position.y = armSpan * 0.18;
         clampGroup.add(lowerBolt);
         registerExplodable(explodableParts, lowerBolt, -outerR * 2.35, -outerR * 0.55, 0);
+        tagPart(lowerBolt, {
+          id: `${idPrefix}_lower_bolt`,
+          name: `${posPrefix} Pipe Clamp Bolt & Cotter`,
+          category: 'Mounting Fastener',
+          material: 'Zinc-Gold Carbon Steel + Split Cotter',
+          dimensions: 'M8 Cross-Bolt · Fits Ø' + (specs.holeSizeMm || 8) + 'mm Bore',
+          detail: 'Locks non-welded shackle arms securely across the downrod pipe',
+          accentColor: '#facc15'
+        });
       } else if (clampType === 'special_type') {
         // Heavy-duty Stepped Reinforced Flange + Gusset Ribs + Lock Collar + Cross Bolt
         const sleeveH = outerR * 2.15;
@@ -1037,6 +1194,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
         lugR.position.set(outerR * 0.72, sleeveH * 1.08, 0);
         flangeBodyGroup.add(lugL, lugR);
         clampGroup.add(flangeBodyGroup);
+        tagPart(flangeBodyGroup, {
+          id: `${idPrefix}_special_flange`,
+          name: `${posPrefix} Special Reinforced Flange`,
+          category: 'Special Type Clamp',
+          material: `Heavy-Duty Alloy Steel (${clampG})`,
+          dimensions: `4-Ribbed Collar · Sleeve OD Ø${(diaMmNum * 1.52).toFixed(1)}mm`,
+          detail: 'High-torque commercial clamp flange with quad anti-flex gusset ribs',
+          accentColor: '#34d399'
+        });
 
         // Accent stepped crown lock ring separates cleanly above flange
         const stepRingGeo = new THREE.TorusGeometry(outerR * 1.5, outerR * 0.14, 12, 32);
@@ -1045,6 +1211,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
         stepRing.position.y = sleeveH * 0.82;
         clampGroup.add(stepRing);
         registerExplodable(explodableParts, stepRing, 0, outerR * 1.45, 0);
+        tagPart(stepRing, {
+          id: `${idPrefix}_special_lockring`,
+          name: `${posPrefix} Stepped Retention Lock Ring`,
+          category: 'Anti-Slip Collar',
+          material: 'Anodized Hardened Steel',
+          dimensions: `Ring OD Ø${(diaMmNum * 1.5).toFixed(1)}mm · Taper Seat`,
+          detail: 'Prevents rotational creep under high-RPM industrial ceiling fans',
+          accentColor: '#10b981'
+        });
 
         const crossBolt = buildBoltNutCotterAssembly(
           outerR * 2.4,
@@ -1057,6 +1232,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
         crossBolt.position.y = sleeveH * 1.15;
         clampGroup.add(crossBolt);
         registerExplodable(explodableParts, crossBolt, -outerR * 2.45, outerR * 0.9, 0);
+        tagPart(crossBolt, {
+          id: `${idPrefix}_special_bolt`,
+          name: `${posPrefix} Heavy Lug Cross-Bolt`,
+          category: 'Mounting Fastener',
+          material: 'Hardened Grade-8.8 Steel + Split Cotter',
+          dimensions: 'M10 Cross Through-Bolt · Dual Lock Nuts',
+          detail: 'Primary structural fastener joining heavy flange lugs to motor/hook yoke',
+          accentColor: '#facc15'
+        });
       } else {
         // Welded Local Collar Sleeve + Arc Weld Bead Seam + U-ears + Pinch Bolt
         const collarH = outerR * 2.1;
@@ -1076,6 +1260,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
         earR.position.set(outerR * 0.66, collarH * 1.05, 0);
         collarBodyGroup.add(earL, earR);
         clampGroup.add(collarBodyGroup);
+        tagPart(collarBodyGroup, {
+          id: `${idPrefix}_welded_clamp`,
+          name: `${posPrefix} Welded Local Collar Clamp`,
+          category: 'Welded Clamp',
+          material: `Pressed MS Steel Sleeve (${clampG})`,
+          dimensions: `Clamp ${clampSz} · Sleeve OD Ø${(diaMmNum * 1.38).toFixed(1)}mm`,
+          detail: 'Heavy collar sleeve with twin U-ears welded flush to downrod end',
+          accentColor: '#38bdf8'
+        });
 
         // Local Weld Seam Bead stays midway between rod & collar when exploded for weld inspection
         const weldGeo = new THREE.TorusGeometry(outerR * 1.12, outerR * 0.13, 10, 32);
@@ -1084,6 +1277,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
         weldBead.position.y = -collarH * 0.15;
         clampGroup.add(weldBead);
         registerExplodable(explodableParts, weldBead, 0, -outerR * 1.85, 0);
+        tagPart(weldBead, {
+          id: `${idPrefix}_weld_bead`,
+          name: `${posPrefix} 360° Arc Weld Seam Bead`,
+          category: 'Structural Joint',
+          material: 'MIG / Arc Fused Steel Bead',
+          dimensions: `Continuous Fillet Ring · Ø${(diaMmNum * 1.12).toFixed(1)}mm`,
+          detail: 'Full-circumference fusion weld bonding clamp collar rigidly to pipe',
+          accentColor: '#f59e0b'
+        });
 
         // Mounting Pinch Bolt + Hex Nut + Split Cotter Pin separates laterally out of U-ears
         const pinchBolt = buildBoltNutCotterAssembly(
@@ -1097,6 +1299,15 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
         pinchBolt.position.y = collarH * 1.12;
         clampGroup.add(pinchBolt);
         registerExplodable(explodableParts, pinchBolt, -outerR * 2.35, outerR * 0.85, 0);
+        tagPart(pinchBolt, {
+          id: `${idPrefix}_mounting_bolt`,
+          name: `${posPrefix} Clamp Mounting Pinch Bolt`,
+          category: 'Mounting Fastener',
+          material: 'Zinc-Gold Steel + Hex Nut + Cotter Pin',
+          dimensions: 'M8 Through-Bolt · Washer & Split Lock Pin',
+          detail: 'Fastens ceiling shackle or motor shaft securely between clamp U-ears',
+          accentColor: '#facc15'
+        });
       }
 
       if (!isTop) {
@@ -1139,7 +1350,65 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
       garterPinGroup.position.set(0, garterBaseY, garterBaseZ);
       rodRoot.add(garterPinGroup);
       registerExplodable(explodableParts, garterPinGroup, 0, outerR * 0.75, outerR * 4.2);
+      tagPart(garterPinGroup, {
+        id: 'garter_safety_pin',
+        name: 'Garter Safety Retention Pin',
+        category: 'Fail-Safe Lock',
+        material: `${pinMatLabel} (${specs.garterPinType || 'Standard'})`,
+        dimensions: `Ø${Math.max(4, (specs.holeSizeMm || 8) - 1)}mm Shaft · + Split Cotter`,
+        detail: 'Secondary anti-drop safety pin through upper downrod bore',
+        accentColor: '#fbbf24'
+      });
     }
+
+    // Clone materials per logical part ID so highlighting one part never illuminates unrelated parts,
+    // and enable Layer 1 on every inspectable mesh for layer-filtered raycasting.
+    const partMaterialsMap = new Map<string, THREE.MeshStandardMaterial[]>();
+    const partClonedCache = new Map<string, Map<THREE.Material, THREE.MeshStandardMaterial>>();
+    rodRoot.traverse(obj => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.layers.enable(1);
+      const spec = mesh.userData.partSpec as PartSpecMetadata | undefined;
+      if (!spec || Array.isArray(mesh.material) || !mesh.material) return;
+
+      let cacheForPart = partClonedCache.get(spec.id);
+      if (!cacheForPart) {
+        cacheForPart = new Map();
+        partClonedCache.set(spec.id, cacheForPart);
+      }
+      let clonedMat = cacheForPart.get(mesh.material);
+      if (!clonedMat) {
+        clonedMat = (mesh.material as THREE.MeshStandardMaterial).clone();
+        cacheForPart.set(mesh.material, clonedMat);
+        const list = partMaterialsMap.get(spec.id) || [];
+        list.push(clonedMat);
+        partMaterialsMap.set(spec.id, list);
+      }
+      mesh.material = clonedMat;
+    });
+
+    let activeHoveredId: string | null = null;
+    const syncPartHighlights = () => {
+      const selectedId = selectedPartIdRef.current;
+      partMaterialsMap.forEach((mats, partId) => {
+        const isSelected = selectedId === partId;
+        const isHovered = activeHoveredId === partId;
+        for (let i = 0; i < mats.length; i++) {
+          const m = mats[i];
+          if (isSelected) {
+            m.emissive.setHex(0xd97706);
+            m.emissiveIntensity = 0.72;
+          } else if (isHovered) {
+            m.emissive.setHex(0x0284c7);
+            m.emissiveIntensity = 0.55;
+          } else {
+            m.emissive.setHex(0x000000);
+            m.emissiveIntensity = 0;
+          }
+        }
+      });
+    };
 
     // Pre-compile shaders cleanly on GPU
     if (!isSoftwareGl) {
@@ -1318,6 +1587,117 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
     controls.addEventListener('start', onControlStart);
     controls.addEventListener('change', onControlChange);
 
+    // Raycasting for throttled hover engineering tooltip & click-to-highlight
+    let lastRaycastTime = 0;
+    let pointerDownPos: { x: number; y: number } | null = null;
+
+    const raycastPartAtClientPos = (
+      clientX: number,
+      clientY: number
+    ): { part: PartSpecMetadata; localX: number; localY: number } | null => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const localX = clientX - rect.left;
+      const localY = clientY - rect.top;
+      _pointerNdc.x = (localX / rect.width) * 2 - 1;
+      _pointerNdc.y = -(localY / rect.height) * 2 + 1;
+      _raycaster.layers.set(1);
+      _raycaster.setFromCamera(_pointerNdc, camera);
+      const hits = _raycaster.intersectObjects(rodRoot.children, true);
+      for (let i = 0; i < hits.length; i++) {
+        const spec = hits[i].object.userData?.partSpec as PartSpecMetadata | undefined;
+        if (spec) {
+          return { part: spec, localX, localY };
+        }
+      }
+      return null;
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (disposed || e.buttons !== 0) {
+        if (activeHoveredId !== null) {
+          activeHoveredId = null;
+          syncPartHighlights();
+          setHoveredTooltip(null);
+          requestRender();
+        }
+        return;
+      }
+      const now = performance.now();
+      if (now - lastRaycastTime < 45) return;
+      lastRaycastTime = now;
+
+      const hit = raycastPartAtClientPos(e.clientX, e.clientY);
+      if (hit) {
+        renderer.domElement.style.cursor = 'pointer';
+        const changed = activeHoveredId !== hit.part.id;
+        activeHoveredId = hit.part.id;
+        setHoveredTooltip({ part: hit.part, x: hit.localX, y: hit.localY });
+        if (changed) {
+          syncPartHighlights();
+          requestRender();
+        }
+      } else {
+        renderer.domElement.style.cursor = 'grab';
+        if (activeHoveredId !== null) {
+          activeHoveredId = null;
+          syncPartHighlights();
+          setHoveredTooltip(null);
+          requestRender();
+        }
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      pointerDownPos = { x: e.clientX, y: e.clientY };
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (disposed || !pointerDownPos) return;
+      const moveDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+      pointerDownPos = null;
+      if (moveDist >= 6) return; // Dragging to orbit should never trigger part selection
+
+      const hit = raycastPartAtClientPos(e.clientX, e.clientY);
+      if (hit) {
+        const nextId = selectedPartIdRef.current === hit.part.id ? null : hit.part.id;
+        selectedPartIdRef.current = nextId;
+        setSelectedPart(nextId ? hit.part : null);
+        setSelectedCardExpanded(false);
+      } else {
+        selectedPartIdRef.current = null;
+        setSelectedPart(null);
+        setSelectedCardExpanded(false);
+      }
+      syncPartHighlights();
+      requestRender();
+    };
+
+    const onPointerLeave = () => {
+      pointerDownPos = null;
+      renderer.domElement.style.cursor = 'grab';
+      if (activeHoveredId !== null) {
+        activeHoveredId = null;
+        syncPartHighlights();
+        setHoveredTooltip(null);
+        requestRender();
+      }
+    };
+
+    clearSelectionFnRef.current = () => {
+      selectedPartIdRef.current = null;
+      setSelectedPart(null);
+      setSelectedCardExpanded(false);
+      syncPartHighlights();
+      requestRender();
+    };
+
+    const domEl = renderer.domElement;
+    domEl.addEventListener('pointermove', onPointerMove);
+    domEl.addEventListener('pointerdown', onPointerDown);
+    domEl.addEventListener('pointerup', onPointerUp);
+    domEl.addEventListener('pointerleave', onPointerLeave);
+
     // Responsive ResizeObserver
     const ro = new ResizeObserver(entries => {
       if (disposed) return;
@@ -1338,9 +1718,17 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
     return () => {
       disposed = true;
       requestRenderFnRef.current = null;
+      clearSelectionFnRef.current = null;
+      selectedPartIdRef.current = null;
+      setSelectedPart(null);
+      setHoveredTooltip(null);
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       ro.disconnect();
+      domEl.removeEventListener('pointermove', onPointerMove);
+      domEl.removeEventListener('pointerdown', onPointerDown);
+      domEl.removeEventListener('pointerup', onPointerUp);
+      domEl.removeEventListener('pointerleave', onPointerLeave);
       controls.removeEventListener('start', onControlStart);
       controls.removeEventListener('change', onControlChange);
       controls.dispose();
@@ -1353,6 +1741,22 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
     };
   }, [specsKey]);
 
+  const hoveredPart = hoveredTooltip?.part ?? null;
+
+  const getRecommendedPresetForPart = (partId: string): CameraPreset => {
+    if (partId.startsWith('top_') || partId === 'garter_safety_pin') return 'top_clamp';
+    if (partId.startsWith('bot_')) return 'bottom_clamp';
+    return 'iso';
+  };
+
+  const headerDiaMm = formatDiameterMm(diaLabel);
+  const headerWallMm = getGaugeWallMm(specs.gauge);
+  const headerIdMm = Math.max(1, Math.round((parseFloat(headerDiaMm) - 2 * headerWallMm) * 10) / 10);
+  const headerWeightBreakdown = useMemo(
+    () => computeRodSpecsWeightKg(specs),
+    [specs]
+  );
+
   return (
     <div
       className={`relative w-full ${heightClassName} rounded-xl bg-[#070c14] border border-[#1e293b] overflow-hidden select-none`}
@@ -1360,19 +1764,163 @@ export const Rod3DViewer: React.FC<Rod3DViewerProps> = ({
       {/* Isolated Empty WebGL Container */}
       <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
-      {/* Minimal Top-Left Engineering Spec Header (Clean Static Typography) */}
+      {/* Minimal Top-Left Collapsible Engineering Spec Card + Selected Part Detail Card */}
       <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-2">
-        <div className="px-2.5 py-1 rounded-lg bg-[#0b1322]/90 border border-slate-700/80 text-[10px] font-mono text-slate-200 tabular-nums shadow-sm max-w-[78%] truncate">
-          {productName ? <span className="text-amber-300 font-bold mr-1.5">{productName} ·</span> : null}
-          <span>
-            {specs.lengthInches}&quot; ({Math.round(specs.lengthInches * 25.4)}mm) · Ø{diaLabel} (
-            {formatDiameterMm(diaLabel)}mm) · {specs.gauge}
-            {specWeightLabel ? ` · ${specWeightLabel}` : ''}
-          </span>
+        <div className="flex flex-col items-start gap-1.5 max-w-[72%]">
+          <div className="pointer-events-auto rounded-lg bg-[#0b1322]/95 border border-slate-700/90 shadow-sm max-w-full font-mono text-[10px] overflow-hidden">
+            <button
+              type="button"
+              aria-expanded={headerSpecExpanded}
+              onClick={() => setHeaderSpecExpanded(prev => !prev)}
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-1 text-left text-slate-200 hover:bg-slate-800/60 transition cursor-pointer tabular-nums focus:outline-none"
+              title={headerSpecExpanded ? 'Collapse engineering specifications' : 'Click to expand full engineering specifications and component metrics'}
+            >
+              <span className="truncate">
+                {productName ? <span className="text-amber-300 font-bold mr-1.5">{productName} ·</span> : null}
+                <span>
+                  {specs.lengthInches}&quot; ({Math.round(specs.lengthInches * 25.4)}mm) · Ø{diaLabel} (
+                  {headerDiaMm}mm) · {specs.gauge}
+                  {specWeightLabel ? ` · ${specWeightLabel}` : ''}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-[9px] text-sky-300 shrink-0">
+                <span>{headerSpecExpanded ? 'Less' : 'Details'}</span>
+                {headerSpecExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+              </span>
+            </button>
+
+            {headerSpecExpanded && (
+              <div className="px-2.5 pb-2 pt-1.5 border-t border-slate-800/90 grid grid-cols-2 gap-x-3 gap-y-1 text-[9px] leading-snug tabular-nums">
+                <div>
+                  <span className="text-slate-400 block">Pipe Bore &amp; Wall</span>
+                  <span className="text-slate-200 font-semibold">
+                    OD {headerDiaMm}mm · ID {headerIdMm}mm · {headerWallMm.toFixed(2)}mm
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Component Weights</span>
+                  <span className="text-amber-300 font-semibold">
+                    Pipe {headerWeightBreakdown.pipeWeightKg.toFixed(2)} + Clamp{' '}
+                    {headerWeightBreakdown.fittingsWeightKg.toFixed(2)} kg
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Clamp &amp; Gauge</span>
+                  <span className="text-sky-300 font-semibold">
+                    {clampLabel} · {specs.clampSize || diaLabel} ({specs.clampGauge || specs.gauge})
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Bores &amp; Routing</span>
+                  <span className="text-slate-200">
+                    Ø{specs.holeSizeMm || 8}mm · Top {specs.topHoleCount ?? 1} / Bot {specs.bottomHoleCount ?? 2}
+                    {specs.hasWireConduit !== false ? ' · Conduit' : ''}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {selectedPart && (
+            <div className="pointer-events-auto rounded-lg bg-[#0b1322]/95 border border-amber-400/70 shadow-lg w-[min(320px,100%)] font-mono text-[10px] overflow-hidden">
+              <div className="flex items-start justify-between gap-1.5 px-2.5 py-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCardExpanded(prev => !prev)}
+                  aria-expanded={selectedCardExpanded}
+                  className="flex-1 min-w-0 text-left cursor-pointer group focus:outline-none"
+                  title={selectedCardExpanded ? 'Collapse engineering details' : 'Expand engineering details'}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Crosshair size={11} className="text-amber-400 shrink-0" />
+                    <span className="font-bold text-amber-300 group-hover:text-amber-200 truncate">
+                      {selectedPart.name}
+                    </span>
+                    <span className="inline-flex items-center gap-0.5 text-[9px] text-slate-400 group-hover:text-amber-300 shrink-0 ml-auto">
+                      <span>{selectedCardExpanded ? 'Less' : 'Specs'}</span>
+                      {selectedCardExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[9px] text-slate-300 truncate tabular-nums">
+                    {selectedPart.category} · {selectedPart.dimensions}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => clearSelectionFnRef.current?.()}
+                  className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
+                  title="Clear highlighted part"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+
+              {selectedCardExpanded && (
+                <div className="px-2.5 pb-2 pt-1.5 border-t border-slate-800/90 space-y-1.5">
+                  <div className="grid grid-cols-[68px_1fr] gap-x-2 gap-y-1 text-[9px] leading-snug">
+                    <span className="text-slate-400">Dimensions</span>
+                    <span className="text-sky-300 font-semibold tabular-nums">{selectedPart.dimensions}</span>
+
+                    <span className="text-slate-400">Material</span>
+                    <span className="text-slate-200">{selectedPart.material}</span>
+
+                    <span className="text-slate-400">Function</span>
+                    <span className="text-slate-300">{selectedPart.detail}</span>
+
+                    <span className="text-slate-400">Assembly</span>
+                    <span className="text-slate-400 tabular-nums">
+                      {clampLabel} · {specs.gauge} SWG{specWeightLabel ? ` · ${specWeightLabel}` : ''}
+                    </span>
+                  </div>
+
+                  <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectPreset(getRecommendedPresetForPart(selectedPart.id))}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-[9px] text-sky-300 hover:border-sky-400/60 hover:text-white transition cursor-pointer whitespace-nowrap"
+                    >
+                      <Focus size={10} />
+                      <span>Focus Part</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setExplodedPct(prev => (prev >= 50 ? 0 : 100))}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-[9px] text-amber-300 hover:border-amber-400/60 hover:text-white transition cursor-pointer whitespace-nowrap"
+                    >
+                      <Layers size={10} />
+                      <span>{explodedPct >= 50 ? 'Assemble' : 'Explode View'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="px-2 py-1 rounded-lg bg-[#0b1322]/90 border border-sky-500/40 text-[10px] font-mono font-bold text-sky-300 whitespace-nowrap">
-          3D · {clampLabel}
+        <div className="flex flex-col items-end gap-1.5 shrink-0 max-w-[46%]">
+          <div className="px-2 py-1 rounded-lg bg-[#0b1322]/90 border border-sky-500/40 text-[10px] font-mono font-bold text-sky-300 whitespace-nowrap">
+            3D · {clampLabel}
+          </div>
+
+          {/* Live Engineering Spec Hover Card (Non-occluding top-right readout, zero inline styles) */}
+          {hoveredPart && hoveredPart.id !== selectedPart?.id && (
+            <div className="pointer-events-none w-[238px] max-w-full rounded-lg bg-[#08101d]/95 border border-sky-400/60 px-2.5 py-2 shadow-xl font-mono text-[10px]">
+              <div className="text-[9px] text-sky-300 truncate">{hoveredPart.category}</div>
+              <div className="font-bold text-white truncate">{hoveredPart.name}</div>
+              <div className="mt-1 text-[9px] text-amber-300 font-semibold tabular-nums">
+                {hoveredPart.dimensions}
+              </div>
+              <div className="text-[9px] text-slate-300">{hoveredPart.material}</div>
+              <div className="mt-0.5 text-[9px] text-slate-400 leading-snug">
+                {hoveredPart.detail}
+              </div>
+              <div className="mt-1 pt-1 border-t border-slate-800 text-[8px] text-sky-400/90">
+                Click part to highlight &amp; inspect card
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
