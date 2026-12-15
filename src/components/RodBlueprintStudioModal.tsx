@@ -36,7 +36,7 @@ export const defaultBlueprintSpecs = (product?: Product | null): RodBlueprintSpe
     gauge: product?.gauge || '16 Gauge',
     hasTopClamp: true,
     hasBottomClamp: true,
-    clampStyle: isPedestal ? 'telescopic_sleeve' : 'standard',
+    clampStyle: isPedestal ? 'special_type' : 'welded_local',
     clampSize: isPedestal ? '1"' : '3/4"',
     clampGauge: '16 Gauge',
     threadType: 'without_thread',
@@ -1126,30 +1126,33 @@ export const RodBlueprintStudioModal: React.FC<RodBlueprintStudioModalProps> = (
                     </div>
                   </div>
 
-                  {/* Clamp Style Selector */}
+                  {/* Clamp Type Selector */}
                   {(specs.hasTopClamp || specs.hasBottomClamp) && (
                     <div>
                       <label className="text-xs font-mono font-bold uppercase text-[var(--text-dim)] block mb-1.5">
-                        Clamp Design Style
+                        Clamp Type (3 Factory Styles)
                       </label>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         {[
-                          { id: 'standard', name: 'Standard Shackle' },
-                          { id: 'heavy_duty', name: 'Heavy-Duty Cast' },
-                          { id: 'ring_collar', name: 'Machined Ring Collar' },
-                          { id: 'telescopic_sleeve', name: 'Telescopic Lock Sleeve' }
+                          { id: 'welded_local', name: 'Welded Local', desc: 'Arc/spot welded collar' },
+                          { id: 'non_welded', name: 'Non Welded', desc: 'Pressed bolt-on clamp' },
+                          { id: 'special_type', name: 'Special Type', desc: 'Heavy / custom flange' }
                         ].map(c => (
                           <button
                             key={c.id}
                             type="button"
                             onClick={() => setSpecs(prev => ({ ...prev, clampStyle: c.id as any }))}
-                            className={`p-2.5 rounded-lg border text-xs font-mono text-left transition ${
-                              specs.clampStyle === c.id
+                            className={`p-2.5 rounded-lg border text-xs font-mono text-left transition cursor-pointer ${
+                              (specs.clampStyle === c.id ||
+                                (c.id === 'welded_local' && (specs.clampStyle === 'standard' || specs.clampStyle === 'welded_flange')) ||
+                                (c.id === 'non_welded' && specs.clampStyle === 'ring_collar') ||
+                                (c.id === 'special_type' && (specs.clampStyle === 'heavy_duty' || specs.clampStyle === 'telescopic_sleeve')))
                                 ? 'bg-amber-500/20 border-amber-400 text-amber-300 font-bold'
                                 : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-white'
                             }`}
                           >
-                            {c.name}
+                            <span className="block font-bold">{c.name}</span>
+                            <span className="text-[10px] opacity-80 font-normal">{c.desc}</span>
                           </button>
                         ))}
                       </div>

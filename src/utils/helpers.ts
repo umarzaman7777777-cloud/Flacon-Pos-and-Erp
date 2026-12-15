@@ -1,7 +1,7 @@
 import jsPDF from 'jspdf';
 import { FALCON_LOGO_WHITE_BG_PNG, drawJsPdfFalconLogo } from './logoData';
 import { recordExport, exportTableJPG } from './exportManager';
-import { ExportDocumentConfig } from '../types';
+import { ExportDocumentConfig, Product, RodBlueprintSpecs } from '../types';
 import {
   getSavedExportConfig,
   hexToRgb,
@@ -164,6 +164,170 @@ export function parseDiameterToInches(diaStr: string | null | undefined): number
 export function formatDiameterMm(diaStr: string | null | undefined): string {
   const inches = parseDiameterToInches(diaStr);
   return (inches * 25.4).toFixed(2);
+}
+
+/**
+ * Parses a product weight string ('0.85 kg', '450 g', '1.2kg') into numeric kilograms.
+ */
+export function parseWeightSpecKg(rawWeight?: string | null): number | null {
+  const trimmed = (rawWeight || '').trim().toLowerCase();
+  if (!trimmed) return null;
+  const match = trimmed.match(/(\d+(?:\.\d+)?)/);
+  if (!match) return null;
+  const num = parseFloat(match[1]);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return trimmed.includes('g') && !trimmed.includes('kg') ? num / 1000 : num;
+}
+
+export function formatWeightKg(weightKg: number, decimals = 2): string {
+  if (!Number.isFinite(weightKg) || weightKg <= 0) return '0.00 kg';
+  return `${weightKg.toFixed(decimals)} kg`;
+}
+
+export function getGaugeWallMm(gauge?: string | null): number {
+  const g = (gauge || '').toLowerCase();
+  if (g.includes('12')) return 2.6;
+  if (g.includes('14')) return 2.0;
+  if (g.includes('16')) return 1.6;
+  if (g.includes('18')) return 1.2;
+  if (g.includes('20')) return 0.9;
+  if (g.includes('22')) return 0.7;
+  return 1.6;
+}
+
+/**
+ * Computes physical M.S. steel pipe + clamps/fittings weight in kg from CAD dimensions & gauge.
+ */
+export function computeRodSpecsWeightKg(specs: {
+  lengthInches?: number;
+  diameterInches?: string;
+  clampSize?: string;
+  gauge?: string;
+  clampGauge?: string;
+  hasTopClamp?: boolean;
+  hasBottomClamp?: boolean;
+  hasSafetySlit?: boolean;
+  rodType?: string;
+}): { pipeWeightKg: number; fittingsWeightKg: number; totalWeightKg: number } {
+  const lengthIn = Math.max(1, Number(specs.lengthInches) || 18);
+  const odStr = specs.diameterInches || specs.clampSize || (specs.rodType === 'pedestal' ? '1"' : '3/4"');
+  const diaInches = parseDiameterToInches(odStr);
+  const diaMm = diaInches * 25.4;
+  const wallMm = getGaugeWallMm(specs.gauge);
+  // M.S. Steel density = 7.85 g/cm^3 -> 0.00000785 kg/mm^3
+  const pipeWeightPerInchKg = Math.PI * Math.max(1, diaMm - wallMm) * wallMm * 25.4 * 0.00000785;
+  const pipeWeightKg = Math.round(lengthIn * pipeWeightPerInchKg * 100) / 100;
+
+  const clampGaugeLower = (specs.clampGauge || specs.gauge || '16').toLowerCase();
+  const baseClampWt = clampGaugeLower.includes('12')
+    ? 0.055
+    : clampGaugeLower.includes('14')
+    ? 0.045
+    : clampGaugeLower.includes('18')
+    ? 0.025
+    : 0.035;
+  const clampUnitWeight = baseClampWt * Math.max(0.65, diaInches / 0.75);
+  const clampCount = (specs.hasTopClamp !== false ? 1 : 0) + (specs.hasBottomClamp !== false ? 1 : 0);
+  const fittingsWeightKg =
+    Math.round((clampCount * clampUnitWeight + (specs.hasSafetySlit !== false ? 0.02 : 0)) * 100) / 100;
+
+  return {
+    pipeWeightKg,
+    fittingsWeightKg,
+    totalWeightKg: Math.round((pipeWeightKg + fittingsWeightKg) * 100) / 100
+  };
+}
+
+/**
+ * Resolves the effective unit weight (kg) for a product card / blueprint viewer.
+ * Respects explicit product.weight, recipe weights, custom CAD specs, and dynamic size overrides.
+ */
+export function resolveProductWeightKg(
+  product: Pick<Product, 'size' | 'weight' | 'gauge' | 'cat' | 'recipe' | 'blueprintSpecs'>,
+  overrideSpecs?: Partial<RodBlueprintSpecs> | null,
+  overrideSizeInches?: number
+): number {
+  const baseSizeMatch = (product.size || '').match(/(\d+(?:\.\d+)?)/);
+  const baseLength = baseSizeMatch ? parseFloat(baseSizeMatch[1]) : 18;
+  const spec = overrideSpecs || product.blueprintSpecs;
+  const targetLength = overrideSizeInches ?? spec?.lengthInches ?? baseLength;
+
+  if (spec?.weightKgOverride !== undefined && Number(spec.weightKgOverride) > 0) {
+    const manualKg = Number(spec.weightKgOverride);
+    const specBaseLen = spec.lengthInches || baseLength;
+    if (overrideSizeInches !== undefined && specBaseLen > 0 && Math.abs(overrideSizeInches - specBaseLen) > 0.01) {
+      return Math.max(0.05, Math.round((manualKg * (overrideSizeInches / specBaseLen)) * 100) / 100);
+    }
+    return Math.round(manualKg * 100) / 100;
+  }
+
+  if (spec && (overrideSpecs || overrideSizeInches !== undefined)) {
+    const computed = computeRodSpecsWeightKg({
+      rodType: spec.rodType,
+      lengthInches: targetLength,
+      diameterInches: spec.diameterInches || spec.clampSize,
+      clampSize: spec.clampSize,
+      gauge: spec.gauge || product.gauge,
+      clampGauge: spec.clampGauge,
+      hasTopClamp: spec.hasTopClamp,
+      hasBottomClamp: spec.hasBottomClamp,
+      hasSafetySlit: spec.hasSafetySlit
+    }).totalWeightKg;
+    if (computed > 0) return computed;
+  }
+
+  const parsedWeight = parseWeightSpecKg(product.weight);
+  if (parsedWeight && parsedWeight > 0) {
+    if (overrideSizeInches !== undefined && baseLength > 0 && Math.abs(overrideSizeInches - baseLength) > 0.01) {
+      return Math.max(0.05, Math.round((parsedWeight * (overrideSizeInches / baseLength)) * 100) / 100);
+    }
+    return Math.round(parsedWeight * 100) / 100;
+  }
+
+  const recipeKg = (product.recipe || []).reduce((sum, r) => sum + (Number(r.weightPerUnit) || 0), 0);
+  if (recipeKg > 0) {
+    if (overrideSizeInches !== undefined && baseLength > 0 && Math.abs(overrideSizeInches - baseLength) > 0.01) {
+      return Math.max(0.05, Math.round((recipeKg * (overrideSizeInches / baseLength)) * 100) / 100);
+    }
+    return Math.round(recipeKg * 100) / 100;
+  }
+
+  const isPedestal = (product.cat || '').toLowerCase().includes('pedestal');
+  return computeRodSpecsWeightKg({
+    rodType: isPedestal ? 'pedestal' : 'ceiling',
+    lengthInches: targetLength,
+    diameterInches: isPedestal ? '1"' : '3/4"',
+    gauge: product.gauge || '16 Gauge',
+    hasTopClamp: true,
+    hasBottomClamp: true,
+    hasSafetySlit: !isPedestal
+  }).totalWeightKg;
+}
+
+export type CanonicalClampType = 'welded_local' | 'non_welded' | 'special_type';
+
+export function normalizeClampType(clampStyle?: string | null): CanonicalClampType {
+  switch ((clampStyle || '').toLowerCase()) {
+    case 'non_welded':
+    case 'ring_collar':
+      return 'non_welded';
+    case 'special_type':
+    case 'heavy_duty':
+    case 'telescopic_sleeve':
+      return 'special_type';
+    case 'welded_local':
+    case 'welded_flange':
+    case 'standard':
+    default:
+      return 'welded_local';
+  }
+}
+
+export function formatClampTypeLabel(clampStyle?: string | null): string {
+  const normalized = normalizeClampType(clampStyle);
+  if (normalized === 'non_welded') return 'Non Welded';
+  if (normalized === 'special_type') return 'Special Type';
+  return 'Welded Local';
 }
 
 const UR_UPTO_99 = [

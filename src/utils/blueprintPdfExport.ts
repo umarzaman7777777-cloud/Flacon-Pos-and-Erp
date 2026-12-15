@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { Product, RodBlueprintSpecs } from '../types';
-import { fmt, todayISO, formatDiameterMm, parseDiameterToInches } from './helpers';
+import { fmt, todayISO, formatDiameterMm, parseDiameterToInches, resolveProductWeightKg, formatWeightKg, formatClampTypeLabel } from './helpers';
 import { recordExport } from './exportManager';
 import { triggerUniversalDownload } from './universalDownloader';
 
@@ -221,15 +221,18 @@ export async function exportRodBlueprintPDF(options: {
   doc.setFontSize(9);
   doc.text('ENGINEERING PARAMETERS', specX + specW / 2, specY + 5.5, { align: 'center' });
 
+  const unitWeightKg = resolveProductWeightKg(product, specs);
+  const ratePerKg = unitWeightKg > 0 ? Math.round((product.price || 0) / unitWeightKg) : 0;
+
   // Specs Table Rows
   const specsRows: [string, string][] = [
     ['Product Name', product.name],
     ['Application Type', specs.rodType === 'pedestal' ? 'Pedestal Extension Rod' : 'Ceiling Fan Down-Rod'],
     ['Nominal Length', `${specs.lengthInches}" (${Math.round(specs.lengthInches * 25.4)} mm${specs.lengthInches >= 39.37 ? ` / ${(specs.lengthInches * 0.0254).toFixed(2)} m` : ''}) • ${(specs.lengthInches / 12).toFixed(1)} ft`],
     ['Outer Diameter (OD)', `Ø ${specs.diameterInches} (${formatDiameterMm(specs.diameterInches)} mm)`],
-    ['Wall Gauge / Steel', `${specs.gauge} (Heavy Cold Rolled)`],
-    ['Clamp Bore Size', `${specs.clampSize || specs.diameterInches || '3/4"'} (Precision Stamped)`],
-    ['Clamp Stamping Gauge', `${specs.clampGauge || '16 Gauge'} (High Tensile)`],
+    ['Wall Gauge / Weight', `${specs.gauge} · ${formatWeightKg(unitWeightKg)} (${Math.round(unitWeightKg * 1000)} g)`],
+    ['Clamp Bore Size', `${specs.clampSize || specs.diameterInches || '3/4"'} (${formatClampTypeLabel(specs.clampStyle)})`],
+    ['Clamp Stamping Gauge', `${specs.clampGauge || '16 Gauge'} (${formatClampTypeLabel(specs.clampStyle)})`],
     [
       'Threading Spec',
       specs.threadType === 'without_thread' || !specs.threadType
@@ -242,15 +245,14 @@ export async function exportRodBlueprintPDF(options: {
               : 'Bottom End'
           })`
     ],
-    ['Top Clamp Collar', specs.hasTopClamp ? `Standard Shackle (${specs.clampSize || '3/4"'})` : 'Without Clamp (Bare Tube)'],
-    ['Bottom Motor Coupler', specs.hasBottomClamp ? `Coupler Fitted (${specs.clampSize || '3/4"'})` : 'Without Clamp (Bare Tube)'],
+    ['Top Clamp Collar', specs.hasTopClamp ? `${formatClampTypeLabel(specs.clampStyle)} (${specs.clampSize || '3/4"'})` : 'Without Clamp (Bare Tube)'],
+    ['Bottom Motor Coupler', specs.hasBottomClamp ? `${formatClampTypeLabel(specs.clampStyle)} (${specs.clampSize || '3/4"'})` : 'Without Clamp (Bare Tube)'],
     ['Garter Safety Pin', specs.hasGarterPin !== false ? `Fitted (Ø${specs.garterPinDiameterMm || 3.2}mm × ${specs.garterPinLengthMm || 45}mm ${specs.garterPinType === 'hairpin_r_clip' ? 'R-Clip' : specs.garterPinType === 'through_bolt_locknut' ? 'Bolt+Nut' : 'DIN 94 Cotter'})` : 'Omitted (None)'],
     ['Through-Hole Diameter', `Ø ${specs.holeSizeMm} mm (Tolerance ±0.2mm)`],
-    ['Top Hole Count', `${specs.topHoleCount} Hole${specs.topHoleCount !== 1 ? 's' : ''}`],
-    ['Bottom Hole Count', `${specs.bottomHoleCount} Dual Hole${specs.bottomHoleCount !== 1 ? 's' : ''}`],
+    ['Top / Bottom Holes', `Top: ${specs.topHoleCount} · Bottom: ${specs.bottomHoleCount}`],
     ['Safety Cotter Slit', specs.hasSafetySlit ? 'Molded Anti-Rotation Slit' : 'Omitted (Direct Bolt)'],
     ['Surface Powder Coat', specs.finishColor || 'Matt Black Heat-Treated'],
-    ['Catalog Price', `Rs ${fmt(product.price)} / piece`]
+    ['Catalog Price (pc / kg)', `${fmt(product.price)} / pc (~${fmt(ratePerKg)} / kg)`]
   ];
 
   let currentY = specY + 11;

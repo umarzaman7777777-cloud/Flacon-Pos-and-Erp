@@ -6,10 +6,20 @@ import {
   CheckCircle2,
   SlidersHorizontal,
   FileText,
-  Loader2
+  Loader2,
+  RotateCcw,
+  Trash2
 } from 'lucide-react';
 import { Product, RodBlueprintSpecs, AppLanguage } from '../types';
-import { STANDARD_DIAMETER_OPTIONS, parseDiameterToInches, formatDiameterMm } from '../utils/helpers';
+import {
+  STANDARD_DIAMETER_OPTIONS,
+  parseDiameterToInches,
+  formatDiameterMm,
+  computeRodSpecsWeightKg,
+  formatWeightKg,
+  normalizeClampType,
+  formatClampTypeLabel
+} from '../utils/helpers';
 import { exportRodBlueprintPDF } from '../utils/blueprintPdfExport';
 
 export interface DesignBlueprintStudioProps {
@@ -17,6 +27,8 @@ export interface DesignBlueprintStudioProps {
   isOpen: boolean;
   onClose: () => void;
   onSaveBlueprint: (productId: number, specs: RodBlueprintSpecs) => void;
+  onDeleteBlueprint?: (product: Product) => void;
+  hasSavedBlueprint?: boolean;
   onAddToCart?: (product: Product, color?: string, size?: string) => void;
   language?: AppLanguage;
   companyName?: string;
@@ -36,7 +48,7 @@ export const defaultRodSpecs = (product?: Product | null): RodBlueprintSpecs => 
     gauge: product?.gauge || '16 Gauge',
     hasTopClamp: true,
     hasBottomClamp: true,
-    clampStyle: isPedestal ? 'telescopic_sleeve' : 'standard',
+    clampStyle: isPedestal ? 'special_type' : 'welded_local',
     clampSize: isPedestal ? '1"' : '3/4"',
     clampGauge: '16 Gauge',
     threadType: 'without_thread',
@@ -112,6 +124,10 @@ export const RodBlueprintSvgOverlay: React.FC<{
   const clampY = centerY - clampHeight / 2;
   const clampEarOffset = clampHeight / 2 + 3;
 
+  // Clamp geometry helpers
+  const clampType = normalizeClampType(specs.clampStyle);
+  const clampTypeLabel = formatClampTypeLabel(specs.clampStyle);
+
   // Hole radius scaled to millimeters (6mm ~ 2.4px, 12mm ~ 4.8px)
   const holeRadius = Math.max(2.0, (specs.holeSizeMm / 8) * 3.2);
 
@@ -144,6 +160,11 @@ export const RodBlueprintSvgOverlay: React.FC<{
     </defs>
   );
 
+  const overlayUnitWeightKg =
+    specs.weightKgOverride && Number(specs.weightKgOverride) > 0
+      ? Number(specs.weightKgOverride)
+      : computeRodSpecsWeightKg(specs).totalWeightKg;
+
   // -------------------------------------------------------------
   // VIEW MODE 1: MAIN TUBULAR ROD BLUEPRINT (Component Detail)
   // -------------------------------------------------------------
@@ -155,7 +176,7 @@ export const RodBlueprintSvgOverlay: React.FC<{
     const secCY = centerY;
     const secR = Math.max(7, Math.min(26, rodH / 2));
     const gaugeNum = parseInt(specs.gauge || '16', 10);
-    const wallThickMm = gaugeNum === 14 ? 2.0 : gaugeNum === 16 ? 1.6 : gaugeNum === 18 ? 1.2 : 0.9;
+    const wallThickMm = gaugeNum === 14 ? 2.0 : gaugeNum === 16 ? 1.6 : gaugeNum === 18 ? 1.2 : gaugeNum === 22 ? 0.7 : 0.9;
     const diaMm = diaInches * 25.4;
     const innerDiaMm = Math.max(1, diaMm - 2 * wallThickMm);
     const wallThickPx = Math.max(1.8, Math.min(secR * 0.45, (wallThickMm / Math.max(6, diaMm)) * (secR * 2.2)));
@@ -173,7 +194,7 @@ export const RodBlueprintSvgOverlay: React.FC<{
           CAD PART 1: MAIN TUBULAR STEEL ROD
         </text>
         <text x={viewBoxW - 12} y="16" textAnchor="end" fill="#94a3b8" fontSize="7" fontFamily="monospace">
-          OD: {specs.diameterInches} ({diaMm.toFixed(1)}mm) • GAUGE: {specs.gauge}
+          OD: {specs.diameterInches} ({diaMm.toFixed(1)}mm) • {specs.gauge} • {formatWeightKg(overlayUnitWeightKg)}
         </text>
 
         {/* Centerline Construction Axis */}
@@ -268,7 +289,7 @@ export const RodBlueprintSvgOverlay: React.FC<{
         {sharedDefs}
         {/* Title Block */}
         <text x="12" y="16" fill="#f59e0b" fontSize="8" fontFamily="monospace" fontWeight="bold">
-          CAD PART 2: CEILING SHACKLE & MOTOR COUPLER CLAMPS
+          CAD PART 2: CLAMPS ({clampTypeLabel.toUpperCase()})
         </text>
         <text x={viewBoxW - 12} y="16" textAnchor="end" fill="#94a3b8" fontSize="7" fontFamily="monospace">
           BORE: {boreDia} ({formatDiameterMm(boreDia)} mm) • GAUGE: {clampG}
@@ -280,31 +301,97 @@ export const RodBlueprintSvgOverlay: React.FC<{
         {/* LEFT: CEILING SHACKLE CLAMP */}
         <g id="cad-shackle-clamp">
           <text x={clamp1X} y="32" textAnchor="middle" fill="#38bdf8" fontSize="7.5" fontFamily="monospace" fontWeight="bold">
-            1. TOP CEILING SHACKLE COLLAR
+            1. TOP SHACKLE ({clampTypeLabel.toUpperCase()})
           </text>
           {specs.hasTopClamp ? (
-            <>
-              {/* Collar body */}
-              <rect x={clamp1X - 22} y={clampCY - 28} width="44" height="56" rx="6" fill="#1e293b" stroke="#f59e0b" strokeWidth="2" />
-              {/* Collar inner bore */}
-              <circle cx={clamp1X} cy={clampCY - 4} r={boreRadius} fill="#060c18" stroke="#38bdf8" strokeWidth="1.5" strokeDasharray="4 2" />
-              {/* Pinch bolt ears */}
-              <rect x={clamp1X - 28} y={clampCY - 34} width="8" height="12" rx="2" fill="#475569" stroke="#f59e0b" strokeWidth="1.2" />
-              <rect x={clamp1X - 28} y={clampCY + 18} width="8" height="12" rx="2" fill="#475569" stroke="#f59e0b" strokeWidth="1.2" />
-              {/* Pinch bolt shaft */}
-              <line x1={clamp1X - 24} y1={clampCY - 38} x2={clamp1X - 24} y2={clampCY + 34} stroke="#e2e8f0" strokeWidth="2" />
-              <circle cx={clamp1X - 24} cy={clampCY - 38} r="3" fill="#cbd5e1" />
-              <rect x={clamp1X - 26} y={clampCY + 30} width="4" height="4" fill="#94a3b8" />
-              {/* Shackle cross bolt hole */}
-              <circle cx={clamp1X} cy={clampCY - 4} r="4" fill="#0284c7" stroke="#ffffff" strokeWidth="1" />
-              {/* Callouts */}
-              <text x={clamp1X} y={clampCY + 38} textAnchor="middle" fill="#f59e0b" fontSize="6.5" fontFamily="monospace" fontWeight="bold">
-                Bore: Ø {boreDia} ({formatDiameterMm(boreDia)} mm)
-              </text>
-              <text x={clamp1X} y={clampCY + 48} textAnchor="middle" fill="#94a3b8" fontSize="6" fontFamily="monospace">
-                Stamping: {clampG} Steel • Anti-Drop Flange
-              </text>
-            </>
+            clampType === 'non_welded' ? (
+              <>
+                {/* Pipe stub inside twin non-welded bracket */}
+                <rect x={clamp1X - 13} y={clampCY + 4} width="26" height="32" rx="2" fill="#475569" stroke="#94a3b8" strokeWidth="1.2" />
+                {/* Twin zinc-plated Y-arms clamping pipe sides & flaring to rubber roller */}
+                <path
+                  d={`M ${clamp1X - 15} ${clampCY + 30} L ${clamp1X - 15} ${clampCY + 4} Q ${clamp1X - 20} ${clampCY - 10} ${clamp1X - 18} ${clampCY - 30} L ${clamp1X - 13} ${clampCY - 30} Q ${clamp1X - 14} ${clampCY - 10} ${clamp1X - 11} ${clampCY + 4} L ${clamp1X - 11} ${clampCY + 30} Z`}
+                  fill="url(#goldSheenOverlay)"
+                  stroke="#eab308"
+                  strokeWidth="1"
+                />
+                <path
+                  d={`M ${clamp1X + 11} ${clampCY + 30} L ${clamp1X + 11} ${clampCY + 4} Q ${clamp1X + 14} ${clampCY - 10} ${clamp1X + 13} ${clampCY - 30} L ${clamp1X + 18} ${clampCY - 30} Q ${clamp1X + 20} ${clampCY - 10} ${clamp1X + 15} ${clampCY + 4} L ${clamp1X + 15} ${clampCY + 30} Z`}
+                  fill="url(#goldSheenOverlay)"
+                  stroke="#eab308"
+                  strokeWidth="1"
+                />
+                {/* Grooved black rubber bobbin spool between top bracket arms */}
+                <path
+                  d={`M ${clamp1X - 13} ${clampCY - 31} L ${clamp1X + 13} ${clampCY - 31} L ${clamp1X + 10} ${clampCY - 22} L ${clamp1X + 13} ${clampCY - 13} L ${clamp1X - 13} ${clampCY - 13} L ${clamp1X - 10} ${clampCY - 22} Z`}
+                  fill="#0f172a"
+                  stroke="#64748b"
+                  strokeWidth="1.2"
+                />
+                {/* Upper bolt + nut + split cotter pin */}
+                <line x1={clamp1X - 24} y1={clampCY - 22} x2={clamp1X + 28} y2={clampCY - 22} stroke="#eab308" strokeWidth="2.2" />
+                <rect x={clamp1X - 25} y={clampCY - 26} width="5" height="8" rx="1" fill="#ca8a04" stroke="#fef08a" strokeWidth="0.7" />
+                <rect x={clamp1X + 18} y={clampCY - 26} width="5" height="8" rx="1" fill="#ca8a04" stroke="#fef08a" strokeWidth="0.7" />
+                <line x1={clamp1X + 26} y1={clampCY - 29} x2={clamp1X + 26} y2={clampCY - 15} stroke="#fef08a" strokeWidth="1.3" />
+                {/* Lower cross through-bolt + nut + cotter pin locking onto pipe */}
+                <line x1={clamp1X - 23} y1={clampCY + 16} x2={clamp1X + 27} y2={clampCY + 16} stroke="#eab308" strokeWidth="2.2" />
+                <rect x={clamp1X - 24} y={clampCY + 12} width="5" height="8" rx="1" fill="#ca8a04" stroke="#fef08a" strokeWidth="0.7" />
+                <rect x={clamp1X + 16} y={clampCY + 12} width="5" height="8" rx="1" fill="#ca8a04" stroke="#fef08a" strokeWidth="0.7" />
+                <line x1={clamp1X + 24} y1={clampCY + 9} x2={clamp1X + 24} y2={clampCY + 23} stroke="#fef08a" strokeWidth="1.3" />
+                {/* Callouts */}
+                <text x={clamp1X} y={clampCY + 44} textAnchor="middle" fill="#fbbf24" fontSize="6.5" fontFamily="monospace" fontWeight="bold">
+                  Non Welded • Rubber Bobbin + Dual Bolts
+                </text>
+                <text x={clamp1X} y={clampCY + 53} textAnchor="middle" fill="#94a3b8" fontSize="6" fontFamily="monospace">
+                  Pipe Fit: Ø {boreDia} · Dual Cotter Pins (No Weld)
+                </text>
+              </>
+            ) : clampType === 'special_type' ? (
+              <>
+                {/* Heavy-duty stepped custom cast/flange collar */}
+                <rect x={clamp1X - 26} y={clampCY - 30} width="52" height="60" rx="8" fill="#1e293b" stroke="#34d399" strokeWidth="2" />
+                <rect x={clamp1X - 20} y={clampCY - 22} width="40" height="44" rx="4" fill="#0f172a" stroke="#38bdf8" strokeWidth="1.2" />
+                <circle cx={clamp1X} cy={clampCY - 2} r={boreRadius} fill="#060c18" stroke="#34d399" strokeWidth="1.6" />
+                {/* Side gusset reinforcement ribs */}
+                <line x1={clamp1X - 26} y1={clampCY - 12} x2={clamp1X - 18} y2={clampCY - 12} stroke="#34d399" strokeWidth="2" />
+                <line x1={clamp1X - 26} y1={clampCY + 12} x2={clamp1X - 18} y2={clampCY + 12} stroke="#34d399" strokeWidth="2" />
+                <line x1={clamp1X + 18} y1={clampCY - 12} x2={clamp1X + 26} y2={clampCY - 12} stroke="#34d399" strokeWidth="2" />
+                <line x1={clamp1X + 18} y1={clampCY + 12} x2={clamp1X + 26} y2={clampCY + 12} stroke="#34d399" strokeWidth="2" />
+                <circle cx={clamp1X} cy={clampCY - 2} r="4.2" fill="#10b981" stroke="#ffffff" strokeWidth="1" />
+                <text x={clamp1X} y={clampCY + 42} textAnchor="middle" fill="#34d399" fontSize="6.5" fontFamily="monospace" fontWeight="bold">
+                  Special Type • Reinforced Flange
+                </text>
+                <text x={clamp1X} y={clampCY + 51} textAnchor="middle" fill="#94a3b8" fontSize="6" fontFamily="monospace">
+                  Bore: Ø {boreDia} · Heavy {clampG} Gusseted
+                </text>
+              </>
+            ) : (
+              <>
+                {/* Welded Local Collar body */}
+                <rect x={clamp1X - 22} y={clampCY - 28} width="44" height="56" rx="6" fill="#1e293b" stroke="#f59e0b" strokeWidth="2" />
+                {/* Weld seam beads around collar perimeter */}
+                <line x1={clamp1X - 16} y1={clampCY + 28} x2={clamp1X + 16} y2={clampCY + 28} stroke="#fb923c" strokeWidth="3" strokeDasharray="3 2" />
+                <line x1={clamp1X - 16} y1={clampCY - 28} x2={clamp1X + 16} y2={clampCY - 28} stroke="#fb923c" strokeWidth="2.5" strokeDasharray="3 2" />
+                {/* Collar inner bore */}
+                <circle cx={clamp1X} cy={clampCY - 4} r={boreRadius} fill="#060c18" stroke="#38bdf8" strokeWidth="1.5" strokeDasharray="4 2" />
+                {/* Pinch bolt ears */}
+                <rect x={clamp1X - 28} y={clampCY - 34} width="8" height="12" rx="2" fill="#475569" stroke="#f59e0b" strokeWidth="1.2" />
+                <rect x={clamp1X - 28} y={clampCY + 18} width="8" height="12" rx="2" fill="#475569" stroke="#f59e0b" strokeWidth="1.2" />
+                {/* Pinch bolt shaft */}
+                <line x1={clamp1X - 24} y1={clampCY - 38} x2={clamp1X - 24} y2={clampCY + 34} stroke="#e2e8f0" strokeWidth="2" />
+                <circle cx={clamp1X - 24} cy={clampCY - 38} r="3" fill="#cbd5e1" />
+                <rect x={clamp1X - 26} y={clampCY + 30} width="4" height="4" fill="#94a3b8" />
+                {/* Shackle cross bolt hole */}
+                <circle cx={clamp1X} cy={clampCY - 4} r="4" fill="#0284c7" stroke="#ffffff" strokeWidth="1" />
+                {/* Callouts */}
+                <text x={clamp1X} y={clampCY + 40} textAnchor="middle" fill="#fb923c" fontSize="6.5" fontFamily="monospace" fontWeight="bold">
+                  Welded Local • Bore Ø {boreDia} ({formatDiameterMm(boreDia)} mm)
+                </text>
+                <text x={clamp1X} y={clampCY + 49} textAnchor="middle" fill="#94a3b8" fontSize="6" fontFamily="monospace">
+                  Stamping: {clampG} Steel • Local Weld Seam
+                </text>
+              </>
+            )
           ) : (
             <g>
               <rect x={clamp1X - 35} y={clampCY - 25} width="70" height="50" rx="6" fill="#0b1320" stroke="#334155" strokeWidth="1" strokeDasharray="4 4" />
@@ -321,12 +408,29 @@ export const RodBlueprintSvgOverlay: React.FC<{
         {/* RIGHT: BOTTOM MOTOR COUPLER CLAMP */}
         <g id="cad-motor-coupler">
           <text x={clamp2X} y="32" textAnchor="middle" fill="#38bdf8" fontSize="7.5" fontFamily="monospace" fontWeight="bold">
-            2. BOTTOM MOTOR SPINDLE COUPLER
+            2. BOTTOM MOTOR COUPLER ({clampTypeLabel.toUpperCase()})
           </text>
           {specs.hasBottomClamp ? (
             <>
               {/* Coupler body */}
-              <rect x={clamp2X - 24} y={clampCY - 28} width="48" height="56" rx="6" fill="#1e293b" stroke="#f59e0b" strokeWidth="2" />
+              <rect
+                x={clamp2X - 24}
+                y={clampCY - 28}
+                width="48"
+                height="56"
+                rx={clampType === 'special_type' ? 10 : 6}
+                fill="#1e293b"
+                stroke={clampType === 'non_welded' ? '#eab308' : clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                strokeWidth="2"
+              />
+              {clampType === 'welded_local' && (
+                <line x1={clamp2X - 18} y1={clampCY + 28} x2={clamp2X + 18} y2={clampCY + 28} stroke="#fb923c" strokeWidth="2.8" strokeDasharray="3 2" />
+              )}
+              {clampType === 'non_welded' && (
+                <>
+                  <rect x={clamp2X - 27} y={clampCY - 6} width="54" height="12" rx="2" fill="none" stroke="#fef08a" strokeWidth="1" strokeDasharray="3 2" />
+                </>
+              )}
               {/* Motor spindle socket bore */}
               <circle cx={clamp2X} cy={clampCY - 4} r={boreRadius + 1} fill="#060c18" stroke="#38bdf8" strokeWidth="1.5" strokeDasharray="4 2" />
               {/* Dual motor locking bolt pin holes */}
@@ -338,10 +442,14 @@ export const RodBlueprintSvgOverlay: React.FC<{
               <line x1={clamp2X + 26} y1={clampCY - 38} x2={clamp2X + 26} y2={clampCY + 34} stroke="#e2e8f0" strokeWidth="2" />
               {/* Callouts */}
               <text x={clamp2X} y={clampCY + 38} textAnchor="middle" fill="#f59e0b" fontSize="6.5" fontFamily="monospace" fontWeight="bold">
-                Spindle Socket: Ø {boreDia}
+                {clampTypeLabel}: Ø {boreDia}
               </text>
               <text x={clamp2X} y={clampCY + 48} textAnchor="middle" fill="#94a3b8" fontSize="6" fontFamily="monospace">
-                Dual Rotor Bolts • Tolerance ±0.15mm
+                {clampType === 'non_welded'
+                  ? 'Twin Bolt-On Split Collar (No Weld)'
+                  : clampType === 'special_type'
+                  ? 'Heavy Special Flange • ±0.1mm'
+                  : 'Welded Local Coupler • Dual Rotor Bolts'}
               </text>
             </>
           ) : (
@@ -856,77 +964,149 @@ export const RodBlueprintSvgOverlay: React.FC<{
       {/* TOP END: ATTACHED CLAMP OR BARE TUBE */}
       {specs.hasTopClamp ? (
         <g id="attached-top-clamp">
-          <rect
-            x={startX - 14}
-            y={clampY}
-            width="16"
-            height={clampHeight}
-            rx="3"
-            fill="#1e293b"
-            stroke="#f59e0b"
-            strokeWidth="2"
-          />
-          {/* Clamp mounting flange ears & pinch bolt */}
-          <rect
-            x={startX - 16}
-            y={centerY - clampEarOffset - 4}
-            width="5"
-            height="8"
-            rx="1"
-            fill="#475569"
-            stroke="#f59e0b"
-            strokeWidth="1"
-          />
-          <rect
-            x={startX - 16}
-            y={centerY + clampEarOffset - 4}
-            width="5"
-            height="8"
-            rx="1"
-            fill="#475569"
-            stroke="#f59e0b"
-            strokeWidth="1"
-          />
-          <line
-            x1={startX - 13.5}
-            y1={centerY - clampEarOffset - 6}
-            x2={startX - 13.5}
-            y2={centerY + clampEarOffset + 6}
-            stroke="#94a3b8"
-            strokeWidth="1.5"
-          />
+          {clampType === 'non_welded' ? (
+            <>
+              {/* Non-Welded Y-shackle side arms clamping onto pipe exterior */}
+              <path
+                d={`M ${startX + 10} ${centerY - pipeHeight / 2 - 2.5} L ${startX} ${centerY - pipeHeight / 2 - 2.5} Q ${startX - 8} ${centerY - clampEarOffset} ${startX - 18} ${centerY - clampEarOffset} L ${startX - 18} ${centerY - clampEarOffset + 4} Q ${startX - 7} ${centerY - clampEarOffset + 4} ${startX} ${centerY - pipeHeight / 2 + 1} L ${startX + 10} ${centerY - pipeHeight / 2 + 1} Z`}
+                fill="url(#goldSheenOverlay)"
+                stroke="#eab308"
+                strokeWidth="0.9"
+              />
+              <path
+                d={`M ${startX + 10} ${centerY + pipeHeight / 2 + 2.5} L ${startX} ${centerY + pipeHeight / 2 + 2.5} Q ${startX - 8} ${centerY + clampEarOffset} ${startX - 18} ${centerY + clampEarOffset} L ${startX - 18} ${centerY + clampEarOffset - 4} Q ${startX - 7} ${centerY + clampEarOffset - 4} ${startX} ${centerY + pipeHeight / 2 - 1} L ${startX + 10} ${centerY + pipeHeight / 2 - 1} Z`}
+                fill="url(#goldSheenOverlay)"
+                stroke="#eab308"
+                strokeWidth="0.9"
+              />
+              {/* Black grooved rubber bobbin spool held between shackle tips */}
+              <rect
+                x={startX - 17}
+                y={centerY - clampEarOffset + 4}
+                width="10"
+                height={Math.max(10, clampEarOffset * 2 - 8)}
+                rx="2"
+                fill="#0f172a"
+                stroke="#64748b"
+                strokeWidth="1"
+              />
+              {/* Upper bobbin bolt + cotter pin */}
+              <line
+                x1={startX - 12}
+                y1={centerY - clampEarOffset - 5}
+                x2={startX - 12}
+                y2={centerY + clampEarOffset + 5}
+                stroke="#eab308"
+                strokeWidth="1.6"
+              />
+              {/* Lower cross through-bolt securing yoke arms to pipe end */}
+              <line
+                x1={startX + 5}
+                y1={centerY - pipeHeight / 2 - 6}
+                x2={startX + 5}
+                y2={centerY + pipeHeight / 2 + 6}
+                stroke="#eab308"
+                strokeWidth="1.6"
+              />
+            </>
+          ) : (
+            <>
+              <rect
+                x={startX - 14}
+                y={clampY}
+                width="16"
+                height={clampHeight}
+                rx={clampType === 'special_type' ? 5 : 3}
+                fill="#1e293b"
+                stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                strokeWidth="2"
+              />
+              {clampType === 'welded_local' && (
+                <line
+                  x1={startX + 2}
+                  y1={centerY - pipeHeight / 2 - 1}
+                  x2={startX + 2}
+                  y2={centerY + pipeHeight / 2 + 1}
+                  stroke="#fb923c"
+                  strokeWidth="2.4"
+                  strokeDasharray="2.5 1.5"
+                />
+              )}
+              {clampType === 'special_type' && (
+                <rect
+                  x={startX - 11}
+                  y={clampY + 3}
+                  width="10"
+                  height={Math.max(8, clampHeight - 6)}
+                  rx="2"
+                  fill="none"
+                  stroke="#38bdf8"
+                  strokeWidth="1"
+                />
+              )}
+              {/* Clamp mounting flange ears & pinch bolt */}
+              <rect
+                x={startX - 16}
+                y={centerY - clampEarOffset - 4}
+                width="5"
+                height="8"
+                rx="1"
+                fill="#475569"
+                stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                strokeWidth="1"
+              />
+              <rect
+                x={startX - 16}
+                y={centerY + clampEarOffset - 4}
+                width="5"
+                height="8"
+                rx="1"
+                fill="#475569"
+                stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                strokeWidth="1"
+              />
+              <line
+                x1={startX - 13.5}
+                y1={centerY - clampEarOffset - 6}
+                x2={startX - 13.5}
+                y2={centerY + clampEarOffset + 6}
+                stroke="#94a3b8"
+                strokeWidth="1.5"
+              />
+            </>
+          )}
           {specs.topHoleCount > 0 && (
             <circle
-              cx={startX - 6}
+              cx={clampType === 'non_welded' ? startX + 5 : startX - 6}
               cy={centerY}
               r={holeRadius}
               fill="#0b1320"
-              stroke="#f59e0b"
+              stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
               strokeWidth="1.4"
             />
           )}
           {specs.hasSafetySlit && (
             <line
-              x1={startX + 4}
+              x1={startX + (clampType === 'non_welded' ? 12 : 4)}
               y1={centerY - 10}
-              x2={startX + 4}
+              x2={startX + (clampType === 'non_welded' ? 12 : 4)}
               y2={centerY + 10}
               stroke="#f59e0b"
               strokeWidth="1.2"
               strokeLinecap="round"
             />
           )}
-          {/* Clamp Size & Gauge Label */}
+          {/* Clamp Size, Type & Gauge Label */}
           <text
             x={startX - 6}
             y={clampY + clampHeight + 8}
             textAnchor="middle"
-            fill="#f59e0b"
-            fontSize="5.5"
+            fill={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+            fontSize="5.2"
             fontFamily="monospace"
             fontWeight="bold"
           >
-            {specs.clampSize || specs.diameterInches} ({specs.clampGauge ? specs.clampGauge.replace(' Gauge', 'G') : specs.gauge.replace(' Gauge', 'G')})
+            {clampTypeLabel} ({specs.clampSize || specs.diameterInches} · {specs.clampGauge ? specs.clampGauge.replace(' Gauge', 'G') : specs.gauge.replace(' Gauge', 'G')})
           </text>
         </g>
       ) : (
@@ -1091,61 +1271,107 @@ export const RodBlueprintSvgOverlay: React.FC<{
       {/* BOTTOM END: ATTACHED COUPLER CLAMP OR BARE TUBE */}
       {specs.hasBottomClamp ? (
         <g id="attached-bottom-clamp">
-          <rect
-            x={startX + pipeWidth - 2}
-            y={clampY}
-            width="18"
-            height={clampHeight}
-            rx="3"
-            fill="#1e293b"
-            stroke="#f59e0b"
-            strokeWidth="2"
-          />
-          <rect
-            x={startX + pipeWidth + 11}
-            y={centerY - clampEarOffset - 4}
-            width="5"
-            height="8"
-            rx="1"
-            fill="#475569"
-            stroke="#f59e0b"
-            strokeWidth="1"
-          />
-          <rect
-            x={startX + pipeWidth + 11}
-            y={centerY + clampEarOffset - 4}
-            width="5"
-            height="8"
-            rx="1"
-            fill="#475569"
-            stroke="#f59e0b"
-            strokeWidth="1"
-          />
-          <line
-            x1={startX + pipeWidth + 13.5}
-            y1={centerY - clampEarOffset - 6}
-            x2={startX + pipeWidth + 13.5}
-            y2={centerY + clampEarOffset + 6}
-            stroke="#94a3b8"
-            strokeWidth="1.5"
-          />
+          {clampType === 'non_welded' ? (
+            <>
+              <path
+                d={`M ${startX + pipeWidth - 10} ${centerY - pipeHeight / 2 - 2.5} L ${startX + pipeWidth} ${centerY - pipeHeight / 2 - 2.5} Q ${startX + pipeWidth + 8} ${centerY - clampEarOffset} ${startX + pipeWidth + 16} ${centerY - clampEarOffset} L ${startX + pipeWidth + 16} ${centerY - clampEarOffset + 4} Q ${startX + pipeWidth + 7} ${centerY - clampEarOffset + 4} ${startX + pipeWidth} ${centerY - pipeHeight / 2 + 1} L ${startX + pipeWidth - 10} ${centerY - pipeHeight / 2 + 1} Z`}
+                fill="url(#goldSheenOverlay)"
+                stroke="#eab308"
+                strokeWidth="0.9"
+              />
+              <path
+                d={`M ${startX + pipeWidth - 10} ${centerY + pipeHeight / 2 + 2.5} L ${startX + pipeWidth} ${centerY + pipeHeight / 2 + 2.5} Q ${startX + pipeWidth + 8} ${centerY + clampEarOffset} ${startX + pipeWidth + 16} ${centerY + clampEarOffset} L ${startX + pipeWidth + 16} ${centerY + clampEarOffset - 4} Q ${startX + pipeWidth + 7} ${centerY + clampEarOffset - 4} ${startX + pipeWidth} ${centerY + pipeHeight / 2 - 1} L ${startX + pipeWidth - 10} ${centerY + pipeHeight / 2 - 1} Z`}
+                fill="url(#goldSheenOverlay)"
+                stroke="#eab308"
+                strokeWidth="0.9"
+              />
+              <line
+                x1={startX + pipeWidth - 5}
+                y1={centerY - pipeHeight / 2 - 6}
+                x2={startX + pipeWidth - 5}
+                y2={centerY + pipeHeight / 2 + 6}
+                stroke="#eab308"
+                strokeWidth="1.6"
+              />
+              <line
+                x1={startX + pipeWidth + 12}
+                y1={centerY - clampEarOffset - 5}
+                x2={startX + pipeWidth + 12}
+                y2={centerY + clampEarOffset + 5}
+                stroke="#eab308"
+                strokeWidth="1.6"
+              />
+            </>
+          ) : (
+            <>
+              <rect
+                x={startX + pipeWidth - 2}
+                y={clampY}
+                width="18"
+                height={clampHeight}
+                rx={clampType === 'special_type' ? 5 : 3}
+                fill="#1e293b"
+                stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                strokeWidth="2"
+              />
+              {clampType === 'welded_local' && (
+                <line
+                  x1={startX + pipeWidth - 2}
+                  y1={centerY - pipeHeight / 2 - 1}
+                  x2={startX + pipeWidth - 2}
+                  y2={centerY + pipeHeight / 2 + 1}
+                  stroke="#fb923c"
+                  strokeWidth="2.4"
+                  strokeDasharray="2.5 1.5"
+                />
+              )}
+              <rect
+                x={startX + pipeWidth + 11}
+                y={centerY - clampEarOffset - 4}
+                width="5"
+                height="8"
+                rx="1"
+                fill="#475569"
+                stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                strokeWidth="1"
+              />
+              <rect
+                x={startX + pipeWidth + 11}
+                y={centerY + clampEarOffset - 4}
+                width="5"
+                height="8"
+                rx="1"
+                fill="#475569"
+                stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                strokeWidth="1"
+              />
+              <line
+                x1={startX + pipeWidth + 13.5}
+                y1={centerY - clampEarOffset - 6}
+                x2={startX + pipeWidth + 13.5}
+                y2={centerY + clampEarOffset + 6}
+                stroke="#94a3b8"
+                strokeWidth="1.5"
+              />
+            </>
+          )}
           {specs.bottomHoleCount >= 1 && (
             <circle
-              cx={startX + pipeWidth + 6}
+              cx={clampType === 'non_welded' ? startX + pipeWidth - 5 : startX + pipeWidth + 6}
               cy={specs.bottomHoleCount === 2 ? centerY - 5 : centerY}
               r={holeRadius}
               fill="#0b1320"
-              stroke="#f59e0b"
+              stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
               strokeWidth="1.4"
             />
           )}
           {specs.bottomHoleCount === 2 && (
             <circle
-              cx={startX + pipeWidth + 6}
-              cy={centerY + 5}
+              cx={clampType === 'non_welded' ? startX + pipeWidth + 12 : startX + pipeWidth + 6}
+              cy={clampType === 'non_welded' ? centerY : centerY + 5}
               r={holeRadius}
               fill="#0b1320"
-              stroke="#f59e0b"
+              stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
               strokeWidth="1.4"
             />
           )}
@@ -1154,12 +1380,12 @@ export const RodBlueprintSvgOverlay: React.FC<{
             x={startX + pipeWidth + 7}
             y={clampY + clampHeight + 8}
             textAnchor="middle"
-            fill="#f59e0b"
-            fontSize="5.5"
+            fill={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+            fontSize="5.2"
             fontFamily="monospace"
             fontWeight="bold"
           >
-            {specs.clampSize || specs.diameterInches} Coupler ({specs.clampGauge ? specs.clampGauge.replace(' Gauge', 'G') : specs.gauge.replace(' Gauge', 'G')})
+            {clampTypeLabel} · {specs.clampSize || specs.diameterInches}
           </text>
         </g>
       ) : (
@@ -1278,10 +1504,10 @@ export const RodBlueprintSvgOverlay: React.FC<{
             y="26"
             textAnchor="middle"
             fill="#94a3b8"
-            fontSize="8.5"
+            fontSize="8"
             fontFamily="monospace"
           >
-            M.S. STEEL • {specs.gauge} • HOLE Ø{specs.holeSizeMm}mm
+            M.S. STEEL • {specs.gauge} • {formatWeightKg(overlayUnitWeightKg)} • HOLE Ø{specs.holeSizeMm}mm
           </text>
         </>
       )}
@@ -1294,6 +1520,8 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
   isOpen,
   onClose,
   onSaveBlueprint,
+  onDeleteBlueprint,
+  hasSavedBlueprint = false,
   onAddToCart,
   language = 'en',
   companyName = 'Falcon Rod Maker'
@@ -1312,7 +1540,7 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
   const [pdfExported, setPdfExported] = useState(false);
 
   const PRESET_LENGTHS = [1, 3, 6, 9, 12, 18, 20, 24, 30, 36, 48, 60, 72, 96, 120, 144, 180, 240];
-  const GAUGE_OPTIONS = ['14 Gauge', '16 Gauge', '18 Gauge', '20 Gauge'];
+  const GAUGE_OPTIONS = ['14 Gauge', '16 Gauge', '18 Gauge', '20 Gauge', '22 Gauge'];
   const DIAMETER_OPTIONS = STANDARD_DIAMETER_OPTIONS;
   const CLAMP_GAUGE_OPTIONS = ['12 Gauge', '14 Gauge', '16 Gauge', '18 Gauge', '20 Gauge'];
   const HOLE_SIZE_OPTIONS = [6, 8, 10, 12];
@@ -1346,6 +1574,13 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
     setTimeout(() => setSaveSuccess(false), 2000);
   };
 
+  const unitWeightBreakdown = computeRodSpecsWeightKg(specs);
+  const hasManualWeightOverride =
+    specs.weightKgOverride !== undefined && Number(specs.weightKgOverride) > 0;
+  const effectiveUnitWeightKg = hasManualWeightOverride
+    ? Math.round(Number(specs.weightKgOverride) * 100) / 100
+    : unitWeightBreakdown.totalWeightKg;
+
   const handleAddToCart = () => {
     if (onAddToCart) {
       onAddToCart(
@@ -1353,6 +1588,7 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
           ...product,
           size: `${specs.lengthInches}"`,
           gauge: specs.gauge,
+          weight: formatWeightKg(effectiveUnitWeightKg),
           blueprintSpecs: specs
         },
         specs.finishColor,
@@ -1419,8 +1655,9 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                 <span className="px-2 py-0.5 rounded bg-black/40 border border-white/10 text-[10px]">
                   OD: {specs.diameterInches} ({formatDiameterMm(specs.diameterInches)}mm)
                 </span>
-                <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
-                  {specs.gauge}
+                <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-bold tabular-nums">
+                  {specs.gauge} · {formatWeightKg(effectiveUnitWeightKg)}
+                  {hasManualWeightOverride ? ' (Manual)' : ''}
                 </span>
                 <button
                   type="button"
@@ -1468,12 +1705,12 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                     : 'text-sky-300'
                 }`}>
                   {specs.hasTopClamp && specs.hasBottomClamp
-                    ? 'Dual Clamps (Shackle + Coupler)'
+                    ? `Dual Clamps · ${formatClampTypeLabel(specs.clampStyle)}`
                     : !specs.hasTopClamp && !specs.hasBottomClamp
                     ? 'Without Clamps (Bare Tube)'
                     : specs.hasTopClamp
-                    ? 'Top Clamp Only'
-                    : 'Bottom Clamp Only'}
+                    ? `Top Only · ${formatClampTypeLabel(specs.clampStyle)}`
+                    : `Bottom Only · ${formatClampTypeLabel(specs.clampStyle)}`}
                 </span>
               </div>
 
@@ -1483,7 +1720,7 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
             </div>
 
             {/* Spec Footnote Summary */}
-            <div className="mt-3 p-3 rounded-xl bg-[var(--panel-raised)]/60 border border-[var(--steel-line)] grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs font-mono">
+            <div className="mt-3 p-3 rounded-xl bg-[var(--panel-raised)]/60 border border-[var(--steel-line)] grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs font-mono">
               <div>
                 <span className="text-[10px] text-[var(--text-dim)] uppercase block">Type</span>
                 <span className="font-bold text-[var(--text)] capitalize">{specs.rodType}</span>
@@ -1491,6 +1728,38 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
               <div>
                 <span className="text-[10px] text-[var(--text-dim)] uppercase block">Pipe Gauge</span>
                 <span className="font-bold text-amber-400">{specs.gauge}</span>
+              </div>
+              <div>
+                <div className="flex items-center justify-center gap-1">
+                  <span className="text-[10px] text-[var(--text-dim)] uppercase">Unit Wt (kg)</span>
+                  {hasManualWeightOverride && (
+                    <button
+                      type="button"
+                      onClick={() => setSpecs(prev => ({ ...prev, weightKgOverride: undefined }))}
+                      className="text-[9px] text-sky-400 hover:underline cursor-pointer"
+                      title={`Reset to calculated CAD weight (${unitWeightBreakdown.totalWeightKg.toFixed(2)} kg)`}
+                    >
+                      Auto
+                    </button>
+                  )}
+                </div>
+                <div className="mt-0.5 flex items-center justify-center gap-1">
+                  <input
+                    type="number"
+                    min="0.05"
+                    step="0.01"
+                    value={effectiveUnitWeightKg}
+                    onChange={e => {
+                      const val = parseFloat(e.target.value);
+                      if (Number.isFinite(val) && val > 0) {
+                        setSpecs(prev => ({ ...prev, weightKgOverride: Math.round(val * 100) / 100 }));
+                      }
+                    }}
+                    className="w-16 px-1.5 py-0.5 rounded bg-[var(--panel)] border border-[var(--steel-line)] text-center font-bold text-emerald-400 tabular-nums focus:outline-none focus:border-amber-400"
+                    title="Adjust actual net kg weight per piece"
+                  />
+                  <span className="text-[10px] text-emerald-400 font-bold">kg</span>
+                </div>
               </div>
               <div>
                 <span className="text-[10px] text-[var(--text-dim)] uppercase block">Outer Dia</span>
@@ -1869,6 +2138,71 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {/* 3 Clamp Types Selector (Welded Local / Non Welded / Special Type) */}
+                  {(specs.hasTopClamp || specs.hasBottomClamp) && (
+                    <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2.5">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <div>
+                          <label className="text-xs font-mono font-bold uppercase text-[var(--text)] block">
+                            Clamp Type (3 Factory Styles)
+                          </label>
+                          <span className="text-[11px] text-[var(--text-dim)]">
+                            Select how shackle &amp; motor coupler clamps mount onto the pipe
+                          </span>
+                        </div>
+                        <span className="px-2.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-mono font-bold">
+                          {formatClampTypeLabel(specs.clampStyle)}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {[
+                          {
+                            id: 'welded_local' as const,
+                            label: 'Welded Local',
+                            desc: 'Sleeve arc/spot welded to pipe'
+                          },
+                          {
+                            id: 'non_welded' as const,
+                            label: 'Non Welded',
+                            desc: 'Y-arm shackle + rubber bobbin + bolts'
+                          },
+                          {
+                            id: 'special_type' as const,
+                            label: 'Special Type',
+                            desc: 'Heavy / reinforced custom flange'
+                          }
+                        ].map(ct => {
+                          const isSelected = normalizeClampType(specs.clampStyle) === ct.id;
+                          return (
+                            <button
+                              key={ct.id}
+                              type="button"
+                              onClick={() => setSpecs(prev => ({ ...prev, clampStyle: ct.id }))}
+                              className={`p-2.5 rounded-xl border text-left font-mono transition cursor-pointer flex items-center justify-between gap-2 ${
+                                isSelected
+                                  ? 'bg-amber-400 text-black font-bold border-amber-400 shadow-xs'
+                                  : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-white'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <span className="block text-xs font-bold">{ct.label}</span>
+                                <span
+                                  className={`block text-[10px] font-normal ${
+                                    isSelected ? 'text-black/75' : 'text-zinc-500'
+                                  }`}
+                                >
+                                  {ct.desc}
+                                </span>
+                              </div>
+                              {isSelected && <Check size={14} className="shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Individual Clamp Switches */}
                   <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-3">
@@ -2280,13 +2614,13 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                     <label className="text-xs font-mono font-bold uppercase text-[var(--text-dim)] block mb-1.5">
                       Pipe Wall Thickness (Gauge)
                     </label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                       {GAUGE_OPTIONS.map(g => (
                         <button
                           key={g}
                           type="button"
-                          onClick={() => setSpecs(prev => ({ ...prev, gauge: g }))}
-                          className={`p-2 rounded-lg border text-xs font-mono text-center transition ${
+                          onClick={() => setSpecs(prev => ({ ...prev, gauge: g, weightKgOverride: undefined }))}
+                          className={`p-2 rounded-lg border text-xs font-mono text-center transition cursor-pointer ${
                             specs.gauge === g
                               ? 'bg-amber-400 text-black font-bold border-amber-400'
                               : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-white'
@@ -2295,6 +2629,53 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
                           {g}
                         </button>
                       ))}
+                    </div>
+                  </div>
+
+                  {/* Manual Scale Weight (kg) Override */}
+                  <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2.5 text-xs font-mono">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <span className="font-bold uppercase text-[var(--text)] block">
+                          Net Unit Weight Adjustment (kg / pc)
+                        </span>
+                        <span className="text-[11px] text-[var(--text-dim)] tabular-nums">
+                          Auto CAD estimate: {unitWeightBreakdown.totalWeightKg.toFixed(2)} kg (Pipe {unitWeightBreakdown.pipeWeightKg.toFixed(2)} kg + Fittings {unitWeightBreakdown.fittingsWeightKg.toFixed(2)} kg)
+                        </span>
+                      </div>
+                      {hasManualWeightOverride && (
+                        <button
+                          type="button"
+                          onClick={() => setSpecs(prev => ({ ...prev, weightKgOverride: undefined }))}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] hover:border-amber-400 text-sky-300 text-[11px] font-bold cursor-pointer"
+                        >
+                          <RotateCcw size={12} />
+                          <span>Reset Auto ({unitWeightBreakdown.totalWeightKg.toFixed(2)} kg)</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex items-center gap-1.5 bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5">
+                        <span className="text-[var(--text-dim)] text-[11px]">Custom Scale kg:</span>
+                        <input
+                          type="number"
+                          min="0.05"
+                          step="0.01"
+                          value={effectiveUnitWeightKg}
+                          onChange={e => {
+                            const val = parseFloat(e.target.value);
+                            if (Number.isFinite(val) && val > 0) {
+                              setSpecs(prev => ({ ...prev, weightKgOverride: Math.round(val * 100) / 100 }));
+                            }
+                          }}
+                          className="w-24 bg-transparent text-right font-bold text-emerald-400 tabular-nums focus:outline-none"
+                        />
+                        <span className="text-emerald-400 font-bold">kg</span>
+                      </div>
+                      <span className="text-[11px] text-[var(--text-dim)] tabular-nums">
+                        ({Math.round(effectiveUnitWeightKg * 1000)} g · ~{(1 / Math.max(0.05, effectiveUnitWeightKg)).toFixed(1)} pcs/kg)
+                      </span>
                     </div>
                   </div>
 
@@ -2581,13 +2962,26 @@ export const DesignBlueprintStudio: React.FC<DesignBlueprintStudioProps> = ({
 
             {/* Bottom Modal Actions */}
             <div className="p-4 border-t border-[var(--steel-line)] bg-[var(--panel-raised)] flex items-center justify-between gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3 py-2 rounded-xl border border-[var(--steel-line)] text-xs font-mono text-[var(--text-dim)] hover:text-white transition"
-              >
-                Close
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-3 py-2 rounded-xl border border-[var(--steel-line)] text-xs font-mono text-[var(--text-dim)] hover:text-white transition cursor-pointer"
+                >
+                  Close
+                </button>
+                {onDeleteBlueprint && (hasSavedBlueprint || Boolean(product.blueprintSpecs) || Boolean(product.imageUrl)) && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteBlueprint(product)}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-500/15 border border-red-500/40 text-red-300 hover:bg-red-500 hover:text-white text-xs font-mono font-bold transition cursor-pointer"
+                    title="Delete custom CAD blueprint or attached photo"
+                  >
+                    <Trash2 size={13} />
+                    <span>Delete</span>
+                  </button>
+                )}
+              </div>
 
               <div className="flex items-center gap-2 flex-wrap">
                 <button

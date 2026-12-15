@@ -11,7 +11,8 @@ import {
   UploadCloud,
   CheckCircle2,
   X,
-  MessageCircle
+  MessageCircle,
+  MessageSquare
 } from 'lucide-react';
 import {
   AppState,
@@ -51,6 +52,7 @@ import {
   getMonthlyScheduleStatus
 } from './utils/investmentMath';
 import { shareOrderOnWhatsApp } from './utils/whatsappShare';
+import { shareOrderViaSms } from './utils/smsShare';
 import {
   hapticAddToCart,
   hapticTransactionComplete,
@@ -101,6 +103,7 @@ import { MultiTerminalSyncInfoModal } from './components/MultiTerminalSyncInfoMo
 import { WorkspaceSyncModal } from './components/WorkspaceSyncModal';
 import { UnifiedGateReceiptsModal } from './components/UnifiedGateReceiptsModal';
 import { ExportCustomizerModal } from './components/ExportCustomizerModal';
+import { MonthlyTaxGstExportModal } from './components/MonthlyTaxGstExportModal';
 import { ExportTablePayload } from './types';
 import { subscribeToExportModal } from './utils/exportSettingsHelper';
 import { warmFalconLogoPdfDataUrl } from './utils/logoData';
@@ -459,6 +462,7 @@ export const App: React.FC = () => {
   // Document Export Studio Modal (PDF & JPG with Full Customization)
   const [globalExportPayload, setGlobalExportPayload] = useState<ExportTablePayload | null>(null);
   const [isGlobalExportOpen, setIsGlobalExportOpen] = useState(false);
+  const [isTaxGstModalOpen, setIsTaxGstModalOpen] = useState(false);
 
   useEffect(() => {
     const unsubscribe = subscribeToExportModal(payload => {
@@ -4207,6 +4211,7 @@ export const App: React.FC = () => {
                 setSettingsInitialTab('quick_actions');
                 setActiveView('settings');
               }}
+              onOpenTaxReportModal={() => setIsTaxGstModalOpen(true)}
             />
           )}
 
@@ -4297,6 +4302,7 @@ export const App: React.FC = () => {
               onNilOrder={handleNilOrder}
               onDeleteTransaction={handleDeleteTransaction}
               onBookNewOrder={() => setActiveView('products')}
+              onOpenTaxReportModal={() => setIsTaxGstModalOpen(true)}
             />
           )}
 
@@ -4480,6 +4486,7 @@ export const App: React.FC = () => {
               onBulkDeleteExpenses={handleBulkDeleteExpenses}
               onUpdateExpense={handleUpdateExpense}
               onAddCategory={handleAddCategory}
+              onOpenTaxReportModal={() => setIsTaxGstModalOpen(true)}
             />
           )}
 
@@ -4561,6 +4568,8 @@ export const App: React.FC = () => {
               onAddToCart={handleAddToCart}
               onNavigateToPos={() => setActiveView('products')}
               onSaveProduct={handleSaveProduct}
+              onDeleteProduct={handleDeleteProduct}
+              onOpenTaxReportModal={() => setIsTaxGstModalOpen(true)}
             />
           )}
 
@@ -4996,6 +5005,24 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                hapticTap();
+                shareOrderViaSms({
+                  transaction: orderSuccessToast.txn,
+                  customerPayments: state.customerPayments,
+                  companyName: state.companyName,
+                  factories: state.factories,
+                  variant: 'order'
+                });
+              }}
+              className="flex-1 py-1.5 px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500 border border-sky-500/45 text-sky-700 dark:text-sky-300 hover:text-black font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+              title="Send short order & remaining balance summary via cellular SMS"
+            >
+              <MessageSquare size={13} />
+              <span>SMS</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setGlobalUploadGatePassTxn(orderSuccessToast.txn);
                 setOrderSuccessToast(null);
               }}
@@ -5030,6 +5057,25 @@ export const App: React.FC = () => {
           onConfirmUpload={(id, gatePass) => {
             handleAttachGatePass(id, gatePass);
             setGlobalUploadGatePassTxn(null);
+          }}
+        />
+      )}
+      {/* Monthly Tax & GST Accounting Summary Exporter Modal */}
+      {isTaxGstModalOpen && (
+        <MonthlyTaxGstExportModal
+          isOpen={isTaxGstModalOpen}
+          onClose={() => setIsTaxGstModalOpen(false)}
+          state={state}
+          onUpdateTaxRegistration={(ntn, salesTaxReg) => {
+            setState(prev => {
+              const next = { ...prev, ntn, salesTaxReg };
+              try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+                localStorage.setItem('falcon_erp_state_version', String(Date.now()));
+              } catch (e) {}
+              pushStateImmediately(next);
+              return next;
+            });
           }}
         />
       )}

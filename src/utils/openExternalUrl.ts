@@ -41,7 +41,7 @@ export function toDirectWhatsAppScheme(rawUrl: string): string {
  */
 export async function openExternalUrl(
   url: string | null | undefined,
-  targetApp?: 'sheets' | 'drive' | 'whatsapp' | 'auto'
+  targetApp?: 'sheets' | 'drive' | 'whatsapp' | 'sms' | 'auto'
 ): Promise<void> {
   if (!url) return;
 
@@ -51,12 +51,18 @@ export async function openExternalUrl(
     url.includes('api.whatsapp.com') ||
     url.includes('wa.me');
 
+  const isSms = targetApp === 'sms' || url.startsWith('sms:');
+
   const resolvedApp: 'sheets' | 'drive' | 'whatsapp' | 'auto' =
-    targetApp || (
-      url.includes('docs.google.com/spreadsheets') ? 'sheets' :
-      url.includes('drive.google.com') ? 'drive' :
-      isWhatsApp ? 'whatsapp' : 'auto'
-    );
+    targetApp && targetApp !== 'sms'
+      ? targetApp
+      : url.includes('docs.google.com/spreadsheets')
+      ? 'sheets'
+      : url.includes('drive.google.com')
+      ? 'drive'
+      : isWhatsApp
+      ? 'whatsapp'
+      : 'auto';
 
   const effectiveUrl = isWhatsApp ? toDirectWhatsAppScheme(url) : url;
 
@@ -65,8 +71,8 @@ export async function openExternalUrl(
       await NativeAppOpener.openApp({ url: effectiveUrl, targetApp: resolvedApp });
       return;
     } catch (pluginErr) {
-      console.warn('[openExternalUrl] NativeAppOpener error, attempting Browser.open:', pluginErr);
-      if (!isWhatsApp) {
+      console.warn('[openExternalUrl] NativeAppOpener error, attempting fallback:', pluginErr);
+      if (!isWhatsApp && !isSms) {
         try {
           await Browser.open({ url: effectiveUrl, windowName: '_system' });
           return;
@@ -78,9 +84,9 @@ export async function openExternalUrl(
   }
 
   if (typeof window !== 'undefined') {
-    if (isWhatsApp) {
-      // In mobile web/PWA and WebView, direct whatsapp:// scheme opens the native WhatsApp app directly
-      // without opening an intermediate web page, chooser, or empty window!
+    if (isWhatsApp || isSms) {
+      // Direct whatsapp:// or sms: scheme opens the native messaging app directly
+      // without opening an intermediate web page, chooser, or empty browser tab.
       try {
         window.location.href = effectiveUrl;
         return;

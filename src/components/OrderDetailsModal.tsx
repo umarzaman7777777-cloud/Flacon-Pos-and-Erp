@@ -20,6 +20,7 @@ import {
   Ban,
   PenTool,
   MessageCircle,
+  MessageSquare,
   Phone,
 } from 'lucide-react';
 import { Transaction, AppLanguage, CustomerPayment, Factory } from '../types';
@@ -38,6 +39,7 @@ import {
   resolveOrderClientContact,
   formatOrderWhatsAppMessage
 } from '../utils/whatsappShare';
+import { shareOrderViaSms } from '../utils/smsShare';
 import { hapticTap } from '../utils/haptics';
 
 interface OrderDetailsModalProps {
@@ -72,6 +74,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const [isExportingJpg, setIsExportingJpg] = useState(false);
   const [copiedSlip, setCopiedSlip] = useState(false);
   const [whatsappShared, setWhatsappShared] = useState(false);
+  const [smsShared, setSmsShared] = useState(false);
   const [confirmingNil, setConfirmingNil] = useState(false);
   const [printLogs, setPrintLogs] = useState<ThermalPrintLogEntry[]>(() => getPrintLogs());
 
@@ -80,6 +83,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   useEffect(() => {
     setCopiedSlip(false);
     setWhatsappShared(false);
+    setSmsShared(false);
     setConfirmingNil(false);
   }, [transaction?.id]);
 
@@ -161,6 +165,23 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     }
   };
 
+  const handleShareSms = async () => {
+    hapticTap();
+    try {
+      await shareOrderViaSms({
+        transaction,
+        customerPayments,
+        companyName,
+        factories,
+        variant: 'order'
+      });
+      setSmsShared(true);
+      setTimeout(() => setSmsShared(false), 2500);
+    } catch (err) {
+      console.warn('SMS share error:', err);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-5 backdrop-blur-xs font-mono overflow-y-auto">
       <div className="relative w-full max-w-3xl overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl flex flex-col max-h-[94vh] overflow-hidden my-auto animate-in fade-in duration-150">
@@ -233,6 +254,23 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             >
               {whatsappShared ? <Check size={13} strokeWidth={2.5} /> : <MessageCircle size={13} />}
               <span>{whatsappShared ? 'WhatsApp Sent' : 'WhatsApp'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleShareSms}
+              className={`whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                smsShared
+                  ? 'bg-sky-500 border-sky-400 text-black'
+                  : 'bg-sky-500/15 border-sky-500/45 text-sky-700 dark:text-sky-300 hover:bg-sky-500 hover:text-black'
+              }`}
+              title={
+                clientContact.phoneDigits
+                  ? `Send short order & balance summary via cellular SMS to ${clientContact.rawContact}`
+                  : 'Send short order & balance summary via cellular SMS'
+              }
+            >
+              {smsShared ? <Check size={13} strokeWidth={2.5} /> : <MessageSquare size={13} />}
+              <span>{smsShared ? 'SMS Opened' : 'SMS'}</span>
             </button>
             <button
               type="button"

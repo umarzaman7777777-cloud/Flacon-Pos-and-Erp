@@ -41,7 +41,8 @@ import {
   X,
   Check,
   Factory as FactoryIcon,
-  Landmark
+  Landmark,
+  Calculator
 } from 'lucide-react';
 import {
   AppState,
@@ -70,6 +71,7 @@ interface OverviewViewProps {
   onUpdateState?: (newState: AppState) => void;
   onLogReturn?: (entry: Omit<ProductReturn, 'id' | 'status'>) => boolean | void;
   onConfigureQuickActions?: () => void;
+  onOpenTaxReportModal?: () => void;
 }
 
 export type DateRangePreset =
@@ -134,7 +136,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onOpenCustomerLedger,
   onUpdateState,
   onLogReturn,
-  onConfigureQuickActions
+  onConfigureQuickActions,
+  onOpenTaxReportModal
 }) => {
   const [calendarExpanded, setCalendarExpanded] = useState(false);
   const [selectedCalendarDay, setSelectedCalendarDay] = useState<number>(() => new Date().getDate());
@@ -1333,6 +1336,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <Landmark size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>Investments</span>
           </button>
+          {onOpenTaxReportModal && (
+            <button
+              type="button"
+              onClick={onOpenTaxReportModal}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-xs font-bold text-amber-700 dark:text-amber-300 transition cursor-pointer whitespace-nowrap shrink-0"
+              title="Open Monthly Tax & GST Accounting Summary Report Exporter"
+            >
+              <Calculator size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>Tax & GST</span>
+            </button>
+          )}
         </div>
       </div>
 

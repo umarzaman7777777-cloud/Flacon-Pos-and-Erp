@@ -15,7 +15,8 @@ import {
   Layers,
   CheckSquare,
   Square,
-  RotateCcw
+  RotateCcw,
+  Calculator
 } from 'lucide-react';
 import { Expense, AppLanguage, LedgerColumnConfig, ExportDocumentConfig } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
@@ -39,6 +40,7 @@ interface ExpensesViewProps {
   onBulkDeleteExpenses?: (ids: string[]) => void;
   onUpdateExpense?: (id: string, updatedData: any) => void;
   onAddCategory: (category: string) => void;
+  onOpenTaxReportModal?: () => void;
 }
 
 type DateWindow = 'all' | 'today' | '7d' | '30d' | 'month';
@@ -107,7 +109,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   onDeleteExpense,
   onBulkDeleteExpenses,
   onUpdateExpense,
-  onAddCategory
+  onAddCategory,
+  onOpenTaxReportModal
 }) => {
   const [desc, setDesc] = useState('');
   const [amount, setAmount] = useState('');
@@ -516,6 +519,17 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
             <ImageIcon size={13} />
             <span>JPG</span>
           </button>
+          {onOpenTaxReportModal && (
+            <button
+              type="button"
+              onClick={onOpenTaxReportModal}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-black transition cursor-pointer whitespace-nowrap shrink-0"
+              title="Generate Monthly Tax & GST Accounting Summary Report"
+            >
+              <Calculator size={13} />
+              <span>Tax & GST</span>
+            </button>
+          )}
         </div>
       </div>
 

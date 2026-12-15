@@ -1532,7 +1532,7 @@ export async function exportBlueprintJPG(options: {
   ctx.fillStyle = '#94a3b8';
   ctx.font = '12px monospace';
   ctx.fillText(
-    `DWG NO: FRM-ROD-${rodLengthInches}-CAD · GAUGE: ${gauge} · COLOR: ${color.toUpperCase()} · SCALE: N.T.S. · REV: 02`,
+    `DWG NO: FRM-ROD-${rodLengthInches}-CAD · GAUGE: ${gauge} · WEIGHT: ${weightKg.toFixed(2)} KG · COLOR: ${color.toUpperCase()}`,
     margin + 115,
     margin + 80
   );
@@ -1918,14 +1918,15 @@ export async function exportBlueprintJPG(options: {
   ctx.font = 'bold 14px monospace';
   ctx.fillText('OFFICIAL BILL OF MATERIALS & SPEC SHEET', tblX + 16, tblY + 26);
 
+  const ratePerKg = weightKg > 0 ? Math.round(price / weightKg) : 0;
   const bom = [
     { key: 'PART NAME', val: `${rodLengthInches}" Precision Tubular Fan Down Rod` },
     { key: 'APPLICATION', val: 'Ceiling Fan Suspension Assembly' },
     { key: 'MATERIAL', val: 'Cold-Rolled Mild Steel (M.S.) Tubing' },
-    { key: 'PIPE GAUGE', val: gauge },
+    { key: 'PIPE GAUGE & WT', val: `${gauge} · ${weightKg.toFixed(2)} kg / pc` },
     { key: 'COLOR & FINISH', val: `${color} Powder Coating` },
-    { key: 'NET UNIT WEIGHT', val: `${weightKg} kg` },
-    { key: 'WHOLESALE RATE', val: `Rs ${fmt(price)} / Piece` },
+    { key: 'NET UNIT WEIGHT', val: `${weightKg.toFixed(2)} kg (${Math.round(weightKg * 1000)} g)` },
+    { key: 'WHOLESALE RATE', val: `${fmt(price)} / pc (~${fmt(ratePerKg)} / kg)` },
     { key: 'MANUFACTURER', val: 'Falcon Rod Maker (Pvt) Ltd, Gujrat' }
   ];
 

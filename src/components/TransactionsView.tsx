@@ -62,7 +62,8 @@ import {
   ArrowUpDown,
   Building,
   QrCode,
-  MessageCircle
+  MessageCircle,
+  MessageSquare
 } from 'lucide-react';
 import {
   Transaction,
@@ -102,6 +103,7 @@ import {
   resolveEffectiveBatchId
 } from '../utils/batchProfitability';
 import { shareOrderOnWhatsApp, resolveOrderClientContact } from '../utils/whatsappShare';
+import { shareOrderViaSms } from '../utils/smsShare';
 import { hapticTap } from '../utils/haptics';
 
 interface TransactionsViewProps {
@@ -121,6 +123,7 @@ interface TransactionsViewProps {
   onNilOrder: (id: string) => void;
   onDeleteTransaction: (id: string) => void;
   onBookNewOrder?: () => void;
+  onOpenTaxReportModal?: () => void;
 }
 
 type BatchPriorityLevel = 'urgent' | 'normal' | 'backlog';
@@ -170,7 +173,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   onAttachGatePass,
   onNilOrder,
   onDeleteTransaction,
-  onBookNewOrder
+  onBookNewOrder,
+  onOpenTaxReportModal
 }) => {
   const [activeMainTab, setActiveMainTab] = useState<'orders' | 'batch_history'>('orders');
   const [selectedBatchId, setSelectedBatchId] = useState<string>('');
@@ -211,6 +215,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const [exportingJpgId, setExportingJpgId] = useState<string | null>(null);
   const [bulkExportSuccess, setBulkExportSuccess] = useState(false);
   const [whatsappSentId, setWhatsappSentId] = useState<string | null>(null);
+  const [smsSentId, setSmsSentId] = useState<string | null>(null);
 
   const handleShareWhatsAppOrder = async (
     txn: Transaction,
@@ -231,6 +236,28 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
       }, 2200);
     } catch (err) {
       console.warn('WhatsApp share error:', err);
+    }
+  };
+
+  const handleShareSmsOrder = async (
+    txn: Transaction,
+    variant: 'order' | 'invoice' = 'order'
+  ) => {
+    hapticTap();
+    try {
+      await shareOrderViaSms({
+        transaction: txn,
+        customerPayments,
+        companyName,
+        factories,
+        variant
+      });
+      setSmsSentId(txn.id);
+      setTimeout(() => {
+        setSmsSentId(prev => (prev === txn.id ? null : prev));
+      }, 2200);
+    } catch (err) {
+      console.warn('SMS share error:', err);
     }
   };
 
@@ -1914,6 +1941,18 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             <ImageIcon size={13} />
             <span>JPG</span>
           </button>
+
+          {onOpenTaxReportModal && (
+            <button
+              type="button"
+              onClick={onOpenTaxReportModal}
+              className="whitespace-nowrap shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/45 text-xs font-bold text-amber-700 dark:text-amber-300 hover:bg-amber-500 hover:text-black transition cursor-pointer shadow-xs"
+              title="Generate Monthly Tax & GST Accounting Summary Report (CSV, PDF, JPG)"
+            >
+              <Calculator size={13} />
+              <span>Tax & GST Report</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -3007,6 +3046,27 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                                 type="button"
                                 onClick={e => {
                                   e.stopPropagation();
+                                  handleShareSmsOrder(txn, 'order');
+                                }}
+                                className={`p-1 transition cursor-pointer ${
+                                  smsSentId === txn.id
+                                    ? 'bg-sky-500 text-black'
+                                    : 'text-sky-600 dark:text-sky-400 hover:bg-sky-500 hover:text-black'
+                                }`}
+                                title={(() => {
+                                  const contact = resolveOrderClientContact(txn, factories);
+                                  return contact.phoneDigits
+                                    ? `Send short order & balance SMS to ${contact.rawContact}`
+                                    : 'Send short order & balance SMS';
+                                })()}
+                                aria-label={`Send Order #${txn.id} via SMS`}
+                              >
+                                {smsSentId === txn.id ? <Check size={11} strokeWidth={2.5} /> : <MessageSquare size={11} />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
                                   setSelectedPdfTxn(txn);
                                 }}
                                 className="p-1 hover:bg-[var(--panel)] text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
@@ -3602,6 +3662,29 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                     >
                       {whatsappSentId === txn.id ? <Check size={12} strokeWidth={2.5} /> : <MessageCircle size={12} />}
                       <span>{whatsappSentId === txn.id ? 'Sent' : 'WhatsApp'}</span>
+                    </button>
+
+                    {/* Direct Cellular SMS Button */}
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        handleShareSmsOrder(txn, 'order');
+                      }}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-bold text-[10px] uppercase transition cursor-pointer whitespace-nowrap shrink-0 ${
+                        smsSentId === txn.id
+                          ? 'bg-sky-500 border-sky-400 text-black'
+                          : 'bg-sky-500/15 border-sky-500/45 text-sky-700 dark:text-sky-300 hover:bg-sky-500 hover:text-black'
+                      }`}
+                      title={(() => {
+                        const contact = resolveOrderClientContact(txn, factories);
+                        return contact.phoneDigits
+                          ? `Send short order & balance summary on SMS (${contact.rawContact})`
+                          : 'Send short order & balance summary on SMS';
+                      })()}
+                    >
+                      {smsSentId === txn.id ? <Check size={12} strokeWidth={2.5} /> : <MessageSquare size={12} />}
+                      <span>{smsSentId === txn.id ? 'Opened' : 'SMS'}</span>
                     </button>
 
                     {/* Docs Group */}
@@ -4649,6 +4732,19 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                             >
                               {whatsappSentId === txn.id ? <Check size={11} strokeWidth={2.5} /> : <MessageCircle size={11} />}
                               <span>{whatsappSentId === txn.id ? 'Sent' : 'WhatsApp'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleShareSmsOrder(txn, 'order')}
+                              className={`flex items-center gap-1 px-2.5 py-1 rounded border text-[10px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                                smsSentId === txn.id
+                                  ? 'bg-sky-500 border-sky-400 text-black'
+                                  : 'bg-sky-500/15 hover:bg-sky-500 hover:text-black border-sky-500/40 text-sky-700 dark:text-sky-300'
+                              }`}
+                              title="Send short order & remaining balance summary via cellular SMS"
+                            >
+                              {smsSentId === txn.id ? <Check size={11} strokeWidth={2.5} /> : <MessageSquare size={11} />}
+                              <span>{smsSentId === txn.id ? 'Opened' : 'SMS'}</span>
                             </button>
                             <button
                               type="button"

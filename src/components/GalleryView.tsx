@@ -42,16 +42,26 @@ import {
   Table2,
   Copy,
   Calendar,
-  Database
+  Database,
+  Calculator,
+  RotateCcw,
+  Box
 } from 'lucide-react';
 import { Product, AppLanguage, RecipeItem, ExportedItem, RodBlueprintSpecs } from '../types';
 import { DesignBlueprintStudio, RodBlueprintSvgOverlay } from './DesignBlueprintStudio';
+import { Rod3DViewer } from './Rod3DViewer';
 import { TRANSLATIONS } from '../utils/i18n';
 import {
   fmt,
   parseDiameterToInches,
   formatDiameterMm,
   STANDARD_DIAMETER_OPTIONS,
+  computeRodSpecsWeightKg,
+  resolveProductWeightKg,
+  formatWeightKg,
+  getGaugeWallMm,
+  normalizeClampType,
+  formatClampTypeLabel,
   downloadCSV,
   exportTablePDF,
   downloadJSON
@@ -79,10 +89,21 @@ interface GalleryViewProps {
   onAddToCart: (product: Product, color?: string, size?: string, initialQty?: number) => void;
   onNavigateToPos?: () => void;
   onSaveProduct?: (product: Product) => void;
+  onDeleteProduct?: (id: number) => void;
+  onOpenTaxReportModal?: () => void;
 }
 
-type GallerySortKey = 'name' | 'price_asc' | 'price_desc' | 'length_asc' | 'length_desc';
+type GallerySortKey =
+  | 'name'
+  | 'price_asc'
+  | 'price_desc'
+  | 'weight_asc'
+  | 'weight_desc'
+  | 'rate_per_kg_asc'
+  | 'length_asc'
+  | 'length_desc';
 type GalleryFinishFilter = 'all' | 'painted' | 'raw';
+type GalleryWeightBand = 'all' | 'light' | 'medium' | 'heavy';
 type ExportSortKey = 'newest' | 'oldest' | 'amount_desc' | 'title';
 
 const CATALOG_COLOR_CHOICES = [
@@ -97,6 +118,7 @@ const CATALOG_COLOR_CHOICES = [
 ];
 
 const CATALOG_SIZE_CHOICES = ['12 inch', '18 inch', '20 inch', '24 inch', '30 inch', '36 inch', '48 inch', '60 inch'];
+const CATALOG_GAUGE_CHOICES = ['14 Gauge', '16 Gauge', '18 Gauge', '20 Gauge', '22 Gauge'];
 
 function isRawFinish(color?: string): boolean {
   if (!color) return true;
@@ -214,6 +236,9 @@ const FanRodWireframe: React.FC<{
   colorName?: string;
   isInspecting?: boolean;
   wireGauge?: string;
+  weightKg?: number;
+  imageUrl?: string;
+  showPhoto?: boolean;
   specs?: RodBlueprintSpecs;
   clampSize?: string;
   clampGauge?: string;
@@ -226,6 +251,9 @@ const FanRodWireframe: React.FC<{
   colorName: propColorName,
   isInspecting = false,
   wireGauge: propWireGauge,
+  weightKg: propWeightKg,
+  imageUrl,
+  showPhoto = false,
   specs,
   clampSize: propClampSize,
   clampGauge: propClampGauge,
@@ -244,12 +272,35 @@ const FanRodWireframe: React.FC<{
   const threadStandard = specs?.threadStandard ?? propThreadStandard ?? 'BSPT';
   const hasTopClamp = specs ? specs.hasTopClamp : propHasTopClamp !== undefined ? propHasTopClamp : true;
   const hasBottomClamp = specs ? specs.hasBottomClamp : propHasBottomClamp !== undefined ? propHasBottomClamp : true;
+  const clampType = normalizeClampType(specs?.clampStyle);
+  const clampTypeLabel = formatClampTypeLabel(specs?.clampStyle);
   const holeSizeMm = specs?.holeSizeMm ?? 8;
   const topHoleCount = specs ? specs.topHoleCount : 1;
   const bottomHoleCount = specs ? specs.bottomHoleCount : 2;
   const hasSafetySlit = specs ? specs.hasSafetySlit : true;
   const hasWireConduit = specs ? specs.hasWireConduit : true;
   const canopyRings = specs ? specs.canopyRings : true;
+
+  const resolvedWeightKg =
+    propWeightKg && propWeightKg > 0
+      ? propWeightKg
+      : computeRodSpecsWeightKg({
+          rodType: specs?.rodType,
+          lengthInches: sizeInches,
+          diameterInches,
+          clampSize,
+          gauge: wireGauge,
+          clampGauge,
+          hasTopClamp,
+          hasBottomClamp,
+          hasSafetySlit
+        }).totalWeightKg;
+  const unitWeightLabel = formatWeightKg(resolvedWeightKg);
+  const [photoFailed, setPhotoFailed] = useState(false);
+  useEffect(() => {
+    setPhotoFailed(false);
+  }, [imageUrl]);
+  const renderPhoto = showPhoto && Boolean((imageUrl || '').trim()) && !photoFailed;
 
   const lowerColor = colorName.toLowerCase();
   let strokeColor = '#38bdf8';
@@ -282,16 +333,25 @@ const FanRodWireframe: React.FC<{
 
   return (
     <div
-      className={`relative flex items-center justify-center p-3 rounded-xl bg-gradient-to-b from-[#0b1320] to-[#040810] border border-[#1e293b] select-none ${
+      className={`relative flex items-center justify-center p-3 rounded-xl bg-gradient-to-b from-[#0b1320] to-[#040810] border border-[#1e293b] select-none overflow-hidden ${
         isInspecting ? 'h-64 sm:h-76' : 'h-48'
       }`}
     >
       <div className="absolute inset-0 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:12px_12px] opacity-40 rounded-xl" />
 
-      <svg
-        viewBox="0 0 280 220"
-        className="w-full h-full max-h-full drop-shadow-[0_0_15px_rgba(56,189,248,0.15)] transition-transform duration-300 group-hover:scale-[1.03]"
-      >
+      {renderPhoto ? (
+        <img
+          src={imageUrl}
+          alt={`${sizeInches}" ${wireGauge} fan down rod`}
+          referrerPolicy="no-referrer"
+          onError={() => setPhotoFailed(true)}
+          className="relative z-0 max-h-full max-w-full object-contain rounded-lg shadow-lg"
+        />
+      ) : (
+        <svg
+          viewBox="0 0 280 220"
+          className="w-full h-full max-h-full drop-shadow-[0_0_15px_rgba(56,189,248,0.15)] transition-transform duration-300 group-hover:scale-[1.03]"
+        >
         <defs>
           <linearGradient id="darkSheen" x1="0%" y1="0%" x2="0%" y2="100%">
             <stop offset="0%" stopColor="#64748b" />
@@ -436,12 +496,64 @@ const FanRodWireframe: React.FC<{
 
         {hasTopClamp ? (
           <g>
-            <rect x={startX - 14} y={centerY - 16} width="16" height="32" rx="3" fill="#1e293b" stroke="#f59e0b" strokeWidth="2" />
-            <rect x={startX - 16} y={centerY - 22} width="5" height="8" rx="1" fill="#475569" stroke="#f59e0b" strokeWidth="1" />
-            <rect x={startX - 16} y={centerY + 14} width="5" height="8" rx="1" fill="#475569" stroke="#f59e0b" strokeWidth="1" />
-            <line x1={startX - 13.5} y1={centerY - 24} x2={startX - 13.5} y2={centerY + 24} stroke="#94a3b8" strokeWidth="1.5" />
+            {clampType === 'non_welded' ? (
+              <>
+                <path
+                  d={`M ${startX + 10} ${centerY - pipeHeight / 2 - 2.5} L ${startX} ${centerY - pipeHeight / 2 - 2.5} Q ${startX - 8} ${centerY - 14} ${startX - 18} ${centerY - 14} L ${startX - 18} ${centerY - 10} Q ${startX - 7} ${centerY - 10} ${startX} ${centerY - pipeHeight / 2 + 1} L ${startX + 10} ${centerY - pipeHeight / 2 + 1} Z`}
+                  fill="url(#goldSheen)"
+                  stroke="#eab308"
+                  strokeWidth="0.9"
+                />
+                <path
+                  d={`M ${startX + 10} ${centerY + pipeHeight / 2 + 2.5} L ${startX} ${centerY + pipeHeight / 2 + 2.5} Q ${startX - 8} ${centerY + 14} ${startX - 18} ${centerY + 14} L ${startX - 18} ${centerY + 10} Q ${startX - 7} ${centerY + 10} ${startX} ${centerY + pipeHeight / 2 - 1} L ${startX + 10} ${centerY + pipeHeight / 2 - 1} Z`}
+                  fill="url(#goldSheen)"
+                  stroke="#eab308"
+                  strokeWidth="0.9"
+                />
+                <rect x={startX - 17} y={centerY - 10} width="10" height="20" rx="2" fill="#0f172a" stroke="#64748b" strokeWidth="1" />
+                <line x1={startX - 12} y1={centerY - 19} x2={startX - 12} y2={centerY + 19} stroke="#eab308" strokeWidth="1.6" />
+                <line x1={startX + 5} y1={centerY - pipeHeight / 2 - 6} x2={startX + 5} y2={centerY + pipeHeight / 2 + 6} stroke="#eab308" strokeWidth="1.6" />
+              </>
+            ) : (
+              <>
+                <rect
+                  x={startX - 14}
+                  y={centerY - 16}
+                  width="16"
+                  height="32"
+                  rx={clampType === 'special_type' ? 5 : 3}
+                  fill="#1e293b"
+                  stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                  strokeWidth="2"
+                />
+                {clampType === 'welded_local' && (
+                  <line
+                    x1={startX + 2}
+                    y1={centerY - pipeHeight / 2 - 1}
+                    x2={startX + 2}
+                    y2={centerY + pipeHeight / 2 + 1}
+                    stroke="#fb923c"
+                    strokeWidth="2.4"
+                    strokeDasharray="2.5 1.5"
+                  />
+                )}
+                {clampType === 'special_type' && (
+                  <rect x={startX - 11} y={centerY - 13} width="10" height="26" rx="2" fill="none" stroke="#38bdf8" strokeWidth="1" />
+                )}
+                <rect x={startX - 16} y={centerY - 22} width="5" height="8" rx="1" fill="#475569" stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'} strokeWidth="1" />
+                <rect x={startX - 16} y={centerY + 14} width="5" height="8" rx="1" fill="#475569" stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'} strokeWidth="1" />
+                <line x1={startX - 13.5} y1={centerY - 24} x2={startX - 13.5} y2={centerY + 24} stroke="#94a3b8" strokeWidth="1.5" />
+              </>
+            )}
             {topHoleCount > 0 && (
-              <circle cx={startX - 6} cy={centerY} r={holeRadius} fill="#0b1320" stroke="#f59e0b" strokeWidth="1.4" />
+              <circle
+                cx={clampType === 'non_welded' ? startX + 5 : startX - 6}
+                cy={centerY}
+                r={holeRadius}
+                fill="#0b1320"
+                stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                strokeWidth="1.4"
+              />
             )}
             {hasSafetySlit && (
               <line x1={startX + 4} y1={centerY - 10} x2={startX + 4} y2={centerY + 10} stroke="#f59e0b" strokeWidth="1.2" strokeLinecap="round" />
@@ -467,15 +579,74 @@ const FanRodWireframe: React.FC<{
 
         {hasBottomClamp ? (
           <g>
-            <rect x={startX + pipeWidth - 2} y={centerY - 16} width="18" height="32" rx="3" fill="#1e293b" stroke="#f59e0b" strokeWidth="2" />
-            <rect x={startX + pipeWidth + 11} y={centerY - 22} width="5" height="8" rx="1" fill="#475569" stroke="#f59e0b" strokeWidth="1" />
-            <rect x={startX + pipeWidth + 11} y={centerY + 14} width="5" height="8" rx="1" fill="#475569" stroke="#f59e0b" strokeWidth="1" />
-            <line x1={startX + pipeWidth + 13.5} y1={centerY - 24} x2={startX + pipeWidth + 13.5} y2={centerY + 24} stroke="#94a3b8" strokeWidth="1.5" />
+            {clampType === 'non_welded' ? (
+              <>
+                <path
+                  d={`M ${startX + pipeWidth - 10} ${centerY - pipeHeight / 2 - 2.5} L ${startX + pipeWidth} ${centerY - pipeHeight / 2 - 2.5} Q ${startX + pipeWidth + 8} ${centerY - 14} ${startX + pipeWidth + 18} ${centerY - 14} L ${startX + pipeWidth + 18} ${centerY - 10} Q ${startX + pipeWidth + 7} ${centerY - 10} ${startX + pipeWidth} ${centerY - pipeHeight / 2 + 1} L ${startX + pipeWidth - 10} ${centerY - pipeHeight / 2 + 1} Z`}
+                  fill="url(#goldSheen)"
+                  stroke="#eab308"
+                  strokeWidth="0.9"
+                />
+                <path
+                  d={`M ${startX + pipeWidth - 10} ${centerY + pipeHeight / 2 + 2.5} L ${startX + pipeWidth} ${centerY + pipeHeight / 2 + 2.5} Q ${startX + pipeWidth + 8} ${centerY + 14} ${startX + pipeWidth + 18} ${centerY + 14} L ${startX + pipeWidth + 18} ${centerY + 10} Q ${startX + pipeWidth + 7} ${centerY + 10} ${startX + pipeWidth} ${centerY + pipeHeight / 2 - 1} L ${startX + pipeWidth - 10} ${centerY + pipeHeight / 2 - 1} Z`}
+                  fill="url(#goldSheen)"
+                  stroke="#eab308"
+                  strokeWidth="0.9"
+                />
+                <rect x={startX + pipeWidth + 7} y={centerY - 10} width="10" height="20" rx="2" fill="#0f172a" stroke="#64748b" strokeWidth="1" />
+                <line x1={startX + pipeWidth + 12} y1={centerY - 19} x2={startX + pipeWidth + 12} y2={centerY + 19} stroke="#eab308" strokeWidth="1.6" />
+                <line x1={startX + pipeWidth - 5} y1={centerY - pipeHeight / 2 - 6} x2={startX + pipeWidth - 5} y2={centerY + pipeHeight / 2 + 6} stroke="#eab308" strokeWidth="1.6" />
+              </>
+            ) : (
+              <>
+                <rect
+                  x={startX + pipeWidth - 2}
+                  y={centerY - 16}
+                  width="18"
+                  height="32"
+                  rx={clampType === 'special_type' ? 5 : 3}
+                  fill="#1e293b"
+                  stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                  strokeWidth="2"
+                />
+                {clampType === 'welded_local' && (
+                  <line
+                    x1={startX + pipeWidth - 2}
+                    y1={centerY - pipeHeight / 2 - 1}
+                    x2={startX + pipeWidth - 2}
+                    y2={centerY + pipeHeight / 2 + 1}
+                    stroke="#fb923c"
+                    strokeWidth="2.4"
+                    strokeDasharray="2.5 1.5"
+                  />
+                )}
+                {clampType === 'special_type' && (
+                  <rect x={startX + pipeWidth + 1} y={centerY - 13} width="12" height="26" rx="2" fill="none" stroke="#38bdf8" strokeWidth="1" />
+                )}
+                <rect x={startX + pipeWidth + 11} y={centerY - 22} width="5" height="8" rx="1" fill="#475569" stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'} strokeWidth="1" />
+                <rect x={startX + pipeWidth + 11} y={centerY + 14} width="5" height="8" rx="1" fill="#475569" stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'} strokeWidth="1" />
+                <line x1={startX + pipeWidth + 13.5} y1={centerY - 24} x2={startX + pipeWidth + 13.5} y2={centerY + 24} stroke="#94a3b8" strokeWidth="1.5" />
+              </>
+            )}
             {bottomHoleCount >= 1 && (
-              <circle cx={startX + pipeWidth + 6} cy={bottomHoleCount === 2 ? centerY - 5 : centerY} r={holeRadius} fill="#0b1320" stroke="#f59e0b" strokeWidth="1.4" />
+              <circle
+                cx={clampType === 'non_welded' ? startX + pipeWidth - 5 : startX + pipeWidth + 6}
+                cy={bottomHoleCount === 2 ? centerY - 5 : centerY}
+                r={holeRadius}
+                fill="#0b1320"
+                stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                strokeWidth="1.4"
+              />
             )}
             {bottomHoleCount === 2 && (
-              <circle cx={startX + pipeWidth + 6} cy={centerY + 5} r={holeRadius} fill="#0b1320" stroke="#f59e0b" strokeWidth="1.4" />
+              <circle
+                cx={clampType === 'non_welded' ? startX + pipeWidth - 5 : startX + pipeWidth + 6}
+                cy={centerY + 5}
+                r={holeRadius}
+                fill="#0b1320"
+                stroke={clampType === 'special_type' ? '#34d399' : '#f59e0b'}
+                strokeWidth="1.4"
+              />
             )}
           </g>
         ) : (
@@ -506,31 +677,32 @@ const FanRodWireframe: React.FC<{
             <text x={startX - 30} y={centerY + 3} textAnchor="end" fill="#38bdf8" fontSize="8" fontFamily="monospace">
               Ø {diameterInches}
             </text>
-            <text x="140" y="28" textAnchor="middle" fill="#94a3b8" fontSize="8.5" fontFamily="monospace">
-              TUBE: {wireGauge} · CLAMP: {clampSize} ({clampGauge}) · HOLE Ø{holeSizeMm}mm
+            <text x="140" y="28" textAnchor="middle" fill="#94a3b8" fontSize="8" fontFamily="monospace">
+              TUBE: {wireGauge} ({unitWeightLabel}) · CLAMP: {clampSize} ({clampGauge}) · HOLE Ø{holeSizeMm}mm
             </text>
           </>
         )}
       </svg>
+      )}
 
       {/* Clean Corner Technical Callouts (No decorative status dots or pill spam) */}
-      <div className="absolute top-2 left-2.5 font-mono text-[10px] text-slate-300 tabular-nums">
+      <div className="absolute top-2 left-2.5 px-1.5 py-0.5 rounded bg-black/55 font-mono text-[10px] text-slate-300 tabular-nums">
         {sizeInches}&quot; · Ø{diameterInches}
       </div>
-      <div className="absolute top-2 right-2.5 font-mono text-[10px] text-sky-300 font-semibold">
+      <div className="absolute top-2 right-2.5 px-1.5 py-0.5 rounded bg-black/55 font-mono text-[10px] text-sky-300 font-semibold">
         {threadType === 'without_thread' ? 'Unthreaded' : `Threaded (${threadStandard})`}
       </div>
-      <div className="absolute bottom-2 left-2.5 font-mono text-[10px] text-slate-300">
+      <div className="absolute bottom-2 left-2.5 px-1.5 py-0.5 rounded bg-black/55 font-mono text-[10px] text-slate-300">
         {hasTopClamp && hasBottomClamp
-          ? 'Dual Clamps'
+          ? `Dual Clamps · ${clampTypeLabel}`
           : !hasTopClamp && !hasBottomClamp
           ? 'Bare Pipe'
           : hasTopClamp
-          ? 'Top Clamp Only'
-          : 'Bottom Coupler Only'}
+          ? `Top Clamp · ${clampTypeLabel}`
+          : `Bottom Coupler · ${clampTypeLabel}`}
       </div>
-      <div className="absolute bottom-2 right-2.5 font-mono text-[10px] text-amber-300 font-semibold">
-        {wireGauge}
+      <div className="absolute bottom-2 right-2.5 px-1.5 py-0.5 rounded bg-black/65 font-mono text-[10px] text-amber-300 font-semibold tabular-nums">
+        {wireGauge} · {unitWeightLabel}
       </div>
     </div>
   );
@@ -543,21 +715,34 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   initialTab = 'catalog',
   onAddToCart,
   onNavigateToPos,
-  onSaveProduct
+  onSaveProduct,
+  onDeleteProduct,
+  onOpenTaxReportModal
 }) => {
   const [selectedCat, setSelectedCat] = useState<string>('All');
   const [sizeFilter, setSizeFilter] = useState<string>('all');
+  const [gaugeFilter, setGaugeFilter] = useState<string>('all');
+  const [weightBandFilter, setWeightBandFilter] = useState<GalleryWeightBand>('all');
   const [finishFilter, setFinishFilter] = useState<GalleryFinishFilter>('all');
   const [sortBy, setSortBy] = useState<GallerySortKey>('name');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [viewerMediaMode, setViewerMediaMode] = useState<'3d' | 'blueprint' | 'photo'>('blueprint');
+  const [viewerOrderUnit, setViewerOrderUnit] = useState<'pcs' | 'kg'>('pcs');
+  const [viewerTargetKgInput, setViewerTargetKgInput] = useState<string>('');
   const [cartFeedback, setCartFeedback] = useState<number | null>(null);
   const [selectedColors, setSelectedColors] = useState<Record<number, string>>({});
   const [selectedSizes, setSelectedSizes] = useState<Record<number, string>>({});
+  const [customSizeEditingId, setCustomSizeEditingId] = useState<number | null>(null);
+  const [customSizeDraft, setCustomSizeDraft] = useState<string>('');
+  const [selectedGauges, setSelectedGauges] = useState<Record<number, string>>({});
+  const [selectedWeightsKg, setSelectedWeightsKg] = useState<Record<number, number>>({});
+  const [savedSpecFeedbackId, setSavedSpecFeedbackId] = useState<number | null>(null);
   const [selectedQtys, setSelectedQtys] = useState<Record<number, number>>({});
   const [compareIds, setCompareIds] = useState<number[]>([]);
   const [activeTab, setActiveTab] = useState<'catalog' | 'custom_designer' | 'exports'>(initialTab);
   const [customCartAdded, setCustomCartAdded] = useState(false);
+  const [catalogDeleteTarget, setCatalogDeleteTarget] = useState<Product | null>(null);
 
   // Rod Blueprint Studio State
   const [blueprintStudioProduct, setBlueprintStudioProduct] = useState<Product | null>(null);
@@ -570,9 +755,9 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     }
   });
 
-  const handleSaveBlueprint = (productId: number, updatedSpecs: RodBlueprintSpecs) => {
+  const persistCustomBlueprints = (updater: (prev: Record<number, RodBlueprintSpecs>) => Record<number, RodBlueprintSpecs>) => {
     setCustomBlueprints(prev => {
-      const updated = { ...prev, [productId]: updatedSpecs };
+      const updated = updater(prev);
       try {
         localStorage.setItem('falcon_rod_blueprints', JSON.stringify(updated));
       } catch (e) {
@@ -580,16 +765,223 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       }
       return updated;
     });
+  };
+
+  const handleSaveBlueprint = (productId: number, updatedSpecs: RodBlueprintSpecs) => {
+    persistCustomBlueprints(prev => ({ ...prev, [productId]: updatedSpecs }));
+
+    const resolvedWeight =
+      updatedSpecs.weightKgOverride && Number(updatedSpecs.weightKgOverride) > 0
+        ? Math.round(Number(updatedSpecs.weightKgOverride) * 100) / 100
+        : computeRodSpecsWeightKg(updatedSpecs).totalWeightKg;
+
+    const clearOverride = <T,>(rec: Record<number, T>): Record<number, T> => {
+      if (!(productId in rec)) return rec;
+      const copy = { ...rec };
+      delete copy[productId];
+      return copy;
+    };
+    setSelectedGauges(clearOverride);
+    setSelectedSizes(clearOverride);
+    setSelectedWeightsKg(clearOverride);
+    setSelectedColors(clearOverride);
 
     if (onSaveProduct) {
       const found = products.find(p => p.id === productId);
       if (found) {
-        onSaveProduct({
+        const updatedProduct: Product = {
           ...found,
+          size: `${updatedSpecs.lengthInches} inch`,
+          gauge: updatedSpecs.gauge,
+          color: updatedSpecs.finishColor || found.color,
+          weight: formatWeightKg(resolvedWeight),
           blueprintSpecs: updatedSpecs
-        });
+        };
+        onSaveProduct(updatedProduct);
+        setSelectedProduct(curr => (curr && curr.id === productId ? updatedProduct : curr));
       }
     }
+  };
+
+  const resolveCardEngineering = (prod: Product) => {
+    const savedSpec = customBlueprints[prod.id] || prod.blueprintSpecs;
+    const hasLocalSize = Boolean(selectedSizes[prod.id]);
+    const hasLocalGauge = Boolean(selectedGauges[prod.id]);
+    const hasLocalWeight = selectedWeightsKg[prod.id] !== undefined && selectedWeightsKg[prod.id] > 0;
+    const hasLocalColor = Boolean(selectedColors[prod.id]);
+
+    const chosenSize =
+      selectedSizes[prod.id] ||
+      (savedSpec ? `${savedSpec.lengthInches} inch` : prod.size || '18 inch');
+    const sizeVal = hasLocalSize
+      ? extractLengthNumber(chosenSize)
+      : savedSpec?.lengthInches || extractLengthNumber(chosenSize);
+    const activeColor = selectedColors[prod.id] || savedSpec?.finishColor || prod.color || 'Matt Black';
+    const activeGauge = selectedGauges[prod.id] || savedSpec?.gauge || prod.gauge || '16 Gauge';
+    const isPedestal = (prod.cat || '').toLowerCase().includes('pedestal');
+
+    const baseTemplate: RodBlueprintSpecs = savedSpec || {
+      rodType: isPedestal ? 'pedestal' : 'ceiling',
+      lengthInches: sizeVal,
+      diameterInches: isPedestal ? '1"' : '3/4"',
+      gauge: activeGauge,
+      hasTopClamp: true,
+      hasBottomClamp: true,
+      clampStyle: isPedestal ? 'special_type' : 'welded_local',
+      clampSize: isPedestal ? '1"' : '3/4"',
+      clampGauge: '16 Gauge',
+      threadType: 'without_thread',
+      threadStandard: 'BSPT',
+      holeSizeMm: 8,
+      topHoleCount: 1,
+      bottomHoleCount: 2,
+      hasSafetySlit: !isPedestal,
+      hasWireConduit: true,
+      canopyRings: !isPedestal,
+      hasGarterPin: !isPedestal,
+      garterPinType: 'split_cotter',
+      garterPinDiameterMm: 3.2,
+      garterPinLengthMm: 45,
+      garterPinMaterial: 'zinc_plated_steel',
+      finishColor: activeColor,
+      notes: prod.name
+    };
+
+    const effectiveSpec: RodBlueprintSpecs = {
+      ...baseTemplate,
+      lengthInches: sizeVal,
+      gauge: activeGauge,
+      finishColor: activeColor,
+      weightKgOverride: hasLocalWeight
+        ? Math.round(selectedWeightsKg[prod.id] * 100) / 100
+        : hasLocalGauge || hasLocalSize
+        ? undefined
+        : savedSpec?.weightKgOverride
+    };
+
+    const autoComputedKg = computeRodSpecsWeightKg({
+      rodType: effectiveSpec.rodType,
+      lengthInches: sizeVal,
+      diameterInches: effectiveSpec.diameterInches || effectiveSpec.clampSize,
+      clampSize: effectiveSpec.clampSize,
+      gauge: activeGauge,
+      clampGauge: effectiveSpec.clampGauge,
+      hasTopClamp: effectiveSpec.hasTopClamp,
+      hasBottomClamp: effectiveSpec.hasBottomClamp,
+      hasSafetySlit: effectiveSpec.hasSafetySlit
+    }).totalWeightKg;
+
+    const unitWeightKg = hasLocalWeight
+      ? Math.round(selectedWeightsKg[prod.id] * 100) / 100
+      : hasLocalGauge || hasLocalSize
+      ? autoComputedKg
+      : resolveProductWeightKg(prod, savedSpec, sizeVal);
+
+    const hasManualOverride =
+      hasLocalWeight ||
+      (!hasLocalGauge && !hasLocalSize && Boolean(savedSpec?.weightKgOverride && savedSpec.weightKgOverride > 0));
+    const hasUnsavedChanges = hasLocalGauge || hasLocalSize || hasLocalWeight || hasLocalColor;
+
+    return {
+      savedSpec,
+      effectiveSpec,
+      chosenSize,
+      sizeVal,
+      activeColor,
+      activeGauge,
+      unitWeightKg,
+      autoComputedKg,
+      hasManualOverride,
+      hasUnsavedChanges
+    };
+  };
+
+  const handleSaveCardWeightGauge = (prod: Product) => {
+    const state = resolveCardEngineering(prod);
+    const updatedSpec: RodBlueprintSpecs = {
+      ...state.effectiveSpec,
+      weightKgOverride: state.hasManualOverride ? state.unitWeightKg : undefined
+    };
+    handleSaveBlueprint(prod.id, updatedSpec);
+    triggerHaptic('success');
+    setSavedSpecFeedbackId(prod.id);
+    setTimeout(() => {
+      setSavedSpecFeedbackId(curr => (curr === prod.id ? null : curr));
+    }, 2000);
+  };
+
+  const handleApplyCustomCardSize = (productId: number) => {
+    const parsed = parseFloat(customSizeDraft.replace(/[^0-9.]/g, ''));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const clamped = Math.round(Math.max(0.5, Math.min(240, parsed)) * 100) / 100;
+      const nextSize = `${clamped} inch`;
+      setSelectedSizes(prev => ({ ...prev, [productId]: nextSize }));
+      setSelectedWeightsKg(prev => {
+        if (!(productId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
+      });
+    }
+    setCustomSizeEditingId(null);
+    setCustomSizeDraft('');
+  };
+
+  const handleDeleteCustomBlueprint = (prod: Product) => {
+    persistCustomBlueprints(prev => {
+      if (!(prod.id in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[prod.id];
+      return copy;
+    });
+    setSelectedGauges(prev => {
+      const copy = { ...prev };
+      delete copy[prod.id];
+      return copy;
+    });
+    setSelectedWeightsKg(prev => {
+      const copy = { ...prev };
+      delete copy[prod.id];
+      return copy;
+    });
+    if (onSaveProduct && prod.blueprintSpecs) {
+      const updated = { ...prod, blueprintSpecs: undefined };
+      onSaveProduct(updated);
+      setSelectedProduct(curr => (curr && curr.id === prod.id ? updated : curr));
+    }
+    triggerHaptic('click');
+    setCatalogDeleteTarget(null);
+  };
+
+  const handleRemoveProductPhoto = (prod: Product) => {
+    if (onSaveProduct) {
+      const updated = { ...prod, imageUrl: '' };
+      onSaveProduct(updated);
+      setSelectedProduct(curr => (curr && curr.id === prod.id ? updated : curr));
+    }
+    setViewerMediaMode('blueprint');
+    triggerHaptic('click');
+    setCatalogDeleteTarget(null);
+  };
+
+  const handleDeleteCatalogProduct = (prod: Product) => {
+    persistCustomBlueprints(prev => {
+      if (!(prod.id in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[prod.id];
+      return copy;
+    });
+    if (onDeleteProduct) {
+      onDeleteProduct(prod.id);
+    }
+    setCompareIds(prev => prev.filter(id => id !== prod.id));
+    setSelectedProduct(curr => (curr && curr.id === prod.id ? null : curr));
+    setBlueprintStudioProduct(curr => (curr && curr.id === prod.id ? null : curr));
+    if (selectedCatalogProductId === prod.id) {
+      setSelectedCatalogProductId('custom');
+    }
+    triggerHaptic('click');
+    setCatalogDeleteTarget(null);
   };
 
   useEffect(() => {
@@ -675,7 +1067,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   // Comprehensive CAD Blueprint Designer & Specification State
   const [selectedCatalogProductId, setSelectedCatalogProductId] = useState<number | 'custom'>('custom');
   const [designerTab, setDesignerTab] = useState<'dimensions' | 'clamps' | 'holes' | 'threads' | 'cotter_pin' | 'finish_qa'>('dimensions');
-  const [designerCadViewMode, setDesignerCadViewMode] = useState<'assembly' | 'rod' | 'clamps' | 'garter_pin' | 'exploded'>('assembly');
+  const [designerCadViewMode, setDesignerCadViewMode] = useState<'assembly' | 'rod' | 'clamps' | 'garter_pin' | 'exploded' | '3d'>('assembly');
   const [customDiameterInput, setCustomDiameterInput] = useState<string>('');
   const [designerSaveSuccess, setDesignerSaveSuccess] = useState<boolean>(false);
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
@@ -697,7 +1089,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
 
   // Extended precision detail specifications
   const [calcRodType, setCalcRodType] = useState<'ceiling' | 'pedestal'>('ceiling');
-  const [calcClampStyle, setCalcClampStyle] = useState<'standard' | 'heavy_duty' | 'ring_collar' | 'welded_flange' | 'telescopic_sleeve'>('standard');
+  const [calcClampStyle, setCalcClampStyle] = useState<'welded_local' | 'non_welded' | 'special_type'>('welded_local');
   const [calcHoleSizeMm, setCalcHoleSizeMm] = useState<number>(8);
   const [calcTopHoleCount, setCalcTopHoleCount] = useState<number>(1);
   const [calcBottomHoleCount, setCalcBottomHoleCount] = useState<number>(2);
@@ -722,6 +1114,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   const [calcCadRevision, setCalcCadRevision] = useState<string>('Rev A');
   const [calcEngineerSignOff, setCalcEngineerSignOff] = useState<string>('M. Bilal (Falcon Lead QA)');
   const [calcNotes, setCalcNotes] = useState<string>('Precision Fan Down Rod Manufacturing Specification Sheet');
+  const [calcWeightKgOverride, setCalcWeightKgOverride] = useState<number | null>(null);
 
   const currentBlueprintSpecs: RodBlueprintSpecs = {
     rodType: calcRodType,
@@ -760,7 +1153,8 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     cadRevision: calcCadRevision,
     engineerSignOff: calcEngineerSignOff,
     finishColor: calcColor,
-    notes: calcNotes
+    notes: calcNotes,
+    weightKgOverride: calcWeightKgOverride && calcWeightKgOverride > 0 ? calcWeightKgOverride : undefined
   };
 
   const applyEngineeringPreset = (preset: {
@@ -781,14 +1175,19 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     setCalcClampGauge(preset.clampGauge);
     setCalcHasTopClamp(preset.topClamp);
     setCalcHasBottomClamp(preset.bottomClamp);
+    setCalcClampStyle(preset.rodType === 'pedestal' ? 'special_type' : 'welded_local');
     setCalcLoadRatingKg(preset.loadKg);
     setCalcCanopyRings(preset.rodType === 'ceiling');
     setCalcHasMono(preset.rodType === 'ceiling');
+    setCalcWeightKgOverride(null);
   };
 
   const handleLoadProductIntoDesigner = (prodId: number | 'custom') => {
     setSelectedCatalogProductId(prodId);
-    if (prodId === 'custom') return;
+    if (prodId === 'custom') {
+      setCalcWeightKgOverride(null);
+      return;
+    }
     const found = products.find(p => p.id === prodId);
     if (!found) return;
 
@@ -796,14 +1195,17 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     const sizeNum = extractLengthNumber(found.size);
     setCalcDiameter(specs?.lengthInches || sizeNum);
     setCalcColor(found.color || specs?.finishColor || 'Matt Black');
-    setCalcGauge(found.gauge || specs?.gauge || '16 Gauge');
+    setCalcGauge(specs?.gauge || found.gauge || '16 Gauge');
+    setCalcWeightKgOverride(
+      specs?.weightKgOverride && Number(specs.weightKgOverride) > 0 ? Number(specs.weightKgOverride) : null
+    );
     if (specs) {
       setCalcRodType(specs.rodType || 'ceiling');
       setCalcClampSize(specs.clampSize || specs.diameterInches || '3/4"');
       setCalcClampGauge(specs.clampGauge || '16 Gauge');
       setCalcHasTopClamp(specs.hasTopClamp ?? true);
       setCalcHasBottomClamp(specs.hasBottomClamp ?? true);
-      setCalcClampStyle(specs.clampStyle || 'standard');
+      setCalcClampStyle(normalizeClampType(specs.clampStyle));
       setCalcThreadType(specs.threadType || 'without_thread');
       setCalcThreadStandard(specs.threadStandard === 'Metric' ? 'Metric' : 'BSPT');
       setCalcHoleSizeMm(specs.holeSizeMm || 8);
@@ -830,13 +1232,14 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       const isPed = (found.cat || '').toLowerCase().includes('pedestal');
       setCalcRodType(isPed ? 'pedestal' : 'ceiling');
       setCalcClampSize(isPed ? '1"' : '3/4"');
+      setCalcClampStyle(isPed ? 'special_type' : 'welded_local');
     }
   };
 
   // Physical engineering calculations for custom fan rod designer
   const diaInchesVal = parseDiameterToInches(calcClampSize);
   const diaMmVal = diaInchesVal * 25.4;
-  const wallMmVal = calcGauge === '14 Gauge' ? 2.0 : calcGauge === '16 Gauge' ? 1.6 : calcGauge === '18 Gauge' ? 1.2 : 0.9;
+  const wallMmVal = getGaugeWallMm(calcGauge);
   const pipeWeightPerInchKg = Math.PI * Math.max(1, diaMmVal - wallMmVal) * wallMmVal * 25.4 * 0.00000785;
   const estimatedPipeWeightKg = Math.round(calcDiameter * pipeWeightPerInchKg * 100) / 100;
 
@@ -845,11 +1248,19 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     Math.max(0.65, diaInchesVal / 0.75);
   const clampCount = (calcHasTopClamp ? 1 : 0) + (calcHasBottomClamp ? 1 : 0);
   const estimatedFittingsWeightKg = Math.round((clampCount * clampUnitWeight + (calcHasMono ? 0.02 : 0)) * 100) / 100;
-  const totalEstimatedWeightKg = Math.round((estimatedPipeWeightKg + estimatedFittingsWeightKg) * 100) / 100;
+  const autoEstimatedWeightKg = Math.round((estimatedPipeWeightKg + estimatedFittingsWeightKg) * 100) / 100;
+  const totalEstimatedWeightKg =
+    calcWeightKgOverride && calcWeightKgOverride > 0
+      ? Math.round(calcWeightKgOverride * 100) / 100
+      : autoEstimatedWeightKg;
+  const effectivePipeWeightForRun =
+    calcWeightKgOverride && calcWeightKgOverride > 0
+      ? Math.max(0.05, Math.round((totalEstimatedWeightKg - estimatedFittingsWeightKg) * 100) / 100)
+      : estimatedPipeWeightKg;
 
   const threadCost = calcThreadType === 'both_ends' ? 65 : calcThreadType !== 'without_thread' ? 35 : 0;
   const clampBaseCost = clampCount * Math.round(18 + diaInchesVal * 16);
-  const estimatedWholesalePrice = Math.round(estimatedPipeWeightKg * 290 + clampBaseCost + threadCost + 25);
+  const estimatedWholesalePrice = Math.round(effectivePipeWeightForRun * 290 + clampBaseCost + threadCost + 25);
 
   const currentBlueprintProduct: Product = {
     id: typeof selectedCatalogProductId === 'number' ? selectedCatalogProductId : Date.now(),
@@ -862,7 +1273,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     color: calcColor,
     size: `${calcDiameter} inch`,
     gauge: calcGauge,
-    weight: `${totalEstimatedWeightKg} kg`,
+    weight: formatWeightKg(totalEstimatedWeightKg),
     stock: 25,
     reorderLevel: 5,
     blueprintSpecs: currentBlueprintSpecs
@@ -887,7 +1298,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           size: `${calcDiameter} inch`,
           gauge: calcGauge,
           color: calcColor,
-          weight: `${totalEstimatedWeightKg} kg`,
+          weight: formatWeightKg(totalEstimatedWeightKg),
           price: found.price || estimatedWholesalePrice,
           blueprintSpecs: currentBlueprintSpecs
         };
@@ -1154,16 +1565,15 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   const handleExportProductBlueprintJPG = async (prod: Product) => {
     try {
       setIsExportingBlueprint(true);
-      const spec = customBlueprints[prod.id] || prod.blueprintSpecs;
-      const sizeVal = spec?.lengthInches || extractLengthNumber(selectedSizes[prod.id] || prod.size);
-      const weightVal = parseFloat((prod.weight || '0.85').replace(/[^\d.]/g, '')) || 0.85;
+      const cardEng = resolveCardEngineering(prod);
       await exportBlueprintJPG({
-        diameter: sizeVal,
-        spokes: sizeVal >= 24 ? 16 : sizeVal >= 18 ? 12 : 8,
-        gauge: spec?.gauge || prod.gauge || '16 Gauge',
-        color: selectedColors[prod.id] || spec?.finishColor || prod.color || 'Matt Black',
-        hasMono: spec?.hasSafetySlit ?? true,
-        weightKg: weightVal,
+        diameter: cardEng.sizeVal,
+        spokes: cardEng.sizeVal >= 24 ? 16 : cardEng.sizeVal >= 18 ? 12 : 8,
+        pipeDiameter: cardEng.effectiveSpec.diameterInches || (prod.cat?.toLowerCase().includes('pedestal') ? '1"' : '3/4"'),
+        gauge: cardEng.activeGauge,
+        color: cardEng.activeColor,
+        hasMono: cardEng.effectiveSpec.hasSafetySlit ?? true,
+        weightKg: cardEng.unitWeightKg,
         price: prod.price,
         companyName
       });
@@ -1174,6 +1584,15 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     } finally {
       setIsExportingBlueprint(false);
     }
+  };
+
+  const openProductViewer = (prod: Product, initialMode?: '3d' | 'blueprint' | 'photo') => {
+    const cardEng = resolveCardEngineering(prod);
+    const qty = selectedQtys[prod.id] || 1;
+    setSelectedProduct(prod);
+    setViewerMediaMode(initialMode ?? (prod.imageUrl ? 'photo' : 'blueprint'));
+    setViewerOrderUnit('pcs');
+    setViewerTargetKgInput((qty * cardEng.unitWeightKg).toFixed(2));
   };
 
   const handleDeleteConfirmed = () => {
@@ -1272,15 +1691,38 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       .map(([label, count]) => ({ label, count }));
   }, [products, selectedCat]);
 
+  const gaugeOptionsForGallery = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of products) {
+      if (selectedCat !== 'All' && p.cat !== selectedCat) continue;
+      const spec = customBlueprints[p.id] || p.blueprintSpecs;
+      const g = (spec?.gauge || p.gauge || '16 Gauge').trim();
+      counts.set(g, (counts.get(g) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => (parseInt(a, 10) || 99) - (parseInt(b, 10) || 99))
+      .map(([label, count]) => ({ label, count }));
+  }, [products, selectedCat, customBlueprints]);
+
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = products.filter(p => {
       if (selectedCat !== 'All' && p.cat !== selectedCat) return false;
 
+      const cardEng = resolveCardEngineering(p);
+      const unitKg = cardEng.unitWeightKg;
+      const effectiveGauge = cardEng.activeGauge.trim();
+
       if (sizeFilter !== 'all') {
         const pDim = normalizeSizeDimension(p.size);
         if (pDim !== sizeFilter) return false;
       }
+
+      if (gaugeFilter !== 'all' && effectiveGauge !== gaugeFilter) return false;
+
+      if (weightBandFilter === 'light' && unitKg > 0.5) return false;
+      if (weightBandFilter === 'medium' && (unitKg <= 0.5 || unitKg > 1.0)) return false;
+      if (weightBandFilter === 'heavy' && unitKg <= 1.0) return false;
 
       const rawColor = isRawFinish(p.color);
       if (finishFilter === 'raw' && !rawColor) return false;
@@ -1288,12 +1730,14 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
 
       if (q) {
         const bomText = (p.recipe || []).map(r => r.material).join(' ').toLowerCase();
-        const hay = `${p.name} ${p.cat || ''} ${p.size || ''} ${p.color || ''} ${p.gauge || ''} ${p.weight || ''} ${bomText}`.toLowerCase();
+        const hay = `${p.name} ${p.cat || ''} ${p.size || ''} ${p.color || ''} ${effectiveGauge} ${formatWeightKg(unitKg)} ${p.weight || ''} ${bomText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 
       return true;
     });
+
+    const getProductKg = (prod: Product) => resolveCardEngineering(prod).unitWeightKg;
 
     list.sort((a, b) => {
       switch (sortBy) {
@@ -1301,6 +1745,15 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           return (a.price || 0) - (b.price || 0);
         case 'price_desc':
           return (b.price || 0) - (a.price || 0);
+        case 'weight_asc':
+          return getProductKg(a) - getProductKg(b);
+        case 'weight_desc':
+          return getProductKg(b) - getProductKg(a);
+        case 'rate_per_kg_asc': {
+          const rA = (a.price || 0) / Math.max(0.01, getProductKg(a));
+          const rB = (b.price || 0) / Math.max(0.01, getProductKg(b));
+          return rA - rB;
+        }
         case 'length_asc':
           return extractLengthNumber(a.size) - extractLengthNumber(b.size);
         case 'length_desc':
@@ -1311,13 +1764,35 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       }
     });
     return list;
-  }, [products, selectedCat, sizeFilter, finishFilter, searchQuery, sortBy]);
+  }, [
+    products,
+    selectedCat,
+    sizeFilter,
+    gaugeFilter,
+    weightBandFilter,
+    finishFilter,
+    searchQuery,
+    sortBy,
+    customBlueprints,
+    selectedSizes,
+    selectedGauges,
+    selectedWeightsKg
+  ]);
 
   const handleAddWithFeedback = (product: Product) => {
-    const chosenColor = selectedColors[product.id] || product.color;
-    const chosenSize = selectedSizes[product.id] || product.size;
+    const cardEng = resolveCardEngineering(product);
     const chosenQty = selectedQtys[product.id] || 1;
-    onAddToCart(product, chosenColor, chosenSize, chosenQty);
+    onAddToCart(
+      {
+        ...product,
+        gauge: cardEng.activeGauge,
+        weight: formatWeightKg(cardEng.unitWeightKg),
+        blueprintSpecs: cardEng.effectiveSpec
+      },
+      cardEng.activeColor,
+      cardEng.chosenSize,
+      chosenQty
+    );
     setCartFeedback(product.id);
     setTimeout(() => setCartFeedback(null), 1600);
   };
@@ -1338,16 +1813,19 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   // Print spec sheet for EITHER the inspected catalog product OR the active CAD Designer model
   const handlePrintSpecSheet = (targetProduct?: Product) => {
     const p = targetProduct || currentBlueprintProduct;
-    const spec = (targetProduct ? customBlueprints[targetProduct.id] || targetProduct.blueprintSpecs : currentBlueprintSpecs) || undefined;
+    const cardEng = targetProduct ? resolveCardEngineering(targetProduct) : null;
+    const spec = (cardEng ? cardEng.effectiveSpec : currentBlueprintSpecs) || undefined;
+    const unitKg = cardEng ? cardEng.unitWeightKg : totalEstimatedWeightKg;
+    const ratePerKg = unitKg > 0 ? Math.round((p.price || 0) / unitKg) : 0;
     const clampDesc = !spec
       ? 'Dual Clamps (Top + Bottom)'
       : spec.hasTopClamp && spec.hasBottomClamp
-      ? `Dual Clamps (${spec.clampSize || '3/4"'} · ${spec.clampGauge || '16G'})`
+      ? `Dual ${formatClampTypeLabel(spec.clampStyle)} Clamps (${spec.clampSize || '3/4"'} · ${spec.clampGauge || '16G'})`
       : !spec.hasTopClamp && !spec.hasBottomClamp
       ? 'Bare Pipe (Without Clamps)'
       : spec.hasTopClamp
-      ? 'Top Ceiling Shackle Clamp Only'
-      : 'Bottom Motor Coupler Only';
+      ? `Top ${formatClampTypeLabel(spec.clampStyle)} Clamp Only`
+      : `Bottom ${formatClampTypeLabel(spec.clampStyle)} Coupler Only`;
     const bomRowsHtml =
       p.recipe && p.recipe.length > 0
         ? p.recipe
@@ -1358,7 +1836,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                 }</td></tr>`
             )
             .join('')
-        : `<tr><td style="padding:6px 8px;">M.S. Steel Pipe (${spec?.gauge || p.gauge || '16 Gauge'})</td><td style="padding:6px 8px;text-align:right;font-weight:bold;">${p.weight || '0.85 kg'}</td></tr>`;
+        : `<tr><td style="padding:6px 8px;">M.S. Steel Pipe (${spec?.gauge || p.gauge || '16 Gauge'})</td><td style="padding:6px 8px;text-align:right;font-weight:bold;">${formatWeightKg(unitKg)}</td></tr>`;
 
     const html = `
       <div style="font-family: Arial, sans-serif; padding: 24px; color: #0f172a; max-width: 800px; margin: 0 auto;">
@@ -1378,8 +1856,8 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           <div style="background: #f8fafc; padding: 12px 14px; border-radius: 8px; border: 1px solid #e2e8f0;">
             <p style="margin: 0 0 6px 0;"><strong>Clamps:</strong> ${clampDesc}</p>
             <p style="margin: 0 0 6px 0;"><strong>Bore Hole:</strong> Ø ${spec?.holeSizeMm || 8} mm</p>
-            <p style="margin: 0 0 6px 0;"><strong>Unit Weight:</strong> ${p.weight || '0.85 kg'}</p>
-            <p style="margin: 0;"><strong>Wholesale Rate:</strong> Rs ${fmt(p.price)}</p>
+            <p style="margin: 0 0 6px 0;"><strong>Unit Weight:</strong> ${formatWeightKg(unitKg)} (${Math.round(unitKg * 1000)} g)</p>
+            <p style="margin: 0;"><strong>Wholesale Rate:</strong> ${fmt(p.price)} / pc (~${fmt(ratePerKg)} / kg)</p>
           </div>
         </div>
 
@@ -1411,6 +1889,8 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
     const rows = filteredProducts
       .map((p, idx) => {
         const spec = customBlueprints[p.id] || p.blueprintSpecs;
+        const unitKg = resolveProductWeightKg(p, spec, spec?.lengthInches || extractLengthNumber(p.size));
+        const ratePerKg = unitKg > 0 ? Math.round((p.price || 0) / unitKg) : 0;
         return `
           <tr>
             <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${idx + 1}</td>
@@ -1418,9 +1898,9 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
             <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${p.cat || '—'}</td>
             <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${spec ? `${spec.lengthInches}"` : p.size || '—'}</td>
             <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${spec?.gauge || p.gauge || '16G'}</td>
-            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${p.weight || '—'}</td>
+            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${formatWeightKg(unitKg)}</td>
             <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;">${isRawFinish(p.color) ? 'Raw / Unpainted' : p.color}</td>
-            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:bold;">Rs ${fmt(p.price)}</td>
+            <td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:bold;">${fmt(p.price)} <span style="color:#64748b;font-weight:normal;">(${fmt(ratePerKg)}/kg)</span></td>
           </tr>`;
       })
       .join('');
@@ -1442,9 +1922,9 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
               <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Category</th>
               <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Length</th>
               <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Gauge</th>
-              <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Weight</th>
+              <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Weight (kg)</th>
               <th style="padding:8px;text-align:left;border-bottom:1px solid #cbd5e1;">Finish</th>
-              <th style="padding:8px;text-align:right;border-bottom:1px solid #cbd5e1;">Rate</th>
+              <th style="padding:8px;text-align:right;border-bottom:1px solid #cbd5e1;">Rate (pc / kg)</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -1461,7 +1941,13 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       products.length > 0 ? Math.round(products.reduce((s, p) => s + (p.price || 0), 0) / products.length) : 0;
     const minRate = products.length > 0 ? Math.min(...products.map(p => p.price || 0)) : 0;
     const maxRate = products.length > 0 ? Math.max(...products.map(p => p.price || 0)) : 0;
-    return { customSpecCount, avgRate, minRate, maxRate };
+    const totalUnitKg = products.reduce((s, p) => {
+      const spec = customBlueprints[p.id] || p.blueprintSpecs;
+      return s + resolveProductWeightKg(p, spec, spec?.lengthInches || extractLengthNumber(p.size));
+    }, 0);
+    const avgWeightKg = products.length > 0 ? Math.round((totalUnitKg / products.length) * 100) / 100 : 0.85;
+    const avgRatePerKg = totalUnitKg > 0 ? Math.round(products.reduce((s, p) => s + (p.price || 0), 0) / totalUnitKg) : 0;
+    return { customSpecCount, avgRate, minRate, maxRate, avgWeightKg, avgRatePerKg };
   }, [products, customBlueprints]);
 
   return (
@@ -1583,11 +2069,11 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
         </div>
 
         <div className="bg-[var(--panel)] border border-[var(--steel-line)] rounded-xl p-3">
-          <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">Wholesale Rate Band</div>
+          <div className="text-[10px] uppercase tracking-wider text-[var(--text-dim)]">Wholesale Rate &amp; Weight Band</div>
           <div className="mt-1 flex items-baseline justify-between gap-2 tabular-nums">
-            <span className="text-lg font-bold text-[var(--green)]">Rs {fmt(galleryMetrics.avgRate)}</span>
+            <span className="text-lg font-bold text-[var(--green)]">{fmt(galleryMetrics.avgRatePerKg)}/kg</span>
             <span className="text-[11px] text-[var(--text-dim)]">
-              {fmt(galleryMetrics.minRate)} – {fmt(galleryMetrics.maxRate)}
+              Avg {formatWeightKg(galleryMetrics.avgWeightKg)} · {fmt(galleryMetrics.avgRate)}/pc
             </span>
           </div>
         </div>
@@ -1677,6 +2163,65 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
               </div>
             )}
 
+            {/* Gauge & Pipe Weight (kg) Filter Chips */}
+            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+              <span className="text-[11px] text-[var(--text-dim)] flex items-center gap-1 mr-1 whitespace-nowrap shrink-0">
+                <Scale size={12} />
+                <span>Gauge &amp; kg:</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setGaugeFilter('all')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  gaugeFilter === 'all'
+                    ? 'bg-[var(--yellow)] text-black font-bold'
+                    : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                }`}
+              >
+                All Gauges
+              </button>
+              {gaugeOptionsForGallery.map(opt => {
+                const isActive = gaugeFilter === opt.label;
+                return (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => setGaugeFilter(prev => (prev === opt.label ? 'all' : opt.label))}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'bg-[var(--yellow)] text-black font-bold'
+                        : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span className="tabular-nums text-[10px] opacity-75">({opt.count})</span>
+                  </button>
+                );
+              })}
+
+              <span className="h-4 w-px bg-[var(--steel-line)] mx-1 hidden sm:inline-block" />
+
+              {[
+                { id: 'all' as GalleryWeightBand, label: 'All Weights (kg)' },
+                { id: 'light' as GalleryWeightBand, label: '≤ 0.50 kg' },
+                { id: 'medium' as GalleryWeightBand, label: '0.51–1.00 kg' },
+                { id: 'heavy' as GalleryWeightBand, label: '> 1.00 kg' }
+              ].map(wb => (
+                <button
+                  key={wb.id}
+                  type="button"
+                  onClick={() => setWeightBandFilter(prev => (prev === wb.id && wb.id !== 'all' ? 'all' : wb.id))}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                    weightBandFilter === wb.id
+                      ? 'bg-[var(--yellow)] text-black font-bold'
+                      : 'bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {wb.label}
+                </button>
+              ))}
+            </div>
+
             {/* Search + Finish + Sort Row */}
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
               <div className="relative sm:col-span-6">
@@ -1685,7 +2230,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  placeholder="Search fan rods by name, size (18 inch), finish, gauge, material..."
+                  placeholder="Search fan rods by name, size (18 inch), weight (kg), gauge, finish..."
                   className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-9 pr-8 py-1.5 text-xs text-[var(--text)] placeholder:text-[var(--text-dim)] focus:outline-none focus:border-[var(--yellow)]"
                 />
                 {searchQuery && (
@@ -1718,8 +2263,11 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                   className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
                 >
                   <option value="name">Sort: Name (A–Z)</option>
-                  <option value="price_asc">Sort: Price (Low → High)</option>
-                  <option value="price_desc">Sort: Price (High → Low)</option>
+                  <option value="price_asc">Sort: Price / pc (Low → High)</option>
+                  <option value="price_desc">Sort: Price / pc (High → Low)</option>
+                  <option value="weight_asc">Sort: Weight (Light → Heavy kg)</option>
+                  <option value="weight_desc">Sort: Weight (Heavy → Light kg)</option>
+                  <option value="rate_per_kg_asc">Sort: Rate per kg (Low → High)</option>
                   <option value="length_asc">Sort: Length (Short → Long)</option>
                   <option value="length_desc">Sort: Length (Long → Short)</option>
                 </select>
@@ -1782,18 +2330,19 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                         })}
                       </tr>
                       <tr>
-                        <td className="py-2 pr-3 text-[var(--text-dim)]">Pipe Gauge & Weight</td>
+                        <td className="py-2 pr-3 text-[var(--text-dim)]">Pipe Gauge &amp; Weight (kg)</td>
                         {comparedProducts.map(cp => {
                           const spec = customBlueprints[cp.id] || cp.blueprintSpecs;
+                          const cpKg = resolveProductWeightKg(cp, spec, spec?.lengthInches || extractLengthNumber(cp.size));
                           return (
-                            <td key={cp.id} className="py-2 px-3">
-                              {spec?.gauge || cp.gauge || '16 Gauge'} · {cp.weight || '0.85 kg'}
+                            <td key={cp.id} className="py-2 px-3 font-semibold">
+                              {spec?.gauge || cp.gauge || '16 Gauge'} · {formatWeightKg(cpKg)}
                             </td>
                           );
                         })}
                       </tr>
                       <tr>
-                        <td className="py-2 pr-3 text-[var(--text-dim)]">Finish & Clamps</td>
+                        <td className="py-2 pr-3 text-[var(--text-dim)]">Finish &amp; Clamps</td>
                         {comparedProducts.map(cp => {
                           const spec = customBlueprints[cp.id] || cp.blueprintSpecs;
                           const clampTxt = !spec || (spec.hasTopClamp && spec.hasBottomClamp) ? 'Dual Clamps' : 'Custom / Bare';
@@ -1805,12 +2354,17 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                         })}
                       </tr>
                       <tr>
-                        <td className="py-2 pr-3 text-[var(--text-dim)]">Wholesale Rate</td>
-                        {comparedProducts.map(cp => (
-                          <td key={cp.id} className="py-2 px-3 font-bold text-[var(--green)]">
-                            Rs {fmt(cp.price)} / pc
-                          </td>
-                        ))}
+                        <td className="py-2 pr-3 text-[var(--text-dim)]">Wholesale Rate (pc / kg)</td>
+                        {comparedProducts.map(cp => {
+                          const spec = customBlueprints[cp.id] || cp.blueprintSpecs;
+                          const cpKg = resolveProductWeightKg(cp, spec, spec?.lengthInches || extractLengthNumber(cp.size));
+                          const rateKg = cpKg > 0 ? Math.round((cp.price || 0) / cpKg) : 0;
+                          return (
+                            <td key={cp.id} className="py-2 px-3 font-bold text-[var(--green)]">
+                              {fmt(cp.price)} / pc <span className="text-[var(--yellow)] font-normal">({fmt(rateKg)}/kg)</span>
+                            </td>
+                          );
+                        })}
                       </tr>
                     </tbody>
                   </table>
@@ -1822,12 +2376,25 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           {/* Product Cards Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredProducts.map(product => {
-              const customSpec = customBlueprints[product.id] || product.blueprintSpecs;
-              const chosenSize = selectedSizes[product.id] || product.size || '18 inch';
-              const sizeVal = customSpec?.lengthInches || extractLengthNumber(chosenSize);
-              const activeColor = selectedColors[product.id] || customSpec?.finishColor || product.color || 'Matt Black';
+              const cardEng = resolveCardEngineering(product);
+              const {
+                savedSpec,
+                effectiveSpec,
+                chosenSize,
+                sizeVal,
+                activeColor,
+                activeGauge,
+                unitWeightKg,
+                autoComputedKg,
+                hasManualOverride,
+                hasUnsavedChanges
+              } = cardEng;
+              const unitWeightLabel = formatWeightKg(unitWeightKg);
+              const ratePerKg = unitWeightKg > 0 ? Math.round((product.price || 0) / unitWeightKg) : 0;
               const activeQty = selectedQtys[product.id] || 1;
+              const totalOrderKg = Math.round(activeQty * unitWeightKg * 100) / 100;
               const isAdded = cartFeedback === product.id;
+              const isSpecSaved = savedSpecFeedbackId === product.id;
               const isCompared = compareIds.includes(product.id);
 
               return (
@@ -1841,18 +2408,20 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                     <FanRodWireframe
                       sizeInches={sizeVal}
                       colorName={activeColor}
-                      wireGauge={customSpec?.gauge || product.gauge || '16 Gauge'}
-                      specs={customSpec ? { ...customSpec, lengthInches: sizeVal, finishColor: activeColor } : undefined}
+                      wireGauge={activeGauge}
+                      weightKg={unitWeightKg}
+                      imageUrl={product.imageUrl}
+                      specs={effectiveSpec}
                     />
 
                     {/* Metadata */}
                     <div className="mt-3.5 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--yellow)] truncate">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--yellow)] truncate tabular-nums">
                             {product.cat}
-                            {customSpec ? ' · Custom CAD' : ''}
-                            {product.gauge ? ` · ${product.gauge}` : ''}
+                            {savedSpec ? ' · Custom CAD' : ''}
+                            {` · ${activeGauge} · ${unitWeightLabel}`}
                           </div>
                           <h3 className="font-serif font-bold text-sm sm:text-base text-[var(--text)] group-hover:text-[var(--yellow)] transition-colors line-clamp-1">
                             {product.name}
@@ -1860,9 +2429,11 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                         </div>
                         <div className="text-right shrink-0 tabular-nums">
                           <span className="font-bold text-sm sm:text-base text-[var(--green)]">
-                            Rs {fmt(product.price)}
+                            {fmt(product.price)}
                           </span>
-                          <span className="block text-[10px] text-[var(--text-dim)]">per piece</span>
+                          <span className="block text-[10px] text-[var(--text-dim)]">
+                            / pc · <span className="text-[var(--yellow)] font-semibold">{fmt(ratePerKg)}/kg</span>
+                          </span>
                         </div>
                       </div>
 
@@ -1873,20 +2444,26 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                           <span className="font-bold text-[var(--text)]">{sizeVal}&quot;</span>
                         </div>
                         <div>
-                          <span className="text-[10px] text-[var(--text-dim)] block">Clamps</span>
+                          <span className="text-[10px] text-[var(--text-dim)] block">Gauge · Clamps</span>
                           <span className="font-bold text-[var(--text)]">
-                            {!customSpec || (customSpec.hasTopClamp && customSpec.hasBottomClamp)
+                            {activeGauge.replace(' Gauge', 'G')} ·{' '}
+                            {effectiveSpec.hasTopClamp && effectiveSpec.hasBottomClamp
                               ? 'Dual'
-                              : !customSpec.hasTopClamp && !customSpec.hasBottomClamp
-                              ? 'Bare Pipe'
-                              : customSpec.hasTopClamp
-                              ? 'Top Only'
-                              : 'Bottom Only'}
+                              : !effectiveSpec.hasTopClamp && !effectiveSpec.hasBottomClamp
+                              ? 'Bare'
+                              : effectiveSpec.hasTopClamp
+                              ? 'Top'
+                              : 'Bottom'}
                           </span>
                         </div>
                         <div>
-                          <span className="text-[10px] text-[var(--text-dim)] block">Weight</span>
-                          <span className="font-bold text-[var(--text)]">{product.weight || '0.85 kg'}</span>
+                          <span className="text-[10px] text-[var(--text-dim)] block">Weight (kg)</span>
+                          <span className="font-bold text-[var(--yellow)]">{unitWeightLabel}</span>
+                          {activeQty > 1 && (
+                            <span className="block text-[9px] text-[var(--text-dim)]">
+                              Batch: {totalOrderKg.toFixed(2)} kg
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -1911,25 +2488,87 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                         </div>
 
                         <div>
-                          <label className="block text-[9px] uppercase text-[var(--text-dim)] mb-0.5">Size</label>
-                          <select
-                            value={chosenSize}
-                            onChange={e => setSelectedSizes(prev => ({ ...prev, [product.id]: e.target.value }))}
-                            className="w-full px-1.5 py-1 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[10px] text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
-                          >
-                            {CATALOG_SIZE_CHOICES.map(sz => (
-                              <option key={sz} value={sz}>
-                                {sz}
-                              </option>
-                            ))}
-                            {!CATALOG_SIZE_CHOICES.includes(chosenSize) && (
-                              <option value={chosenSize}>{chosenSize}</option>
-                            )}
-                          </select>
+                          <label className="block text-[9px] uppercase text-[var(--text-dim)] mb-0.5">Size (in)</label>
+                          {customSizeEditingId === product.id ? (
+                            <div className="flex items-center gap-0.5 rounded bg-[var(--panel-raised)] border border-[var(--yellow)] px-1 py-0.5">
+                              <input
+                                type="number"
+                                min={0.5}
+                                max={240}
+                                step="any"
+                                autoFocus
+                                placeholder="in"
+                                value={customSizeDraft}
+                                onChange={e => setCustomSizeDraft(e.target.value)}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleApplyCustomCardSize(product.id);
+                                  } else if (e.key === 'Escape') {
+                                    setCustomSizeEditingId(null);
+                                    setCustomSizeDraft('');
+                                  }
+                                }}
+                                className="w-full min-w-0 bg-transparent text-[10px] font-bold text-[var(--yellow)] tabular-nums focus:outline-none"
+                                title="Enter custom length in inches"
+                              />
+                              <button
+                                type="button"
+                                onMouseDown={e => e.preventDefault()}
+                                onClick={() => handleApplyCustomCardSize(product.id)}
+                                className="p-0.5 rounded bg-[var(--yellow)] text-black hover:opacity-90 cursor-pointer shrink-0"
+                                title="Apply custom inches"
+                              >
+                                <Check size={10} />
+                              </button>
+                              <button
+                                type="button"
+                                onMouseDown={e => e.preventDefault()}
+                                onClick={() => {
+                                  setCustomSizeEditingId(null);
+                                  setCustomSizeDraft('');
+                                }}
+                                className="p-0.5 rounded text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer shrink-0"
+                                title="Cancel custom size"
+                              >
+                                <X size={10} />
+                              </button>
+                            </div>
+                          ) : (
+                            <select
+                              value={chosenSize}
+                              onChange={e => {
+                                const nextSize = e.target.value;
+                                if (nextSize === '__custom__') {
+                                  setCustomSizeDraft(String(sizeVal));
+                                  setCustomSizeEditingId(product.id);
+                                  return;
+                                }
+                                setSelectedSizes(prev => ({ ...prev, [product.id]: nextSize }));
+                                setSelectedWeightsKg(prev => {
+                                  if (!(product.id in prev)) return prev;
+                                  const copy = { ...prev };
+                                  delete copy[product.id];
+                                  return copy;
+                                });
+                              }}
+                              className="w-full px-1.5 py-1 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[10px] text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+                            >
+                              {CATALOG_SIZE_CHOICES.map(sz => (
+                                <option key={sz} value={sz}>
+                                  {sz}
+                                </option>
+                              ))}
+                              {!CATALOG_SIZE_CHOICES.includes(chosenSize) && (
+                                <option value={chosenSize}>{chosenSize}</option>
+                              )}
+                              <option value="__custom__">+ Custom (in)...</option>
+                            </select>
+                          )}
                         </div>
 
                         <div>
-                          <label className="block text-[9px] uppercase text-[var(--text-dim)] mb-0.5">Order Qty</label>
+                          <label className="block text-[9px] uppercase text-[var(--text-dim)] mb-0.5">Qty (pcs / kg)</label>
                           <select
                             value={activeQty}
                             onChange={e => setSelectedQtys(prev => ({ ...prev, [product.id]: parseInt(e.target.value, 10) || 1 }))}
@@ -1937,11 +2576,101 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                           >
                             {[1, 5, 10, 25, 50, 100].map(q => (
                               <option key={q} value={q}>
-                                {q} pcs
+                                {q} pcs ({(q * unitWeightKg).toFixed(1)} kg)
                               </option>
                             ))}
                           </select>
                         </div>
+                      </div>
+
+                      {/* Inline Pipe Gauge & Weight (kg) Calibration Bar */}
+                      <div className="grid grid-cols-12 gap-1.5 items-end pt-0.5 text-[11px]">
+                        <div className="col-span-5">
+                          <label className="block text-[9px] uppercase text-[var(--text-dim)] mb-0.5">Gauge</label>
+                          <select
+                            value={activeGauge}
+                            onChange={e => {
+                              const nextGauge = e.target.value;
+                              setSelectedGauges(prev => ({ ...prev, [product.id]: nextGauge }));
+                              setSelectedWeightsKg(prev => {
+                                if (!(product.id in prev)) return prev;
+                                const copy = { ...prev };
+                                delete copy[product.id];
+                                return copy;
+                              });
+                            }}
+                            className="w-full px-1.5 py-1 rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[10px] text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+                          >
+                            {CATALOG_GAUGE_CHOICES.map(g => (
+                              <option key={g} value={g}>
+                                {g}
+                              </option>
+                            ))}
+                            {!CATALOG_GAUGE_CHOICES.includes(activeGauge) && (
+                              <option value={activeGauge}>{activeGauge}</option>
+                            )}
+                          </select>
+                        </div>
+
+                        <div className={hasUnsavedChanges || isSpecSaved ? 'col-span-4' : 'col-span-7'}>
+                          <div className="flex items-center justify-between mb-0.5">
+                            <label className="text-[9px] uppercase text-[var(--text-dim)]">Wt (kg)</label>
+                            {hasManualOverride && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedWeightsKg(prev => {
+                                    const copy = { ...prev };
+                                    delete copy[product.id];
+                                    return copy;
+                                  });
+                                }}
+                                className="text-[9px] text-sky-400 hover:underline cursor-pointer"
+                                title={`Reset to ${autoComputedKg.toFixed(2)} kg`}
+                              >
+                                Auto
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center rounded bg-[var(--panel-raised)] border border-[var(--steel-line)] focus-within:border-[var(--yellow)] px-1.5 py-0.5">
+                            <input
+                              type="number"
+                              min={0.05}
+                              step={0.01}
+                              value={unitWeightKg}
+                              onChange={e => {
+                                const val = parseFloat(e.target.value);
+                                if (Number.isFinite(val) && val > 0) {
+                                  setSelectedWeightsKg(prev => ({
+                                    ...prev,
+                                    [product.id]: Math.round(val * 100) / 100
+                                  }));
+                                }
+                              }}
+                              className="w-full bg-transparent text-[10px] font-bold text-[var(--yellow)] tabular-nums focus:outline-none text-right"
+                              title="Adjust net weight in kg per piece"
+                            />
+                            <span className="text-[9px] text-[var(--text-dim)] ml-0.5">kg</span>
+                          </div>
+                        </div>
+
+                        {(hasUnsavedChanges || isSpecSaved) && (
+                          <div className="col-span-3">
+                            <button
+                              type="button"
+                              onClick={() => handleSaveCardWeightGauge(product)}
+                              className={`w-full py-1 px-1.5 rounded text-[10px] font-bold flex items-center justify-center gap-0.5 transition cursor-pointer ${
+                                isSpecSaved
+                                  ? 'bg-[var(--green)] text-white'
+                                  : 'bg-amber-500/20 border border-amber-500/40 text-[var(--yellow)] hover:bg-[var(--yellow)] hover:text-black'
+                              }`}
+                              title="Save adjusted gauge and kg weight to product & CAD blueprint"
+                            >
+                              {isSpecSaved ? <Check size={11} /> : <Save size={11} />}
+                              <span>{isSpecSaved ? 'Saved' : 'Save'}</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1987,26 +2716,45 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => setSelectedProduct(product)}
+                        onClick={() => openProductViewer(product, '3d')}
+                        className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500 hover:text-black text-[11px] font-bold text-sky-400 transition cursor-pointer whitespace-nowrap shrink-0"
+                        title="Open interactive 3D model viewer for this product"
+                      >
+                        <Box size={12} />
+                        <span>3D</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openProductViewer(product)}
                         className="p-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--yellow)] transition cursor-pointer"
-                        title="View full specification & BOM modal"
+                        title="View product image, kg weight, gauge & BOM specification"
                       >
                         <Eye size={13} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setCatalogDeleteTarget(product)}
+                        className="p-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--red)] hover:border-[var(--red)] transition cursor-pointer"
+                        title="Delete ready blueprint, product photo, or rod model"
+                      >
+                        <Trash2 size={13} />
                       </button>
                     </div>
 
                     <button
                       type="button"
                       onClick={() => handleAddWithFeedback(product)}
-                      className={`w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition active:scale-[0.98] cursor-pointer ${
+                      className={`w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition active:scale-[0.98] cursor-pointer tabular-nums ${
                         isAdded ? 'bg-[var(--green)] text-white' : 'bg-[var(--yellow)] text-black hover:opacity-90'
                       }`}
                     >
                       {isAdded ? <Check size={14} /> : <ShoppingCart size={14} />}
                       <span>
                         {isAdded
-                          ? `Added ${activeQty} pcs to POS`
-                          : `Add ${activeQty > 1 ? `${activeQty} pcs ` : ''}to Order (${fmt(product.price * activeQty)})`}
+                          ? `Added ${activeQty} pcs (${totalOrderKg.toFixed(2)} kg) to POS`
+                          : `Add ${activeQty > 1 ? `${activeQty} pcs (${totalOrderKg.toFixed(1)} kg) ` : `(${unitWeightLabel}) `}to Order · ${fmt(product.price * activeQty)}`}
                       </span>
                     </button>
                   </div>
@@ -2020,13 +2768,15 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
               <Images size={34} className="mx-auto text-[var(--text-dim)] opacity-60" />
               <p className="text-sm font-semibold text-[var(--text)]">No Fan Rods Match Filters</p>
               <p className="text-xs text-[var(--text-dim)]">
-                Reset active category, size, finish, or search criteria to inspect all showcase models.
+                Reset active category, size, gauge, weight, finish, or search criteria to inspect all showcase models.
               </p>
               <button
                 type="button"
                 onClick={() => {
                   setSelectedCat('All');
                   setSizeFilter('all');
+                  setGaugeFilter('all');
+                  setWeightBandFilter('all');
                   setFinishFilter('all');
                   setSearchQuery('');
                 }}
@@ -2055,7 +2805,11 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                   </h3>
                   <p className="text-xs text-[var(--text-dim)] tabular-nums truncate">
                     {calcRodType === 'pedestal' ? 'Pedestal Fan Extension Rod' : 'Ceiling Fan Down-Rod'} ·{' '}
-                    {calcDiameter}&quot; ({Math.round(calcDiameter * 25.4)} mm) · Ø{calcClampSize} · {calcGauge}
+                    {calcDiameter}&quot; ({Math.round(calcDiameter * 25.4)} mm) · Ø{calcClampSize} · {calcGauge} ·{' '}
+                    <span className="text-[var(--yellow)] font-semibold">
+                      {formatWeightKg(totalEstimatedWeightKg)}
+                    </span>{' '}
+                    ({fmt(Math.round(estimatedWholesalePrice / Math.max(0.01, totalEstimatedWeightKg)))}/kg)
                   </p>
                 </div>
               </div>
@@ -2090,6 +2844,22 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                   <Maximize2 size={13} className="text-[var(--yellow)]" />
                   <span>Fullscreen Studio</span>
                 </button>
+
+                {typeof selectedCatalogProductId === 'number' && (() => {
+                  const loadedProd = products.find(p => p.id === selectedCatalogProductId);
+                  if (!loadedProd) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setCatalogDeleteTarget(loadedProd)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--red)]/10 border border-[var(--red)]/30 hover:bg-[var(--red)] hover:text-white text-[var(--red)] font-bold text-xs transition cursor-pointer whitespace-nowrap"
+                      title="Delete loaded blueprint, attached photo, or rod model"
+                    >
+                      <Trash2 size={13} />
+                      <span>Delete</span>
+                    </button>
+                  );
+                })()}
               </div>
             </div>
 
@@ -2328,22 +3098,62 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Gauge & End Cut */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  {/* Gauge, Weight (kg) Calibration & End Cut */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                     <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1.5">
                       <label className="font-bold uppercase text-[var(--text)] block">Pipe Steel Gauge</label>
                       <select
                         value={calcGauge}
-                        onChange={e => setCalcGauge(e.target.value)}
+                        onChange={e => {
+                          setCalcGauge(e.target.value);
+                          setCalcWeightKgOverride(null);
+                        }}
                         className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-2 text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
                       >
                         <option value="14 Gauge">14 Gauge (2.0 mm Heavy)</option>
                         <option value="16 Gauge">16 Gauge (1.6 mm Commercial)</option>
                         <option value="18 Gauge">18 Gauge (1.2 mm Light)</option>
                         <option value="20 Gauge">20 Gauge (0.9 mm Extra Light)</option>
+                        <option value="22 Gauge">22 Gauge (0.7 mm Thinwall)</option>
                       </select>
                       <div className="text-[10px] text-[var(--text-dim)] tabular-nums">
                         Est. Pipe ID: {Math.max(2, Math.round((parseFloat(formatDiameterMm(calcClampSize)) - 2 * wallMmVal) * 10) / 10)} mm
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1.5">
+                      <div className="flex items-center justify-between gap-1">
+                        <label className="font-bold uppercase text-[var(--text)] block">Net Wt (kg / pc)</label>
+                        {calcWeightKgOverride !== null && (
+                          <button
+                            type="button"
+                            onClick={() => setCalcWeightKgOverride(null)}
+                            className="flex items-center gap-0.5 text-[10px] text-sky-400 hover:underline cursor-pointer"
+                            title={`Reset to Auto CAD (${autoEstimatedWeightKg.toFixed(2)} kg)`}
+                          >
+                            <RotateCcw size={10} />
+                            <span>Auto</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] focus-within:border-[var(--yellow)] px-2.5 py-1.5">
+                        <input
+                          type="number"
+                          min={0.05}
+                          step={0.01}
+                          value={totalEstimatedWeightKg}
+                          onChange={e => {
+                            const val = parseFloat(e.target.value);
+                            if (Number.isFinite(val) && val > 0) {
+                              setCalcWeightKgOverride(Math.round(val * 100) / 100);
+                            }
+                          }}
+                          className="w-full bg-transparent text-right font-bold text-[var(--yellow)] tabular-nums focus:outline-none"
+                        />
+                        <span className="text-[11px] font-bold text-[var(--text-dim)] ml-1">kg</span>
+                      </div>
+                      <div className="text-[10px] text-[var(--text-dim)] tabular-nums">
+                        Auto: {autoEstimatedWeightKg.toFixed(2)} kg · ~{(1 / Math.max(0.05, totalEstimatedWeightKg)).toFixed(1)} pcs/kg
                       </div>
                     </div>
 
@@ -2401,21 +3211,42 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                     })}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1.5">
-                      <label className="font-bold uppercase text-[var(--text)] block">Clamp Style</label>
-                      <select
-                        value={calcClampStyle}
-                        onChange={e => setCalcClampStyle(e.target.value as any)}
-                        className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-2 text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
-                      >
-                        <option value="standard">Standard Stamped Steel</option>
-                        <option value="heavy_duty">Forged Heavy-Duty Cast</option>
-                        <option value="ring_collar">Split Ring Locking Collar</option>
-                        <option value="welded_flange">Welded Base Flange</option>
-                        <option value="telescopic_sleeve">Telescopic Sleeve (Pedestal)</option>
-                      </select>
+                  <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="font-bold uppercase text-[var(--text)] block">Clamp Type (3 Factory Styles)</label>
+                      <span className="text-[10px] font-mono text-[var(--yellow)] font-bold">
+                        {formatClampTypeLabel(calcClampStyle)}
+                      </span>
                     </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'welded_local', label: 'Welded Local', desc: 'Welded collar sleeve' },
+                          { id: 'non_welded', label: 'Non Welded', desc: 'Y-shackle + rubber bobbin' },
+                          { id: 'special_type', label: 'Special Type', desc: 'Reinforced custom flange' }
+                        ] as const
+                      ).map(ct => {
+                        const active = calcClampStyle === ct.id;
+                        return (
+                          <button
+                            key={ct.id}
+                            type="button"
+                            onClick={() => setCalcClampStyle(ct.id)}
+                            className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                              active
+                                ? 'bg-[var(--yellow)]/15 border-[var(--yellow)] text-[var(--text)] font-bold'
+                                : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                            }`}
+                          >
+                            <span className="block text-[11px]">{ct.label}</span>
+                            <span className="text-[9.5px] opacity-75 font-normal">{ct.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 text-xs">
 
                     <div className="p-3.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-1.5">
                       <label className="font-bold uppercase text-[var(--text)] block">Clamp Stamping Gauge</label>
@@ -2877,7 +3708,8 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                   { id: 'rod', label: 'Tube' },
                   { id: 'clamps', label: 'Clamps' },
                   { id: 'garter_pin', label: 'Cotter Pin' },
-                  { id: 'exploded', label: 'Exploded' }
+                  { id: 'exploded', label: 'Exploded' },
+                  { id: '3d', label: '3D Model' }
                 ].map(v => (
                   <button
                     key={v.id}
@@ -2903,13 +3735,23 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                   <span className="font-bold text-amber-300">Net {totalEstimatedWeightKg} kg</span>
                 </div>
 
-                <RodBlueprintSvgOverlay
-                  specs={currentBlueprintSpecs}
-                  interactive={true}
-                  viewMode={designerCadViewMode}
-                  svgRef={designerSvgRef}
-                  className="w-full h-72 sm:h-80"
-                />
+                {designerCadViewMode === '3d' ? (
+                  <Rod3DViewer
+                    specs={currentBlueprintSpecs}
+                    unitWeightKg={totalEstimatedWeightKg}
+                    productName={currentBlueprintProduct.name}
+                    heightClassName="h-72 sm:h-80"
+                    compact={true}
+                  />
+                ) : (
+                  <RodBlueprintSvgOverlay
+                    specs={currentBlueprintSpecs}
+                    interactive={true}
+                    viewMode={designerCadViewMode}
+                    svgRef={designerSvgRef}
+                    className="w-full h-72 sm:h-80"
+                  />
+                )}
               </div>
 
               {/* BOM & Batch Estimator */}
@@ -2936,7 +3778,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                   <div className="p-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
                     <span className="text-[10px] text-[var(--text-dim)] block">Steel Pipe</span>
                     <span className="font-bold text-[var(--text)]">
-                      {(estimatedPipeWeightKg * designerBatchQty).toFixed(1)} kg
+                      {(effectivePipeWeightForRun * designerBatchQty).toFixed(1)} kg
                     </span>
                   </div>
                   <div className="p-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
@@ -2946,13 +3788,39 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                     </span>
                   </div>
                   <div className="p-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
-                    <span className="text-[10px] text-[var(--text-dim)] block">Unit Weight</span>
-                    <span className="font-bold text-[var(--yellow)]">{totalEstimatedWeightKg} kg</span>
+                    <div className="flex items-center justify-center gap-1">
+                      <span className="text-[10px] text-[var(--text-dim)]">Unit Wt (kg)</span>
+                      {calcWeightKgOverride !== null && (
+                        <button
+                          type="button"
+                          onClick={() => setCalcWeightKgOverride(null)}
+                          className="text-[9px] text-sky-400 hover:underline cursor-pointer"
+                        >
+                          Auto
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-center gap-0.5">
+                      <input
+                        type="number"
+                        min={0.05}
+                        step={0.01}
+                        value={totalEstimatedWeightKg}
+                        onChange={e => {
+                          const val = parseFloat(e.target.value);
+                          if (Number.isFinite(val) && val > 0) {
+                            setCalcWeightKgOverride(Math.round(val * 100) / 100);
+                          }
+                        }}
+                        className="w-14 bg-transparent border-b border-[var(--steel-line)] focus:border-[var(--yellow)] text-center font-bold text-[var(--yellow)] tabular-nums focus:outline-none"
+                      />
+                      <span className="font-bold text-[var(--yellow)]">kg</span>
+                    </div>
                   </div>
                   <div className="p-2 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)]">
                     <span className="text-[10px] text-[var(--text-dim)] block">Run Value</span>
                     <span className="font-bold text-[var(--green)]">
-                      Rs {fmt(estimatedWholesalePrice * designerBatchQty)}
+                      {fmt(estimatedWholesalePrice * designerBatchQty)}
                     </span>
                   </div>
                 </div>
@@ -3147,6 +4015,18 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                 >
                   {quickExportFeedback === 'manifest' ? <Check size={13} className="text-[var(--green)]" /> : <Download size={13} />}
                   <span>{quickExportFeedback === 'manifest' ? 'Manifest Saved' : 'Export Index CSV'}</span>
+                </button>
+              )}
+
+              {onOpenTaxReportModal && (
+                <button
+                  type="button"
+                  onClick={onOpenTaxReportModal}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/45 hover:bg-amber-500 hover:text-black text-xs font-bold text-amber-700 dark:text-amber-300 transition cursor-pointer whitespace-nowrap shrink-0"
+                  title="Generate Monthly Tax & GST Accounting Summary Report (CSV, PDF, JPG)"
+                >
+                  <Calculator size={13} />
+                  <span>Monthly Tax / GST</span>
                 </button>
               )}
             </div>
@@ -3676,152 +4556,487 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
         </div>
       )}
 
-      {/* Blueprint Detail Inspection Modal */}
-      {selectedProduct && (
-        <div
-          onClick={() => setSelectedProduct(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto"
-        >
+      {/* Product Image / Blueprint Detail Inspection Modal */}
+      {selectedProduct && (() => {
+        const viewerEng = resolveCardEngineering(selectedProduct);
+        const detailSpec = viewerEng.effectiveSpec;
+        const activeSizeStr = viewerEng.chosenSize;
+        const detailLengthIn = viewerEng.sizeVal;
+        const detailColor = viewerEng.activeColor;
+        const detailGauge = viewerEng.activeGauge;
+        const detailUnitKg = viewerEng.unitWeightKg;
+        const detailAutoKg = viewerEng.autoComputedKg;
+        const detailUnitLabel = formatWeightKg(detailUnitKg);
+        const detailRatePerKg = detailUnitKg > 0 ? Math.round((selectedProduct.price || 0) / detailUnitKg) : 0;
+        const detailWeightBreakdown = computeRodSpecsWeightKg({
+          rodType: detailSpec.rodType,
+          lengthInches: detailLengthIn,
+          diameterInches: detailSpec.diameterInches || detailSpec.clampSize,
+          clampSize: detailSpec.clampSize,
+          gauge: detailGauge,
+          clampGauge: detailSpec.clampGauge,
+          hasTopClamp: detailSpec.hasTopClamp,
+          hasBottomClamp: detailSpec.hasBottomClamp,
+          hasSafetySlit: detailSpec.hasSafetySlit
+        });
+        const modalActiveQty = selectedQtys[selectedProduct.id] || 1;
+        const modalBatchKg = Math.round(modalActiveQty * detailUnitKg * 100) / 100;
+        const hasRealPhoto = Boolean((selectedProduct.imageUrl || '').trim());
+        const isViewerSpecSaved = savedSpecFeedbackId === selectedProduct.id;
+
+        return (
           <div
-            onClick={e => e.stopPropagation()}
-            className="w-full max-w-2xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] my-auto"
+            onClick={() => setSelectedProduct(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto"
           >
-            <div className="p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)]">
-                  <FileText size={16} />
+            <div
+              onClick={e => e.stopPropagation()}
+              className="w-full max-w-2xl max-w-full overflow-x-hidden break-words bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] my-auto"
+            >
+              <div className="p-4 bg-[var(--panel-raised)] border-b border-[var(--steel-line)] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-[var(--yellow)]/15 border border-[var(--yellow)]/30 flex items-center justify-center text-[var(--yellow)] shrink-0">
+                    <FileText size={16} />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-serif font-bold text-base text-[var(--text)] truncate">{selectedProduct.name}</h3>
+                    <span className="text-[10px] font-mono text-[var(--yellow)] uppercase tabular-nums block truncate">
+                      {selectedProduct.cat} · {detailGauge} · {detailUnitLabel} · Technical Viewer
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="font-serif font-bold text-base text-[var(--text)]">{selectedProduct.name}</h3>
-                  <span className="text-[10px] font-mono text-[var(--yellow)] uppercase">
-                    {selectedProduct.cat} · Technical Specification
-                  </span>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg p-0.5 text-[10px] font-mono">
+                    <button
+                      type="button"
+                      onClick={() => setViewerMediaMode('3d')}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded font-bold transition cursor-pointer ${
+                        viewerMediaMode === '3d'
+                          ? 'bg-sky-500 text-black'
+                          : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      <Box size={11} />
+                      <span>3D Model</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewerMediaMode('blueprint')}
+                      className={`px-2 py-1 rounded font-bold transition cursor-pointer ${
+                        viewerMediaMode === 'blueprint'
+                          ? 'bg-[var(--yellow)] text-black'
+                          : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      CAD 2D
+                    </button>
+                    {hasRealPhoto && (
+                      <button
+                        type="button"
+                        onClick={() => setViewerMediaMode('photo')}
+                        className={`px-2 py-1 rounded font-bold transition cursor-pointer ${
+                          viewerMediaMode === 'photo'
+                            ? 'bg-[var(--yellow)] text-black'
+                            : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        Photo
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProduct(null)}
+                    className="p-1.5 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                  >
+                    <X size={16} />
+                  </button>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setSelectedProduct(null)}
-                className="p-1.5 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="p-5 flex-1 min-h-0 overflow-y-auto overscroll-y-contain space-y-5">
-              {(() => {
-                const detailSpec = customBlueprints[selectedProduct.id] || selectedProduct.blueprintSpecs;
-                return (
+              <div className="p-5 flex-1 min-h-0 overflow-y-auto overscroll-y-contain space-y-4">
+                {viewerMediaMode === '3d' ? (
+                  <Rod3DViewer
+                    specs={detailSpec}
+                    unitWeightKg={detailUnitKg}
+                    productName={selectedProduct.name}
+                    heightClassName="h-80 sm:h-96"
+                  />
+                ) : (
                   <FanRodWireframe
-                    sizeInches={detailSpec?.lengthInches || extractLengthNumber(selectedSizes[selectedProduct.id] || selectedProduct.size)}
-                    colorName={selectedColors[selectedProduct.id] || detailSpec?.finishColor || selectedProduct.color || 'Matt Black'}
-                    wireGauge={detailSpec?.gauge || selectedProduct.gauge || '16 Gauge'}
+                    sizeInches={detailLengthIn}
+                    colorName={detailColor}
+                    wireGauge={detailGauge}
+                    weightKg={detailUnitKg}
+                    imageUrl={selectedProduct.imageUrl}
+                    showPhoto={hasRealPhoto && viewerMediaMode === 'photo'}
                     specs={detailSpec}
                     isInspecting={true}
                   />
-                );
-              })()}
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
-                <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
-                  <span className="text-[10px] text-[var(--text-dim)] uppercase block">Length</span>
-                  <span className="font-bold text-[var(--text)]">{selectedSizes[selectedProduct.id] || selectedProduct.size || '18 inch'}</span>
-                </div>
-                <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
-                  <span className="text-[10px] text-[var(--text-dim)] uppercase block">Weight / Gauge</span>
-                  <span className="font-bold text-[var(--text)]">
-                    {selectedProduct.weight || '0.85 kg'} · {selectedProduct.gauge || '16G'}
-                  </span>
-                </div>
-                <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
-                  <span className="text-[10px] text-[var(--text-dim)] uppercase block">Surface Finish</span>
-                  <span className="font-bold text-[var(--text)]">
-                    {selectedColors[selectedProduct.id] || selectedProduct.color || 'Raw'}
-                  </span>
-                </div>
-                <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
-                  <span className="text-[10px] text-[var(--text-dim)] uppercase block">Wholesale Rate</span>
-                  <span className="font-bold text-[var(--green)]">Rs {fmt(selectedProduct.price)}</span>
-                </div>
-              </div>
-
-              <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-4">
-                <h4 className="font-serif font-bold text-xs uppercase text-[var(--yellow)] mb-2.5 flex items-center gap-1.5">
-                  <Layers size={14} />
-                  <span>Bill of Materials (Per Unit)</span>
-                </h4>
-
-                {selectedProduct.recipe && selectedProduct.recipe.length > 0 ? (
-                  <div className="divide-y divide-[var(--steel-line)]/50 text-xs tabular-nums">
-                    {selectedProduct.recipe.map((r: RecipeItem, idx: number) => (
-                      <div key={idx} className="flex items-center justify-between py-1.5">
-                        <span className="text-[var(--text)]">{r.material}</span>
-                        <span className="font-bold text-[var(--yellow)]">
-                          {r.weightPerUnit ? `${r.weightPerUnit} kg` : `${r.itemsPerUnit} pcs`}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-[var(--text-dim)]">
-                    Standard fabrication specification: Prime M.S. Steel Pipe ({selectedProduct.gauge || '16 Gauge'}), pre-drilled cotter holes & clamp fitting.
-                  </p>
                 )}
-              </div>
-            </div>
 
-            <div className="p-4 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex items-center justify-between gap-2 flex-wrap shrink-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleExportProductBlueprintJPG(selectedProduct)}
-                  disabled={isExportingBlueprint}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] text-xs font-bold transition cursor-pointer disabled:opacity-50"
-                >
-                  {isExportingBlueprint ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : blueprintSuccess ? (
-                    <CheckCircle2 size={14} className="text-[var(--green)]" />
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+                  <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
+                    <span className="text-[10px] text-[var(--text-dim)] uppercase block">Length &amp; OD</span>
+                    <span className="font-bold text-[var(--text)]">
+                      {activeSizeStr} · Ø{detailSpec.diameterInches || (selectedProduct.cat?.toLowerCase().includes('pedestal') ? '1"' : '3/4"')}
+                    </span>
+                  </div>
+                  <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
+                    <span className="text-[10px] text-[var(--text-dim)] uppercase block">Gauge &amp; Weight (kg)</span>
+                    <span className="font-bold text-[var(--yellow)] block">
+                      {detailGauge} · {detailUnitLabel}
+                    </span>
+                    <span className="text-[10px] text-[var(--text-dim)]">
+                      ({Math.round(detailUnitKg * 1000)} g / pc)
+                    </span>
+                  </div>
+                  <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
+                    <span className="text-[10px] text-[var(--text-dim)] uppercase block">Surface Finish</span>
+                    <span className="font-bold text-[var(--text)]">
+                      {isRawFinish(detailColor) ? 'Raw / Unpainted' : detailColor}
+                    </span>
+                  </div>
+                  <div className="bg-[var(--panel-raised)] p-2.5 rounded-lg border border-[var(--steel-line)]">
+                    <span className="text-[10px] text-[var(--text-dim)] uppercase block">Wholesale Rate</span>
+                    <span className="font-bold text-[var(--green)] block">{fmt(selectedProduct.price)} / pc</span>
+                    <span className="text-[10px] text-[var(--yellow)] font-semibold">~{fmt(detailRatePerKg)} / kg</span>
+                  </div>
+                </div>
+
+                {/* Live Pipe Gauge & Unit Weight (kg) Calibration Bar */}
+                <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-3.5 space-y-2.5 text-xs tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-serif font-bold text-xs uppercase text-[var(--yellow)]">
+                      <Sliders size={14} />
+                      <span>Adjust Pipe Gauge &amp; Net Weight (kg)</span>
+                    </div>
+                    {viewerEng.hasManualOverride && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedWeightsKg(prev => {
+                            const copy = { ...prev };
+                            delete copy[selectedProduct.id];
+                            return copy;
+                          });
+                        }}
+                        className="flex items-center gap-1 text-[11px] text-sky-400 hover:underline cursor-pointer"
+                      >
+                        <RotateCcw size={11} />
+                        <span>Reset Auto ({detailAutoKg.toFixed(2)} kg)</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                    <div className="sm:col-span-5">
+                      <label className="text-[10px] uppercase text-[var(--text-dim)] block mb-1">Pipe Gauge</label>
+                      <select
+                        value={detailGauge}
+                        onChange={e => {
+                          const nextGauge = e.target.value;
+                          setSelectedGauges(prev => ({ ...prev, [selectedProduct.id]: nextGauge }));
+                          setSelectedWeightsKg(prev => {
+                            if (!(selectedProduct.id in prev)) return prev;
+                            const copy = { ...prev };
+                            delete copy[selectedProduct.id];
+                            return copy;
+                          });
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-xs font-bold text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+                      >
+                        {CATALOG_GAUGE_CHOICES.map(g => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                        {!CATALOG_GAUGE_CHOICES.includes(detailGauge) && (
+                          <option value={detailGauge}>{detailGauge}</option>
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-4">
+                      <label className="text-[10px] uppercase text-[var(--text-dim)] block mb-1">Net Weight / pc (kg)</label>
+                      <div className="flex items-center rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] focus-within:border-[var(--yellow)] px-2.5 py-1.5">
+                        <input
+                          type="number"
+                          min={0.05}
+                          step={0.01}
+                          value={detailUnitKg}
+                          onChange={e => {
+                            const val = parseFloat(e.target.value);
+                            if (Number.isFinite(val) && val > 0) {
+                              const rounded = Math.round(val * 100) / 100;
+                              setSelectedWeightsKg(prev => ({ ...prev, [selectedProduct.id]: rounded }));
+                              if (viewerOrderUnit === 'kg') {
+                                setViewerTargetKgInput((modalActiveQty * rounded).toFixed(2));
+                              }
+                            }
+                          }}
+                          className="w-full bg-transparent text-right font-bold text-[var(--yellow)] focus:outline-none"
+                        />
+                        <span className="text-[11px] font-bold text-[var(--text-dim)] ml-1">kg</span>
+                      </div>
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveCardWeightGauge(selectedProduct)}
+                        className={`w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg font-bold text-xs transition cursor-pointer ${
+                          isViewerSpecSaved
+                            ? 'bg-[var(--green)] text-white'
+                            : 'bg-[var(--yellow)] text-black hover:opacity-90'
+                        }`}
+                      >
+                        {isViewerSpecSaved ? <Check size={13} /> : <Save size={13} />}
+                        <span>{isViewerSpecSaved ? 'Saved!' : 'Save Spec'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Pipe & Selling Weight Calculator (pcs <-> kg) */}
+                <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-3.5 space-y-3 text-xs tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-serif font-bold text-xs uppercase text-[var(--yellow)]">
+                      <Scale size={14} />
+                      <span>Order Quantity &amp; Weight Converter (pcs ↔ kg)</span>
+                    </div>
+                    <div className="flex items-center bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg p-0.5 text-[10px] font-mono">
+                      <button
+                        type="button"
+                        onClick={() => setViewerOrderUnit('pcs')}
+                        className={`px-2.5 py-1 rounded font-bold transition cursor-pointer ${
+                          viewerOrderUnit === 'pcs'
+                            ? 'bg-[var(--yellow)] text-black'
+                            : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        By Pieces (pcs)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewerOrderUnit('kg');
+                          setViewerTargetKgInput((modalActiveQty * detailUnitKg).toFixed(2));
+                        }}
+                        className={`px-2.5 py-1 rounded font-bold transition cursor-pointer ${
+                          viewerOrderUnit === 'kg'
+                            ? 'bg-[var(--yellow)] text-black'
+                            : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        By Weight (kg)
+                      </button>
+                    </div>
+                  </div>
+
+                  {viewerOrderUnit === 'pcs' ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[1, 10, 25, 50, 100, 250].map(q => (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => {
+                              setSelectedQtys(prev => ({ ...prev, [selectedProduct.id]: q }));
+                              setViewerTargetKgInput((q * detailUnitKg).toFixed(2));
+                            }}
+                            className={`px-2 py-1 rounded-md border text-[11px] font-bold transition cursor-pointer ${
+                              modalActiveQty === q
+                                ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
+                                : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                            }`}
+                          >
+                            {q} pcs ({(q * detailUnitKg).toFixed(1)} kg)
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5 ml-auto">
+                        <span className="text-[10px] text-[var(--text-dim)] uppercase">Custom pcs:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={modalActiveQty}
+                          onChange={e => {
+                            const q = Math.max(1, parseInt(e.target.value, 10) || 1);
+                            setSelectedQtys(prev => ({ ...prev, [selectedProduct.id]: q }));
+                            setViewerTargetKgInput((q * detailUnitKg).toFixed(2));
+                          }}
+                          className="w-20 px-2 py-1 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-right font-bold text-[var(--text)] focus:border-[var(--yellow)] focus:outline-none"
+                        />
+                      </div>
+                    </div>
                   ) : (
-                    <ImageIcon size={14} />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[5, 10, 25, 50, 100].map(kgPreset => {
+                          const pcsEst = Math.max(1, Math.round(kgPreset / Math.max(0.01, detailUnitKg)));
+                          return (
+                            <button
+                              key={kgPreset}
+                              type="button"
+                              onClick={() => {
+                                setViewerTargetKgInput(String(kgPreset));
+                                setSelectedQtys(prev => ({ ...prev, [selectedProduct.id]: pcsEst }));
+                              }}
+                              className={`px-2 py-1 rounded-md border text-[11px] font-bold transition cursor-pointer ${
+                                Math.abs(parseFloat(viewerTargetKgInput || '0') - kgPreset) < 0.05
+                                  ? 'bg-[var(--yellow)] text-black border-[var(--yellow)]'
+                                  : 'bg-[var(--panel)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)]'
+                              }`}
+                            >
+                              {kgPreset} kg (~{pcsEst} pcs)
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center gap-1.5 ml-auto">
+                        <span className="text-[10px] text-[var(--text-dim)] uppercase">Target kg:</span>
+                        <input
+                          type="number"
+                          min={0.1}
+                          step={0.5}
+                          value={viewerTargetKgInput}
+                          onChange={e => {
+                            const raw = e.target.value;
+                            setViewerTargetKgInput(raw);
+                            const kgVal = parseFloat(raw);
+                            if (Number.isFinite(kgVal) && kgVal > 0) {
+                              const pcs = Math.max(1, Math.round(kgVal / Math.max(0.01, detailUnitKg)));
+                              setSelectedQtys(prev => ({ ...prev, [selectedProduct.id]: pcs }));
+                            }
+                          }}
+                          className="w-24 px-2 py-1 rounded-lg bg-[var(--panel)] border border-[var(--steel-line)] text-right font-bold text-[var(--yellow)] focus:border-[var(--yellow)] focus:outline-none"
+                        />
+                        <span className="text-[11px] font-bold text-[var(--text-dim)]">kg</span>
+                      </div>
+                    </div>
                   )}
-                  <span>{blueprintSuccess ? 'Saved to Archive' : 'Export JPG'}</span>
-                </button>
 
-                <button
-                  type="button"
-                  onClick={() => handlePrintSpecSheet(selectedProduct)}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text)] hover:border-[var(--yellow)] transition cursor-pointer"
-                >
-                  <Printer size={14} />
-                  <span>Print Spec Sheet</span>
-                </button>
+                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[var(--steel-line)]/60 text-center">
+                    <div>
+                      <span className="text-[10px] text-[var(--text-dim)] block">Order Qty</span>
+                      <span className="font-bold text-[var(--text)]">{modalActiveQty} pcs</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[var(--text-dim)] block">Total Net Weight</span>
+                      <span className="font-bold text-[var(--yellow)]">{modalBatchKg.toFixed(2)} kg</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[var(--text-dim)] block">Order Total</span>
+                      <span className="font-bold text-[var(--green)]">
+                        {fmt(selectedProduct.price * modalActiveQty)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-4">
+                  <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+                    <h4 className="font-serif font-bold text-xs uppercase text-[var(--yellow)] flex items-center gap-1.5">
+                      <Layers size={14} />
+                      <span>Bill of Materials (Per Unit &amp; Batch kg)</span>
+                    </h4>
+                    <span className="text-[10px] font-mono text-[var(--text-dim)] tabular-nums">
+                      Est. Pipe {detailWeightBreakdown.pipeWeightKg.toFixed(2)} kg · Fittings {detailWeightBreakdown.fittingsWeightKg.toFixed(2)} kg
+                    </span>
+                  </div>
+
+                  {selectedProduct.recipe && selectedProduct.recipe.length > 0 ? (
+                    <div className="divide-y divide-[var(--steel-line)]/50 text-xs tabular-nums">
+                      {selectedProduct.recipe.map((r: RecipeItem, idx: number) => (
+                        <div key={idx} className="flex items-center justify-between py-1.5 gap-2">
+                          <span className="text-[var(--text)]">{r.material}</span>
+                          <span className="font-bold text-[var(--yellow)]">
+                            {r.weightPerUnit
+                              ? `${r.weightPerUnit} kg / pc${
+                                  modalActiveQty > 1 ? ` · ${(r.weightPerUnit * modalActiveQty).toFixed(2)} kg batch` : ''
+                                }`
+                              : `${r.itemsPerUnit} pcs / unit`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[var(--text-dim)]">
+                      Standard fabrication specification: Prime M.S. Steel Pipe ({detailGauge}, ~{detailWeightBreakdown.pipeWeightKg.toFixed(2)} kg), pre-drilled cotter holes &amp; clamp fitting (Total {detailUnitLabel}/pc).
+                    </p>
+                  )}
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedProduct(null)}
-                  className="px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleAddWithFeedback(selectedProduct);
-                    setSelectedProduct(null);
-                  }}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer"
-                >
-                  <ShoppingCart size={14} />
-                  <span>Add to POS Order</span>
-                </button>
+              <div className="p-4 bg-[var(--panel-raised)] border-t border-[var(--steel-line)] flex items-center justify-between gap-2 flex-wrap shrink-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCatalogDeleteTarget(selectedProduct)}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--red)]/10 border border-[var(--red)]/30 hover:bg-[var(--red)] hover:text-white text-[var(--red)] text-xs font-bold transition cursor-pointer"
+                    title="Delete ready blueprint, product photo, or rod model"
+                  >
+                    <Trash2 size={14} />
+                    <span>Delete</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleExportProductBlueprintJPG(selectedProduct)}
+                    disabled={isExportingBlueprint}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-[var(--text)] text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                  >
+                    {isExportingBlueprint ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : blueprintSuccess ? (
+                      <CheckCircle2 size={14} className="text-[var(--green)]" />
+                    ) : (
+                      <ImageIcon size={14} />
+                    )}
+                    <span>{blueprintSuccess ? 'Saved to Archive' : 'Export JPG'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handlePrintSpecSheet(selectedProduct)}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text)] hover:border-[var(--yellow)] transition cursor-pointer"
+                  >
+                    <Printer size={14} />
+                    <span>Print Spec Sheet</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProduct(null)}
+                    className="px-3 py-2 rounded-xl bg-[var(--panel)] border border-[var(--steel-line)] text-xs text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleAddWithFeedback(selectedProduct);
+                      setSelectedProduct(null);
+                    }}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer tabular-nums"
+                  >
+                    <ShoppingCart size={14} />
+                    <span>
+                      Add {modalActiveQty} pcs ({modalBatchKg.toFixed(2)} kg) · {fmt(selectedProduct.price * modalActiveQty)}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Export File High-Resolution Multi-Format Preview Modal */}
       {previewItem && (
@@ -4198,6 +5413,88 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
         </div>
       )}
 
+      {/* Catalog Ready Blueprint / Image / Product Delete Confirmation Modal */}
+      {catalogDeleteTarget && (() => {
+        const hasPhoto = Boolean((catalogDeleteTarget.imageUrl || '').trim());
+        const hasBlueprint = Boolean(customBlueprints[catalogDeleteTarget.id] || catalogDeleteTarget.blueprintSpecs);
+        return (
+          <div
+            onClick={() => setCatalogDeleteTarget(null)}
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans overflow-y-auto"
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto bg-[var(--panel)] border border-[var(--steel-line)] rounded-2xl p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center gap-3 text-[var(--red)]">
+                <Trash2 size={20} />
+                <div>
+                  <h3 className="font-serif font-bold text-base text-[var(--text)]">
+                    Delete Ready Blueprint / Image?
+                  </h3>
+                  <p className="text-xs text-[var(--text-dim)] font-mono">
+                    Choose what to remove for this rod model.
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-3 bg-[var(--panel-raised)] rounded-xl border border-[var(--steel-line)] text-xs font-mono space-y-1">
+                <p className="font-bold text-[var(--text)] line-clamp-1">{catalogDeleteTarget.name}</p>
+                <p className="text-[var(--text-dim)] text-[11px] tabular-nums">
+                  {catalogDeleteTarget.size || '18 inch'} · {catalogDeleteTarget.gauge || '16 Gauge'} ·{' '}
+                  {formatWeightKg(resolveProductWeightKg(catalogDeleteTarget, customBlueprints[catalogDeleteTarget.id]))}
+                </p>
+              </div>
+
+              <div className="space-y-2 font-mono text-xs">
+                {hasPhoto && onSaveProduct && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveProductPhoto(catalogDeleteTarget)}
+                    className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-amber-400 text-[var(--text)] font-bold cursor-pointer"
+                  >
+                    <span>Remove Attached Product Photo Only</span>
+                    <ImageIcon size={14} className="text-amber-400" />
+                  </button>
+                )}
+
+                {hasBlueprint && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteCustomBlueprint(catalogDeleteTarget)}
+                    className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 hover:bg-amber-500 hover:text-black text-[var(--yellow)] font-bold cursor-pointer"
+                  >
+                    <span>Delete Custom CAD Blueprint Specs</span>
+                    <Compass size={14} />
+                  </button>
+                )}
+
+                {onDeleteProduct && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteCatalogProduct(catalogDeleteTarget)}
+                    className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[var(--red)] text-white font-bold cursor-pointer hover:opacity-90"
+                  >
+                    <span>Delete Entire Rod Model (Recycle Bin)</span>
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex justify-end pt-1 font-mono text-xs">
+                <button
+                  type="button"
+                  onClick={() => setCatalogDeleteTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-[var(--text)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Interactive Rod Design Blueprint Studio Modal */}
       {blueprintStudioProduct && (
         <DesignBlueprintStudio
@@ -4205,6 +5502,8 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           language={language}
           companyName={companyName}
           isOpen={Boolean(blueprintStudioProduct)}
+          hasSavedBlueprint={Boolean(customBlueprints[blueprintStudioProduct.id] || blueprintStudioProduct.blueprintSpecs)}
+          onDeleteBlueprint={prod => setCatalogDeleteTarget(prod)}
           onClose={() => setBlueprintStudioProduct(null)}
           onSaveBlueprint={handleSaveBlueprint}
           onAddToCart={onAddToCart}

@@ -243,7 +243,15 @@ export interface RodBlueprintSpecs {
   gauge: string; // '14 Gauge', '16 Gauge', '18 Gauge', '20 Gauge'
   hasTopClamp: boolean;
   hasBottomClamp: boolean;
-  clampStyle: 'standard' | 'heavy_duty' | 'ring_collar' | 'welded_flange' | 'telescopic_sleeve';
+  clampStyle:
+    | 'welded_local'
+    | 'non_welded'
+    | 'special_type'
+    | 'standard'
+    | 'heavy_duty'
+    | 'ring_collar'
+    | 'welded_flange'
+    | 'telescopic_sleeve';
   clampSize?: string; // '3/4"', '1"', '1-1/4"', '1-1/2"'
   clampGauge?: string; // '14 Gauge', '16 Gauge', '18 Gauge'
   threadType?: 'without_thread' | 'top_only' | 'bottom_only' | 'both_ends';
@@ -284,6 +292,7 @@ export interface RodBlueprintSpecs {
   engineerSignOff?: string;
   cadRevision?: string;
   batchCode?: string;
+  weightKgOverride?: number;
 }
 
 export interface Product {

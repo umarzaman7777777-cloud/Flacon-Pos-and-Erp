@@ -17,6 +17,7 @@ import {
   Sliders,
   Share2,
   MessageCircle,
+  MessageSquare,
   Phone
 } from 'lucide-react';
 import { Transaction, CustomerPayment, AppLanguage, PrintPageSetup, Factory } from '../types';
@@ -41,6 +42,7 @@ import {
   resolveOrderClientContact,
   formatOrderWhatsAppMessage
 } from '../utils/whatsappShare';
+import { shareOrderViaSms } from '../utils/smsShare';
 import { hapticTap } from '../utils/haptics';
 
 interface TransactionPdfModalProps {
@@ -75,6 +77,7 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
   const [isSharingPdf, setIsSharingPdf] = useState(false);
   const [sharePdfSuccess, setSharePdfSuccess] = useState(false);
   const [whatsappShared, setWhatsappShared] = useState(false);
+  const [smsShared, setSmsShared] = useState(false);
   const [signatureAssets, setSignatureAssets] = useState(() => getSavedSignatureAssets());
 
   useEffect(() => {
@@ -84,6 +87,7 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
 
   useEffect(() => {
     setWhatsappShared(false);
+    setSmsShared(false);
   }, [transaction?.id]);
 
   if (!transaction) return null;
@@ -252,6 +256,23 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
     }
   };
 
+  const handleShareSms = async () => {
+    hapticTap();
+    try {
+      await shareOrderViaSms({
+        transaction,
+        customerPayments,
+        companyName,
+        factories,
+        variant: 'invoice'
+      });
+      setSmsShared(true);
+      setTimeout(() => setSmsShared(false), 2500);
+    } catch (err) {
+      console.warn('SMS invoice share error:', err);
+    }
+  };
+
   const paperSpec = PAPER_SIZE_SPECS[pageSetup.paperSize] || PAPER_SIZE_SPECS.a4;
 
   return (
@@ -367,6 +388,25 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
             >
               {whatsappShared ? <Check size={14} strokeWidth={2.5} /> : <MessageCircle size={14} />}
               <span>{whatsappShared ? 'WhatsApp Sent!' : 'WhatsApp'}</span>
+            </button>
+
+            {/* Direct Cellular SMS Short Summary Button */}
+            <button
+              type="button"
+              onClick={handleShareSms}
+              title={
+                clientContact.phoneDigits
+                  ? `Send short invoice & balance summary via cellular SMS to ${clientContact.rawContact}`
+                  : 'Send short invoice & balance summary via cellular SMS'
+              }
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer shadow-xs active:scale-95 ${
+                smsShared
+                  ? 'bg-sky-500 border-sky-400 text-black'
+                  : 'bg-sky-500/20 border-sky-500/50 text-sky-700 dark:text-sky-300 hover:bg-sky-500 hover:text-black'
+              }`}
+            >
+              {smsShared ? <Check size={14} strokeWidth={2.5} /> : <MessageSquare size={14} />}
+              <span>{smsShared ? 'SMS Opened!' : 'SMS'}</span>
             </button>
 
             {/* Share PDF Button */}
@@ -817,6 +857,19 @@ export const TransactionPdfModal: React.FC<TransactionPdfModalProps> = ({
             >
               {whatsappShared ? <Check size={13} strokeWidth={2.5} /> : <MessageCircle size={13} />}
               <span>{whatsappShared ? 'WhatsApp Opened' : 'Send WhatsApp'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleShareSms}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                smsShared
+                  ? 'bg-sky-500 border-sky-400 text-black'
+                  : 'bg-sky-500/15 border-sky-500/45 text-sky-700 dark:text-sky-300 hover:bg-sky-500 hover:text-black'
+              }`}
+              title="Open cellular Messages with short invoice & remaining balance summary"
+            >
+              {smsShared ? <Check size={13} strokeWidth={2.5} /> : <MessageSquare size={13} />}
+              <span>{smsShared ? 'SMS Opened' : 'Send SMS'}</span>
             </button>
             <button
               type="button"
