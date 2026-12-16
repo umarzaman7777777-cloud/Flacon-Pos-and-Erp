@@ -21,7 +21,11 @@ import {
   X,
   Scale,
   Receipt,
-  Package
+  Package,
+  MessageSquare,
+  Copy,
+  Check,
+  Send
 } from 'lucide-react';
 import {
   Factory,
@@ -32,7 +36,9 @@ import {
   LedgerColumnConfig,
   ExportDocumentConfig,
   RawStockItem,
-  Product
+  Product,
+  Transaction,
+  CustomerPayment
 } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
 import { fmt, todayISO, downloadCSV, amountInWordsEnglish, amountInWordsUrdu, exportTablePDF } from '../utils/helpers';
@@ -43,6 +49,13 @@ import {
   getStoredLedgerColumnConfig,
   saveStoredLedgerColumnConfig
 } from '../utils/ledgerExportHelper';
+import {
+  CustomerAccountSmsMode,
+  formatCustomerAccountSmsMessage,
+  formatLedgerEntrySmsMessage,
+  resolveFactorySmsTarget,
+  shareCustomTextViaSms
+} from '../utils/smsShare';
 import { EditLedgerEntryModal } from './EditLedgerEntryModal';
 import { LedgerStudioModal, DEFAULT_LEDGER_COLUMNS } from './LedgerStudioModal';
 
@@ -50,6 +63,8 @@ interface FactoriesViewProps {
   factories: Factory[];
   customerLedgers: CustomerLedgerAccount[];
   customLedgersList: CustomLedger[];
+  transactions?: Transaction[];
+  customerPayments?: CustomerPayment[];
   rawStock?: RawStockItem[];
   products?: Product[];
   language: AppLanguage;
@@ -77,6 +92,8 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
   factories = [],
   customerLedgers = [],
   customLedgersList = [],
+  transactions = [],
+  customerPayments = [],
   rawStock = [],
   products = [],
   language,
@@ -156,6 +173,20 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
   // Add Custom Ledger Dialog
   const [customLedgerModalOpen, setCustomLedgerModalOpen] = useState(false);
   const [newCustomLedgerName, setNewCustomLedgerName] = useState('');
+
+  // Cellular SMS Account & Pending Orders Composer State
+  const [smsComposer, setSmsComposer] = useState<{
+    factoryName: string;
+    mode: CustomerAccountSmsMode | 'entry';
+    phone: string;
+    message: string;
+    totalDebits: number;
+    totalCredits: number;
+    netBalance: number;
+    entries: CustomerLedgerEntry[];
+  } | null>(null);
+  const [smsCopied, setSmsCopied] = useState(false);
+  const [smsLaunched, setSmsLaunched] = useState(false);
 
   const t = (key: string) => TRANSLATIONS[language]?.[key] || TRANSLATIONS.en[key] || key;
 
@@ -543,7 +574,8 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
       exportDocConfig?.orientation || 'landscape',
       companyName,
       exportDocConfig?.subtitle || 'Fan Accessories · Gujrat',
-      exportDocConfig?.customNote || `Net Balance: ${fmt(activeBalance)} (${amountInWordsEnglish(activeBalance)})`,
+      exportDocConfig?.customNote ||
+        `Invoiced: ${fmt(activeLedgerDetails.totalDebits)} · Received: ${fmt(activeLedgerDetails.totalCredits)} · Closing Balance: ${fmt(Math.abs(activeBalance))} (${activeBalance > 0 ? 'Pending Dr' : activeBalance < 0 ? 'Advance Cr' : 'Settled'})`,
       exportDocConfig
     );
   };
@@ -560,9 +592,111 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
       companyName,
       exportDocConfig?.subtitle || 'Authorized Factory Customer Ledger Account',
       exportDocConfig?.customNote ||
-        `Net Balance: ${fmt(activeBalance)} (${activeBalance > 0 ? 'Receivable' : activeBalance < 0 ? 'Advance' : 'Settled'})`,
+        `Invoiced: ${fmt(activeLedgerDetails.totalDebits)} · Received: ${fmt(activeLedgerDetails.totalCredits)} · Closing Balance: ${fmt(Math.abs(activeBalance))} (${activeBalance > 0 ? 'Pending Dr' : activeBalance < 0 ? 'Advance Cr' : 'Settled'})`,
       exportDocConfig
     );
+  };
+
+  const handleOpenAccountSmsComposer = (factoryName: string, mode: CustomerAccountSmsMode = 'account') => {
+    const acc = customerLedgers.find(cl => cl.name === factoryName);
+    const entries = acc?.entries || [];
+    const details = computeCustomerLedgerDetails(entries);
+    const contact = resolveFactorySmsTarget(factoryName, factories);
+    const message = formatCustomerAccountSmsMessage({
+      factoryName,
+      totalDebits: details.totalDebits,
+      totalCredits: details.totalCredits,
+      netBalance: details.netBalance,
+      ledgerEntries: entries,
+      transactions,
+      customerPayments,
+      companyName,
+      mode
+    });
+    setSmsCopied(false);
+    setSmsLaunched(false);
+    setSmsComposer({
+      factoryName,
+      mode,
+      phone: contact.rawContact,
+      message,
+      totalDebits: details.totalDebits,
+      totalCredits: details.totalCredits,
+      netBalance: details.netBalance,
+      entries
+    });
+  };
+
+  const handleOpenEntrySmsComposer = (
+    factoryName: string,
+    entry: CustomerLedgerEntry & { runningBalance?: number }
+  ) => {
+    const acc = customerLedgers.find(cl => cl.name === factoryName);
+    const entries = acc?.entries || [];
+    const details = computeCustomerLedgerDetails(entries);
+    const contact = resolveFactorySmsTarget(factoryName, factories);
+    const message = formatLedgerEntrySmsMessage({
+      factoryName,
+      entry,
+      closingBalance: details.netBalance,
+      companyName
+    });
+    setSmsCopied(false);
+    setSmsLaunched(false);
+    setSmsComposer({
+      factoryName,
+      mode: 'entry',
+      phone: contact.rawContact,
+      message,
+      totalDebits: details.totalDebits,
+      totalCredits: details.totalCredits,
+      netBalance: details.netBalance,
+      entries
+    });
+  };
+
+  const handleSwitchSmsMode = (nextMode: CustomerAccountSmsMode) => {
+    if (!smsComposer) return;
+    const message = formatCustomerAccountSmsMessage({
+      factoryName: smsComposer.factoryName,
+      totalDebits: smsComposer.totalDebits,
+      totalCredits: smsComposer.totalCredits,
+      netBalance: smsComposer.netBalance,
+      ledgerEntries: smsComposer.entries,
+      transactions,
+      customerPayments,
+      companyName,
+      mode: nextMode
+    });
+    setSmsCopied(false);
+    setSmsLaunched(false);
+    setSmsComposer(prev => (prev ? { ...prev, mode: nextMode, message } : null));
+  };
+
+  const handleLaunchAccountSms = async () => {
+    if (!smsComposer || !smsComposer.message.trim()) return;
+    const { smsTarget } = resolveFactorySmsTarget(
+      smsComposer.factoryName,
+      factories,
+      smsComposer.phone
+    );
+    await shareCustomTextViaSms({
+      message: smsComposer.message,
+      smsTarget
+    });
+    setSmsLaunched(true);
+    setTimeout(() => setSmsLaunched(false), 3000);
+  };
+
+  const handleCopyAccountSms = async () => {
+    if (!smsComposer || !smsComposer.message.trim()) return;
+    try {
+      await navigator.clipboard.writeText(smsComposer.message);
+      setSmsCopied(true);
+      setTimeout(() => setSmsCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
   };
 
   const debitPreviewNum = parseFloat(entryDebit) || 0;
@@ -848,6 +982,15 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                     Dr {fmt(totalDebit)} · Cr {fmt(totalCredit)}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAccountSmsComposer(f.name, isOwed ? 'pending_orders' : 'account')}
+                      className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500 hover:text-black text-sky-400 text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                      title="Send short account & pending balance summary via cellular SMS"
+                    >
+                      <MessageSquare size={11} />
+                      <span>SMS</span>
+                    </button>
                     {isOwed && (
                       <button
                         type="button"
@@ -934,6 +1077,15 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap" data-label="Actions" data-card-role="actions" onClick={e => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenAccountSmsComposer(f.name, isOwed ? 'pending_orders' : 'account')}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-sky-500/15 border border-sky-500/40 text-sky-400 hover:bg-sky-500 hover:text-black font-bold text-[11px] cursor-pointer"
+                            title="Send short account & pending balance summary via cellular SMS"
+                          >
+                            <MessageSquare size={11} />
+                            <span>SMS</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleOpenFactoryLedger(f.name, 'payment')}
@@ -1178,6 +1330,15 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
               <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
+                  onClick={() => handleOpenAccountSmsComposer(selectedLedgerFactory, activeBalance > 0 ? 'pending_orders' : 'account')}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/45 hover:bg-sky-500 hover:text-black text-xs font-bold text-sky-400 transition cursor-pointer whitespace-nowrap"
+                  title="Send short account statistics or by-order pending balance via cellular SMS (works offline)"
+                >
+                  <MessageSquare size={12} />
+                  <span>SMS</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleExportLedgerCSV()}
                   className="px-2.5 py-1.5 rounded-lg bg-[var(--panel-raised)] border border-[var(--steel-line)] hover:border-[var(--yellow)] text-xs font-semibold text-[var(--text)] transition cursor-pointer whitespace-nowrap"
                 >
@@ -1249,15 +1410,26 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                     </span>
                   </div>
                 </div>
-                {activeBalance > 0 && (
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
                   <button
                     type="button"
-                    onClick={handleSettleFullBalance}
-                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500 hover:text-black text-emerald-400 text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+                    onClick={() => handleOpenAccountSmsComposer(selectedLedgerFactory, activeBalance > 0 ? 'pending_orders' : 'account')}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500 hover:text-black text-sky-400 text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                    title="Send short account balance & pending summary via cellular SMS"
                   >
-                    Settle Full
+                    <MessageSquare size={11} />
+                    <span>{activeBalance > 0 ? 'SMS Pending' : 'SMS Stats'}</span>
                   </button>
-                )}
+                  {activeBalance > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSettleFullBalance}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500 hover:text-black text-emerald-400 text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                    >
+                      Settle Full
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1459,6 +1631,14 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                         )}
                         <td className="p-2.5 text-center whitespace-nowrap" data-label="Actions" data-card-role="actions">
                           <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEntrySmsComposer(selectedLedgerFactory, e)}
+                              className="p-1.5 rounded-md text-sky-400 hover:bg-sky-500 hover:text-black transition cursor-pointer"
+                              title="Send this entry & closing balance via cellular SMS"
+                            >
+                              <MessageSquare size={13} />
+                            </button>
                             <button
                               type="button"
                               onClick={() => setEditingEntry(e)}
@@ -1989,6 +2169,118 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
                 className="flex-1 py-2 rounded-lg bg-[var(--yellow)] text-black font-bold text-xs cursor-pointer"
               >
                 Create Ledger
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cellular SMS Account & Pending Orders Summary Modal */}
+      {smsComposer && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto">
+          <div className="w-full max-w-md bg-[var(--panel)] border border-sky-500/45 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5 max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-sky-500/15 border border-sky-500/35 text-sky-400 shrink-0">
+                  <MessageSquare size={18} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-serif font-bold text-base text-[var(--text)] truncate">
+                    Cellular SMS Summary
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-dim)] truncate">
+                    {smsComposer.factoryName} · Works offline over SIM network
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSmsComposer(null)}
+                className="p-1.5 rounded-lg border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer shrink-0"
+                aria-label="Close SMS composer"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            {smsComposer.mode !== 'entry' && (
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] text-xs">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchSmsMode('account')}
+                  className={`py-1.5 px-2.5 rounded-lg font-bold transition cursor-pointer ${
+                    smsComposer.mode === 'account'
+                      ? 'bg-sky-500 text-black shadow-xs'
+                      : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  Short Account Stats
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchSmsMode('pending_orders')}
+                  className={`py-1.5 px-2.5 rounded-lg font-bold transition cursor-pointer ${
+                    smsComposer.mode === 'pending_orders'
+                      ? 'bg-sky-500 text-black shadow-xs'
+                      : 'text-[var(--text-dim)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  By Pending Orders
+                </button>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <label className="block text-[11px] font-semibold text-[var(--text-dim)]">
+                Recipient Mobile Number (SIM)
+              </label>
+              <div className="relative">
+                <Phone size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
+                <input
+                  type="tel"
+                  value={smsComposer.phone}
+                  onChange={e =>
+                    setSmsComposer(prev => (prev ? { ...prev, phone: e.target.value } : null))
+                  }
+                  placeholder="e.g. 0300-1234567 (leave blank to pick in SMS app)"
+                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-8 pr-3 py-2 text-xs font-mono text-[var(--text)] focus:outline-none focus:border-sky-400"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <label className="font-semibold text-[var(--text-dim)]">SMS Text Preview</label>
+                <span className="font-mono text-[10px] text-sky-400 tabular-nums">
+                  {smsComposer.message.length} chars · {Math.max(1, Math.ceil(smsComposer.message.length / 160))} SMS
+                </span>
+              </div>
+              <textarea
+                rows={7}
+                value={smsComposer.message}
+                onChange={e =>
+                  setSmsComposer(prev => (prev ? { ...prev, message: e.target.value } : null))
+                }
+                className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-3 text-xs font-mono text-[var(--text)] leading-relaxed focus:outline-none focus:border-sky-400 resize-y"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleCopyAccountSms}
+                className="px-3 py-2.5 rounded-xl border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-[var(--yellow)] text-xs font-bold text-[var(--text)] flex items-center gap-1.5 transition cursor-pointer shrink-0"
+              >
+                {smsCopied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                <span>{smsCopied ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLaunchAccountSms}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-black font-bold text-xs flex items-center justify-center gap-1.5 shadow transition active:scale-95 cursor-pointer"
+              >
+                {smsLaunched ? <Check size={14} strokeWidth={2.5} /> : <Send size={13} />}
+                <span>{smsLaunched ? 'SMS App Opened' : 'Send via Cellular SMS'}</span>
               </button>
             </div>
           </div>

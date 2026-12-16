@@ -47,7 +47,10 @@ import {
   RotateCcw,
   Box,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  MessageSquare,
+  Phone,
+  Send
 } from 'lucide-react';
 import { Product, AppLanguage, RecipeItem, ExportedItem, RodBlueprintSpecs } from '../types';
 import { DesignBlueprintStudio, RodBlueprintSvgOverlay } from './DesignBlueprintStudio';
@@ -82,6 +85,14 @@ import { triggerUniversalDownload, shareExportFile } from '../utils/universalDow
 import { getAllExportsFromIndexedDb } from '../utils/exportDb';
 import { triggerHaptic } from '../utils/haptics';
 import { triggerDirectPrint } from '../utils/printPortal';
+import {
+  DEFAULT_PRODUCT_SMS_PRESETS,
+  ProductSmsAvailabilityPreset,
+  formatProductSpecSmsMessage,
+  formatSmsRecipient,
+  shareCustomTextViaSms
+} from '../utils/smsShare';
+import { formatWhatsAppPhone } from '../utils/whatsappShare';
 
 interface GalleryViewProps {
   products: Product[];
@@ -733,6 +744,25 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   const [viewerOrderUnit, setViewerOrderUnit] = useState<'pcs' | 'kg'>('pcs');
   const [viewerTargetKgInput, setViewerTargetKgInput] = useState<string>('');
   const [cartFeedback, setCartFeedback] = useState<number | null>(null);
+  const [smsFeedbackId, setSmsFeedbackId] = useState<number | null>(null);
+  const [customSmsPresets, setCustomSmsPresets] = useState<ProductSmsAvailabilityPreset[]>(() => {
+    try {
+      const saved = localStorage.getItem('falcon_product_sms_presets');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [productSmsModal, setProductSmsModal] = useState<{
+    productId: number;
+    baseParams: Parameters<typeof formatProductSpecSmsMessage>[0];
+    selectedPresetId: string;
+    availabilityTemplate: string;
+    newPresetLabel: string;
+    phone: string;
+    message: string;
+    copied: boolean;
+  } | null>(null);
   const [selectedColors, setSelectedColors] = useState<Record<number, string>>({});
   const [selectedSizes, setSelectedSizes] = useState<Record<number, string>>({});
   const [customSizeEditingId, setCustomSizeEditingId] = useState<number | null>(null);
@@ -2828,20 +2858,68 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleAddWithFeedback(product)}
-                      className={`w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition active:scale-[0.98] cursor-pointer tabular-nums ${
-                        isAdded ? 'bg-[var(--green)] text-white' : 'bg-[var(--yellow)] text-black hover:opacity-90'
-                      }`}
-                    >
-                      {isAdded ? <Check size={14} /> : <ShoppingCart size={14} />}
-                      <span>
-                        {isAdded
-                          ? `Added ${activeQty} pcs (${totalOrderKg.toFixed(2)} kg) to POS`
-                          : `Add ${activeQty > 1 ? `${activeQty} pcs (${totalOrderKg.toFixed(1)} kg) ` : `(${unitWeightLabel}) `}to Order · ${fmt(product.price * activeQty)}`}
-                      </span>
-                    </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('click');
+                          const clampLabel = `${formatClampTypeLabel(effectiveSpec.clampStyle)} (${effectiveSpec.clampGauge || activeGauge})`;
+                          const threadLabel =
+                            effectiveSpec.threadType && effectiveSpec.threadType !== 'without_thread'
+                              ? effectiveSpec.threadType.replace(/_/g, ' ')
+                              : 'Plain Ends';
+                          const baseParams: Parameters<typeof formatProductSpecSmsMessage>[0] = {
+                            product,
+                            companyName,
+                            lengthInches: sizeVal,
+                            diameterLabel: cardDiaLabel,
+                            diameterMm: cardDiaMm,
+                            wallMm: cardWallMm,
+                            gauge: activeGauge,
+                            colorName: activeColor,
+                            unitWeightKg,
+                            ratePerKg,
+                            clampLabel,
+                            threadLabel
+                          };
+                          const initialMessage = formatProductSpecSmsMessage(baseParams);
+                          setProductSmsModal({
+                            productId: product.id,
+                            baseParams,
+                            selectedPresetId: 'live_stock',
+                            availabilityTemplate: '',
+                            newPresetLabel: '',
+                            phone: '',
+                            message: initialMessage,
+                            copied: false
+                          });
+                        }}
+                        className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-bold transition active:scale-[0.98] cursor-pointer whitespace-nowrap ${
+                          smsFeedbackId === product.id
+                            ? 'bg-sky-500 border-sky-400 text-black'
+                            : 'bg-sky-500/15 border-sky-500/45 text-sky-400 hover:bg-sky-500 hover:text-black'
+                        }`}
+                        title="Customize availability template and dispatch specs via cellular SMS"
+                      >
+                        {smsFeedbackId === product.id ? <Check size={14} strokeWidth={2.5} /> : <MessageSquare size={14} />}
+                        <span>{smsFeedbackId === product.id ? 'SMS Opened' : 'Send via SMS'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleAddWithFeedback(product)}
+                        className={`w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold transition active:scale-[0.98] cursor-pointer tabular-nums truncate ${
+                          isAdded ? 'bg-[var(--green)] text-white' : 'bg-[var(--yellow)] text-black hover:opacity-90'
+                        }`}
+                      >
+                        {isAdded ? <Check size={14} /> : <ShoppingCart size={14} />}
+                        <span className="truncate">
+                          {isAdded
+                            ? `Added ${activeQty} pcs`
+                            : `Add ${activeQty > 1 ? `${activeQty} pcs ` : ''}· ${fmt(product.price * activeQty)}`}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -5593,6 +5671,283 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           onSaveBlueprint={handleSaveBlueprint}
           onAddToCart={onAddToCart}
         />
+      )}
+
+      {/* Product Gallery SMS Quick Action & Stock Template Customization Modal */}
+      {productSmsModal && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-3 sm:p-4 overflow-y-auto">
+          <div className="w-full max-w-md bg-[var(--panel)] border border-sky-500/45 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5 max-h-[92dvh] overflow-y-auto overscroll-y-contain my-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-sky-500/15 border border-sky-500/35 text-sky-400 shrink-0">
+                  <MessageSquare size={18} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-serif font-bold text-base text-[var(--text)] truncate">
+                    Send Spec &amp; Stock SMS
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-dim)] truncate">
+                    {productSmsModal.baseParams.product.name} · {productSmsModal.baseParams.lengthInches}&quot; · {productSmsModal.baseParams.gauge}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProductSmsModal(null)}
+                className="p-1.5 rounded-lg border border-[var(--steel-line)] text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer shrink-0"
+                aria-label="Close product SMS modal"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            {/* Preset Stock Availability Templates */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-semibold text-[var(--text-dim)]">
+                  Stock Availability Preset
+                </label>
+                <span className="text-[10px] font-mono text-sky-400">Tap to personalize</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[...DEFAULT_PRODUCT_SMS_PRESETS, ...customSmsPresets].map(preset => {
+                  const isActive = productSmsModal.selectedPresetId === preset.id;
+                  return (
+                    <div key={preset.id} className="inline-flex items-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextMessage = formatProductSpecSmsMessage({
+                            ...productSmsModal.baseParams,
+                            availabilityTemplate: preset.template
+                          });
+                          setProductSmsModal(prev =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  selectedPresetId: preset.id,
+                                  availabilityTemplate: preset.template,
+                                  message: nextMessage,
+                                  copied: false
+                                }
+                              : null
+                          );
+                        }}
+                        className={`px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer border ${
+                          preset.isCustom ? 'rounded-l-lg border-r-0' : 'rounded-lg'
+                        } ${
+                          isActive
+                            ? 'bg-sky-500 border-sky-400 text-black font-bold'
+                            : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text)] hover:border-sky-400/70'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                      {preset.isCustom && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = customSmsPresets.filter(p => p.id !== preset.id);
+                            setCustomSmsPresets(updated);
+                            try {
+                              localStorage.setItem('falcon_product_sms_presets', JSON.stringify(updated));
+                            } catch {
+                              // Ignore storage error
+                            }
+                            if (productSmsModal.selectedPresetId === preset.id) {
+                              const resetMsg = formatProductSpecSmsMessage(productSmsModal.baseParams);
+                              setProductSmsModal(prev =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      selectedPresetId: 'live_stock',
+                                      availabilityTemplate: '',
+                                      message: resetMsg
+                                    }
+                                  : null
+                              );
+                            }
+                          }}
+                          className={`px-1.5 py-1 rounded-r-lg border text-[10px] cursor-pointer transition ${
+                            isActive
+                              ? 'bg-sky-500 border-sky-400 text-black hover:bg-sky-600'
+                              : 'bg-[var(--panel-raised)] border-[var(--steel-line)] text-[var(--text-dim)] hover:text-rose-400'
+                          }`}
+                          title="Delete custom preset"
+                          aria-label={`Delete preset ${preset.label}`}
+                        >
+                          <X size={10} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Custom Stock Availability Line + Save New Preset */}
+            <div className="p-2.5 rounded-xl bg-[var(--panel-raised)] border border-[var(--steel-line)] space-y-2">
+              <label className="block text-[11px] font-semibold text-[var(--text-dim)]">
+                Personalize Stock Availability Line
+              </label>
+              <input
+                type="text"
+                value={productSmsModal.availabilityTemplate}
+                onChange={e => {
+                  const val = e.target.value;
+                  const nextMsg = formatProductSpecSmsMessage({
+                    ...productSmsModal.baseParams,
+                    availabilityTemplate: val
+                  });
+                  setProductSmsModal(prev =>
+                    prev
+                      ? {
+                          ...prev,
+                          selectedPresetId: 'custom_inline',
+                          availabilityTemplate: val,
+                          message: nextMsg,
+                          copied: false
+                        }
+                      : null
+                  );
+                }}
+                placeholder="e.g. Ready in 200 pcs — Dispatch by 4 PM today"
+                className="w-full bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1.5 text-xs text-[var(--text)] focus:outline-none focus:border-sky-400"
+              />
+              {productSmsModal.availabilityTemplate.trim() && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={productSmsModal.newPresetLabel}
+                    onChange={e =>
+                      setProductSmsModal(prev =>
+                        prev ? { ...prev, newPresetLabel: e.target.value } : null
+                      )
+                    }
+                    placeholder="Preset name (e.g. Evening Dispatch)"
+                    className="flex-1 min-w-0 bg-[var(--panel)] border border-[var(--steel-line)] rounded-lg px-2.5 py-1 text-[11px] text-[var(--text)] focus:outline-none focus:border-[var(--yellow)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const tpl = productSmsModal.availabilityTemplate.trim();
+                      if (!tpl) return;
+                      const label = productSmsModal.newPresetLabel.trim() || tpl.slice(0, 18);
+                      const newPreset: ProductSmsAvailabilityPreset = {
+                        id: `custom_${Date.now()}`,
+                        label,
+                        template: tpl,
+                        isCustom: true
+                      };
+                      const updated = [...customSmsPresets, newPreset];
+                      setCustomSmsPresets(updated);
+                      try {
+                        localStorage.setItem('falcon_product_sms_presets', JSON.stringify(updated));
+                      } catch {
+                        // Ignore storage error
+                      }
+                      setProductSmsModal(prev =>
+                        prev
+                          ? {
+                              ...prev,
+                              selectedPresetId: newPreset.id,
+                              newPresetLabel: ''
+                            }
+                          : null
+                      );
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--yellow)]/20 border border-[var(--yellow)]/50 hover:bg-[var(--yellow)] hover:text-black text-[var(--yellow)] text-[11px] font-bold flex items-center gap-1 transition cursor-pointer shrink-0"
+                  >
+                    <Plus size={11} />
+                    <span>Save Preset</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Optional Recipient SIM Number */}
+            <div className="space-y-1">
+              <label className="block text-[11px] font-semibold text-[var(--text-dim)]">
+                Recipient Mobile Number (Optional)
+              </label>
+              <div className="relative">
+                <Phone size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
+                <input
+                  type="tel"
+                  value={productSmsModal.phone}
+                  onChange={e =>
+                    setProductSmsModal(prev => (prev ? { ...prev, phone: e.target.value } : null))
+                  }
+                  placeholder="e.g. 0300-1234567 (leave blank to pick in SMS app)"
+                  className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-lg pl-8 pr-3 py-1.5 text-xs font-mono text-[var(--text)] focus:outline-none focus:border-sky-400"
+                />
+              </div>
+            </div>
+
+            {/* Editable SMS Preview */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <label className="font-semibold text-[var(--text-dim)]">SMS Text Preview</label>
+                <span className="font-mono text-[10px] text-sky-400 tabular-nums">
+                  {productSmsModal.message.length} chars · {Math.max(1, Math.ceil(productSmsModal.message.length / 160))} SMS
+                </span>
+              </div>
+              <textarea
+                rows={7}
+                value={productSmsModal.message}
+                onChange={e =>
+                  setProductSmsModal(prev =>
+                    prev ? { ...prev, message: e.target.value, copied: false } : null
+                  )
+                }
+                className="w-full bg-[var(--panel-raised)] border border-[var(--steel-line)] rounded-xl p-3 text-xs font-mono text-[var(--text)] leading-relaxed focus:outline-none focus:border-sky-400 resize-y"
+              />
+            </div>
+
+            {/* Dispatch Actions */}
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(productSmsModal.message);
+                    setProductSmsModal(prev => (prev ? { ...prev, copied: true } : null));
+                    setTimeout(() => {
+                      setProductSmsModal(prev => (prev ? { ...prev, copied: false } : null));
+                    }, 2000);
+                  } catch {
+                    // Ignore clipboard error
+                  }
+                }}
+                className="px-3 py-2.5 rounded-xl border border-[var(--steel-line)] bg-[var(--panel-raised)] hover:border-[var(--yellow)] text-xs font-bold text-[var(--text)] flex items-center gap-1.5 transition cursor-pointer shrink-0"
+              >
+                {productSmsModal.copied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                <span>{productSmsModal.copied ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const targetProductId = productSmsModal.productId;
+                  const digits = formatWhatsAppPhone(productSmsModal.phone);
+                  const smsTarget = formatSmsRecipient(digits, productSmsModal.phone);
+                  await shareCustomTextViaSms({
+                    message: productSmsModal.message,
+                    smsTarget
+                  });
+                  setSmsFeedbackId(targetProductId);
+                  setTimeout(() => {
+                    setSmsFeedbackId(prev => (prev === targetProductId ? null : prev));
+                  }, 2200);
+                  setProductSmsModal(null);
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-black font-bold text-xs flex items-center justify-center gap-1.5 shadow transition active:scale-95 cursor-pointer"
+              >
+                <Send size={13} />
+                <span>Send via Cellular SMS</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

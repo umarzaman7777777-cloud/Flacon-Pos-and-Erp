@@ -15,13 +15,15 @@ import {
   Printer,
   Mail,
   Smartphone,
-  RefreshCw
+  RefreshCw,
+  MessageSquare
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { saveFileNatively } from '../utils/nativeFileSaver';
 import { shareExportFile, openExportFile, dataUriToBlob } from '../utils/universalDownloader';
 import { triggerHaptic } from '../utils/haptics';
 import { triggerDirectPrint } from '../utils/printPortal';
+import { formatExportSummarySmsMessage, shareCustomTextViaSms } from '../utils/smsShare';
 
 export interface ExportReadyEventDetail {
   fileName: string;
@@ -269,6 +271,25 @@ export const ExportDownloadToast: React.FC = () => {
     }
   };
 
+  const handleShareSmsSummary = async () => {
+    if (!activeExport) return;
+    try {
+      triggerHaptic('click');
+      const rawText = activeExport.rawContent || (isCsv ? getDecodedCsvText() : undefined);
+      const summary = formatExportSummarySmsMessage({
+        fileName: activeExport.fileName,
+        companyName: activeExport.tableData?.companyName,
+        tableData: activeExport.tableData,
+        rawContent: rawText
+      });
+      await shareCustomTextViaSms({ message: summary });
+      setShareFeedback('SMS Opened');
+      setTimeout(() => setShareFeedback(null), 3000);
+    } catch (err) {
+      console.warn('SMS share error:', err);
+    }
+  };
+
   // Direct native app open (e.g. Adobe/Google Drive PDF viewer, Google Sheets/Excel for CSV, Gallery for JPG)
   const handleOpenNatively = async () => {
     if (!activeExport) return;
@@ -468,6 +489,21 @@ export const ExportDownloadToast: React.FC = () => {
             <span>
               {shareFeedback && shareFeedback.includes('WhatsApp') ? shareFeedback : 'WhatsApp'}
             </span>
+          </button>
+
+          {/* Direct Cellular SMS Short Summary */}
+          <button
+            type="button"
+            onClick={handleShareSmsSummary}
+            className="whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-black font-bold text-xs uppercase shadow transition active:scale-95 cursor-pointer"
+            title="Send short text summary over Cellular SMS (no internet needed)"
+          >
+            {shareFeedback === 'SMS Opened' ? (
+              <Check size={14} className="text-black" />
+            ) : (
+              <MessageSquare size={14} />
+            )}
+            <span>{shareFeedback === 'SMS Opened' ? 'SMS Opened' : 'SMS'}</span>
           </button>
 
           {/* In-App Preview / Inspect Modal Trigger */}
@@ -854,6 +890,17 @@ export const ExportDownloadToast: React.FC = () => {
                   <span>{shareFeedback && shareFeedback.includes('WhatsApp') ? shareFeedback : 'WhatsApp'}</span>
                 </button>
 
+                {/* Direct Cellular SMS Button */}
+                <button
+                  type="button"
+                  onClick={handleShareSmsSummary}
+                  className="whitespace-nowrap shrink-0 flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-black font-bold text-xs uppercase shadow transition active:scale-95 cursor-pointer"
+                  title="Send short text summary over Cellular SMS (offline)"
+                >
+                  {shareFeedback === 'SMS Opened' ? <Check size={13} className="text-black" /> : <MessageSquare size={13} />}
+                  <span>{shareFeedback === 'SMS Opened' ? 'SMS Opened' : 'SMS'}</span>
+                </button>
+
                 {/* Download Button */}
                 <button
                   type="button"
@@ -930,6 +977,22 @@ export const ExportDownloadToast: React.FC = () => {
                 <span className="text-[10px] text-emerald-400/80">Direct Launch</span>
               </button>
 
+              {/* Cellular SMS direct (Offline Short Summary) */}
+              <button
+                type="button"
+                onClick={() => {
+                  handleShareSmsSummary();
+                  setIsShareModalOpen(false);
+                }}
+                className="flex flex-col items-center justify-center gap-2 p-3.5 rounded-2xl bg-sky-950/60 hover:bg-sky-900/60 border border-sky-500/40 text-sky-300 transition active:scale-95 cursor-pointer"
+              >
+                <div className="w-10 h-10 rounded-full bg-sky-500 text-black flex items-center justify-center font-bold shadow">
+                  <MessageSquare size={20} />
+                </div>
+                <span className="text-xs font-bold">Cellular SMS</span>
+                <span className="text-[10px] text-sky-400/80">Short Offline Summary</span>
+              </button>
+
               {/* Gmail / Mail */}
               <a
                 href={`mailto:?subject=${encodeURIComponent('Export: ' + activeExport.fileName)}&body=${encodeURIComponent(
@@ -973,13 +1036,15 @@ export const ExportDownloadToast: React.FC = () => {
                   handleSaveFile();
                   setIsShareModalOpen(false);
                 }}
-                className="flex flex-col items-center justify-center gap-2 p-3.5 rounded-2xl bg-amber-950/60 hover:bg-amber-900/60 border border-amber-500/40 text-amber-300 transition active:scale-95 cursor-pointer"
+                className="col-span-2 flex items-center justify-center gap-3 p-3 rounded-2xl bg-amber-950/60 hover:bg-amber-900/60 border border-amber-500/40 text-amber-300 transition active:scale-95 cursor-pointer"
               >
-                <div className="w-10 h-10 rounded-full bg-amber-400 text-black flex items-center justify-center font-bold shadow">
-                  <Download size={20} />
+                <div className="w-9 h-9 rounded-full bg-amber-400 text-black flex items-center justify-center font-bold shadow shrink-0">
+                  <Download size={18} />
                 </div>
-                <span className="text-xs font-bold">Save to Device</span>
-                <span className="text-[10px] text-amber-400/80">Downloads Folder</span>
+                <div className="text-left">
+                  <span className="text-xs font-bold block">Save to Device</span>
+                  <span className="text-[10px] text-amber-400/80 block">Downloads Folder</span>
+                </div>
               </button>
             </div>
 

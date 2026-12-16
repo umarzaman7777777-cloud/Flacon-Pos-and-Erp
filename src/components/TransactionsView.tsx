@@ -103,7 +103,12 @@ import {
   resolveEffectiveBatchId
 } from '../utils/batchProfitability';
 import { shareOrderOnWhatsApp, resolveOrderClientContact } from '../utils/whatsappShare';
-import { shareOrderViaSms } from '../utils/smsShare';
+import {
+  formatMultiplePendingOrdersSms,
+  resolveFactorySmsTarget,
+  shareCustomTextViaSms,
+  shareOrderViaSms
+} from '../utils/smsShare';
 import { hapticTap } from '../utils/haptics';
 
 interface TransactionsViewProps {
@@ -258,6 +263,36 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
       }, 2200);
     } catch (err) {
       console.warn('SMS share error:', err);
+    }
+  };
+
+  const [bulkSmsSent, setBulkSmsSent] = useState(false);
+
+  const handleSharePendingSummarySms = async (targetTxns: Transaction[]) => {
+    if (targetTxns.length === 0) return;
+    hapticTap();
+    try {
+      const explicitCustomer =
+        customerFilter !== 'all' && customerFilter !== '__WALK_IN__'
+          ? customerFilter
+          : (() => {
+              const uniqueNames = Array.from(
+                new Set(targetTxns.map(t => (t.factory || '').trim()).filter(Boolean))
+              );
+              return uniqueNames.length === 1 ? uniqueNames[0] : undefined;
+            })();
+      const message = formatMultiplePendingOrdersSms({
+        transactions: targetTxns,
+        customerPayments,
+        customerLabel: explicitCustomer,
+        companyName
+      });
+      const { smsTarget } = resolveFactorySmsTarget(explicitCustomer, factories);
+      await shareCustomTextViaSms({ message, smsTarget });
+      setBulkSmsSent(true);
+      setTimeout(() => setBulkSmsSent(false), 2500);
+    } catch (err) {
+      console.warn('Bulk pending SMS share error:', err);
     }
   };
 
@@ -2365,6 +2400,31 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                 {selectedTransactions.length > 0
                   ? `Batch Print (${selectedTransactions.length})`
                   : 'Batch Print'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={(selectedTransactions.length > 0 ? selectedTransactions : filteredTxns).length === 0}
+              onClick={() =>
+                handleSharePendingSummarySms(
+                  selectedTransactions.length > 0 ? selectedTransactions : filteredTxns
+                )
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums disabled:opacity-45 ${
+                bulkSmsSent
+                  ? 'bg-sky-500 border-sky-400 text-black'
+                  : 'bg-sky-500/15 border-sky-500/45 text-sky-700 dark:text-sky-300 hover:bg-sky-500 hover:text-black'
+              }`}
+              title="Send short summary of pending / selected orders & remaining balance due via cellular SMS"
+            >
+              {bulkSmsSent ? <Check size={12} strokeWidth={2.5} /> : <MessageSquare size={12} />}
+              <span>
+                {bulkSmsSent
+                  ? 'SMS Opened'
+                  : selectedTransactions.length > 0
+                  ? `SMS Summary (${selectedTransactions.length})`
+                  : 'Pending SMS'}
               </span>
             </button>
           </div>

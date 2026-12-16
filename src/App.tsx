@@ -4311,6 +4311,8 @@ export const App: React.FC = () => {
               factories={state.factories}
               customerLedgers={state.customerLedgers}
               customLedgersList={state.customLedgersList || []}
+              transactions={state.transactions}
+              customerPayments={state.customerPayments}
               rawStock={state.rawStock}
               products={state.products}
               language={state.language}
