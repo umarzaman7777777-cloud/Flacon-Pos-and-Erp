@@ -15,7 +15,8 @@ import {
   Wallet,
   AlertTriangle,
   Flame,
-  ArrowDown
+  ArrowDown,
+  MessageSquare
 } from 'lucide-react';
 import {
   ScrapBuyer,
@@ -39,6 +40,8 @@ import {
 } from '../utils/ledgerExportHelper';
 import { EditLedgerEntryModal } from './EditLedgerEntryModal';
 import { LedgerStudioModal, DEFAULT_LEDGER_COLUMNS } from './LedgerStudioModal';
+import { LedgerSmsQuickModal } from './LedgerSmsQuickModal';
+import { formatScrapBuyerSmsMessage } from '../utils/smsShare';
 
 interface ScrapLedgerViewProps {
   buyers: ScrapBuyer[];
@@ -83,6 +86,7 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
   onUpdateScrapEntry
 }) => {
   const [selectedBuyerName, setSelectedBuyerName] = useState<string | null>(null);
+  const [smsModalOpen, setSmsModalOpen] = useState(false);
   const [buyerModalMode, setBuyerModalMode] = useState<'add' | 'edit' | null>(null);
   const [editingBuyerOldName, setEditingBuyerOldName] = useState<string | undefined>(undefined);
   const [confirmDeleteBuyer, setConfirmDeleteBuyer] = useState<string | null>(null);
@@ -1572,6 +1576,15 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
               <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
+                  onClick={() => setSmsModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 text-sky-700 dark:text-sky-300 hover:bg-sky-500 hover:text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0"
+                  title="Send scrap ledger balance via Cellular SMS or WhatsApp"
+                >
+                  <MessageSquare size={12} />
+                  <span>SMS</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsStudioOpen(true)}
                   className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-800 dark:text-[var(--yellow)] hover:bg-amber-500/25 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
                   title="Open Ledger Studio to select export columns & visual layout"
@@ -2148,6 +2161,27 @@ export const ScrapLedgerView: React.FC<ScrapLedgerViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {smsModalOpen && currentBuyer && currentBuyerDetails && (
+        <LedgerSmsQuickModal
+          isOpen={smsModalOpen}
+          onClose={() => setSmsModalOpen(false)}
+          title="Scrap Ledger SMS"
+          recipientName={currentBuyer.name}
+          initialPhone={currentBuyer.phone || ''}
+          ledgerCategory="scrap"
+          ledgerLabel="Scrap Sales Ledger"
+          initialMessage={formatScrapBuyerSmsMessage({
+            companyName,
+            buyerName: currentBuyer.name,
+            totalBilled: currentBuyerDetails.totalSold,
+            totalCollected: currentBuyerDetails.totalReceived,
+            netBalance: currentBuyerDetails.netBalance,
+            totalWeightKg: buyerStatsMap.get(currentBuyer.name)?.totalWeightKg || 0,
+            recentEntries: currentBuyer.entries,
+            includeRecentEntries: true
+          })}
+        />
       )}
     </div>
   );

@@ -928,3 +928,56 @@ html[data-theme="light"] .product-gallery-card:hover {
   }
 }
 
+/* ==================== SMS MANAGEMENT CONTACT LIST FADE-IN & HOVER LIFT ==================== */
+@keyframes smsContactFadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.sms-contact-item {
+  position: relative;
+  animation: smsContactFadeIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    border-color 180ms ease;
+}
+
+.sms-contact-item:nth-child(1) { animation-delay: 0ms; }
+.sms-contact-item:nth-child(2) { animation-delay: 22ms; }
+.sms-contact-item:nth-child(3) { animation-delay: 44ms; }
+.sms-contact-item:nth-child(4) { animation-delay: 66ms; }
+.sms-contact-item:nth-child(5) { animation-delay: 88ms; }
+.sms-contact-item:nth-child(6) { animation-delay: 110ms; }
+.sms-contact-item:nth-child(7) { animation-delay: 132ms; }
+.sms-contact-item:nth-child(8) { animation-delay: 154ms; }
+.sms-contact-item:nth-child(9) { animation-delay: 176ms; }
+.sms-contact-item:nth-child(10) { animation-delay: 198ms; }
+.sms-contact-item:nth-child(11) { animation-delay: 220ms; }
+.sms-contact-item:nth-child(12) { animation-delay: 242ms; }
+.sms-contact-item:nth-child(n + 13) { animation-delay: 260ms; }
+
+.sms-contact-item:hover {
+  z-index: 2;
+  transform: translate3d(0, -2px, 0);
+  box-shadow: var(--card-shadow-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sms-contact-item {
+    animation: none !important;
+    transition: background-color 180ms ease, border-color 180ms ease;
+  }
+  .sms-contact-item:hover {
+    transform: none !important;
+    box-shadow: none !important;
+  }
+}
+

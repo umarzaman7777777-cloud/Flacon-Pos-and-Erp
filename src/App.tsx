@@ -94,6 +94,7 @@ import { NotificationsView } from './components/NotificationsView';
 import { ChequesView } from './components/ChequesView';
 import { BatchTrackingDashboardView } from './components/BatchTrackingDashboardView';
 import { InvestmentsView } from './components/InvestmentsView';
+import { SmsHubView } from './components/SmsHubView';
 import { extractAllCheques } from './utils/chequeManager';
 import { VoiceModal } from './components/VoiceModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
@@ -432,7 +433,8 @@ export const App: React.FC = () => {
         'notifications',
         'cheques',
         'batch_tracking',
-        'investments'
+        'investments',
+        'sms_hub'
       ];
       if (paramView && allowedViews.includes(paramView as AppView)) {
         return paramView as AppView;
@@ -4639,6 +4641,16 @@ export const App: React.FC = () => {
                 setActiveView('factories');
               }}
               initialSelectedBatchId={selectedBatchTrackingId}
+            />
+          )}
+
+          {activeView === 'sms_hub' && (
+            <SmsHubView
+              state={state}
+              onUpdateState={setState}
+              language={state.language}
+              companyName={state.companyName}
+              onNavigate={setActiveView}
             />
           )}
         </main>

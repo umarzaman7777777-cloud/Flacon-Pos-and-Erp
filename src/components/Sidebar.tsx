@@ -27,7 +27,8 @@ import {
   Cloud,
   CreditCard,
   GitBranch,
-  Landmark
+  Landmark,
+  MessageSquare
 } from 'lucide-react';
 import { AppLanguage, AppView } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
@@ -235,6 +236,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {notificationCount}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            id="sidebar-nav-sms-hub"
+            onClick={() => handleNavClick('sms_hub')}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition ${
+              currentView === 'sms_hub'
+                ? 'bg-[var(--yellow)] text-black shadow font-bold'
+                : 'bg-sky-500/10 border border-sky-500/25 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 hover:border-sky-500/45'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <MessageSquare size={16} className="shrink-0" />
+              {renderBilingual('SMS & Contacts Hub', 'ایس ایم ایس اور روابط')}
+            </div>
+            <span className={`text-[9px] font-mono font-bold uppercase shrink-0 ml-1 ${
+              currentView === 'sms_hub' ? 'text-black' : 'text-sky-600 dark:text-sky-400'
+            }`}>
+              SMS
+            </span>
           </button>
 
           <button

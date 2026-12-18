@@ -42,7 +42,9 @@ import {
   Check,
   Factory as FactoryIcon,
   Landmark,
-  Calculator
+  Calculator,
+  MessageSquare,
+  Send
 } from 'lucide-react';
 import {
   AppState,
@@ -62,6 +64,13 @@ import { ChequeManagementWidget } from './ChequeManagementWidget';
 import { ReturnsSummaryWidget } from './ReturnsSummaryWidget';
 import { OVERVIEW_QUICK_ACTIONS, isQuickActionVisible } from '../utils/quickActionsConfig';
 import { openExportModal } from '../utils/exportSettingsHelper';
+import { LedgerSmsQuickModal } from './LedgerSmsQuickModal';
+import {
+  formatCustomerAccountSmsMessage,
+  formatDailyOwnerDigestSmsMessage,
+  resolveFactorySmsTarget,
+  SmsLedgerCategory
+} from '../utils/smsShare';
 
 interface OverviewViewProps {
   state: AppState;
@@ -165,6 +174,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [activityFilter, setActivityFilter] = useState<'all' | 'sale' | 'payment' | 'expense'>('all');
   const [showAllDebtors, setShowAllDebtors] = useState(false);
   const [quickToast, setQuickToast] = useState<string | null>(null);
+  const [overviewSmsModal, setOverviewSmsModal] = useState<{
+    title: string;
+    recipientName: string;
+    phone: string;
+    ledgerCategory: SmsLedgerCategory;
+    ledgerLabel: string;
+    message: string;
+  } | null>(null);
 
   // Quick Expense Modal state
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
@@ -1246,6 +1263,64 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const openDailyDigestSms = () => {
+    const message = formatDailyOwnerDigestSmsMessage({
+      companyName: state.companyName || 'Falcon Rod Maker',
+      date: todayISO(),
+      todayRevenue: todayMetrics.revenue,
+      todayOrders: todayMetrics.count,
+      totalReceivables: fin.totalReceivables,
+      debtorCount: debtorAccounts.length,
+      chequeIssueCount: chequeIssueSummary.totalIssueCount,
+      chequeIssueAmount: chequeIssueSummary.totalIssueAmount,
+      pendingGatePasses: operationsAlerts.pendingPassesCount,
+      topDebtors: debtorAccounts.slice(0, 3).map(d => ({ name: d.name, balance: d.balance }))
+    });
+    setOverviewSmsModal({
+      title: 'Send Daily Owner Digest SMS',
+      recipientName: 'Owner / Management',
+      phone: '',
+      ledgerCategory: 'overview',
+      ledgerLabel: 'Daily Owner Digest',
+      message
+    });
+  };
+
+  const openDebtorReminderSms = (debtor: { name: string; balance: number; isCustom: boolean }) => {
+    const factoryLedger = !debtor.isCustom
+      ? (state.customerLedgers || []).find(cl => cl.name === debtor.name)
+      : undefined;
+    const customLedger = debtor.isCustom
+      ? (state.customLedgersList || []).find(cl => cl.name === debtor.name)
+      : undefined;
+
+    const factoryDetails = computeCustomerLedgerDetails(factoryLedger?.entries || []);
+    const customDebits = (customLedger?.entries || []).reduce((s, e) => s + (Number(e.debit) || 0), 0);
+    const customCredits = (customLedger?.entries || []).reduce((s, e) => s + (Number(e.credit) || 0), 0);
+
+    const resolvedPhone = resolveFactorySmsTarget(debtor.name, state.factories);
+    const message = formatCustomerAccountSmsMessage({
+      factoryName: debtor.name,
+      totalDebits: debtor.isCustom ? customDebits : factoryDetails.totalDebits,
+      totalCredits: debtor.isCustom ? customCredits : factoryDetails.totalCredits,
+      netBalance: debtor.balance,
+      ledgerEntries: factoryLedger?.entries || [],
+      transactions: state.transactions || [],
+      customerPayments: state.customerPayments || [],
+      companyName: state.companyName || 'Falcon Rod Maker',
+      mode: 'pending_orders'
+    });
+
+    setOverviewSmsModal({
+      title: `Payment Reminder SMS — ${debtor.name}`,
+      recipientName: debtor.name,
+      phone: resolvedPhone.smsTarget || resolvedPhone.rawContact || '',
+      ledgerCategory: debtor.isCustom ? 'custom_ledger' : 'factories',
+      ledgerLabel: 'Overdue Receivable Reminder',
+      message
+    });
+  };
+
   const renderBilingual = (en: string, ur: string, className = '', urClassName = '') => (
     <div className={`flex flex-col text-left min-w-0 ${className}`}>
       <span className="leading-tight truncate">{en}</span>
@@ -1347,6 +1422,15 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <span>Tax & GST</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={openDailyDigestSms}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-sky-500/45 bg-sky-500/15 hover:bg-sky-500/25 text-xs font-bold text-sky-700 dark:text-sky-300 transition cursor-pointer whitespace-nowrap shrink-0"
+            title="Send Daily Business Digest via SMS or WhatsApp"
+          >
+            <Send size={14} className="text-sky-600 dark:text-sky-400 shrink-0" />
+            <span>Daily Digest SMS</span>
+          </button>
         </div>
       </div>
 
@@ -1455,6 +1539,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               return <BarChart3 size={15} />;
             case 'investments':
               return <Landmark size={15} />;
+            case 'sms_hub':
+              return <MessageSquare size={15} />;
           }
         };
 
@@ -1515,6 +1601,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               break;
             case 'investments':
               onNavigate('investments');
+              break;
+            case 'sms_hub':
+              onNavigate('sms_hub');
               break;
           }
         };
@@ -3929,6 +4018,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       type="button"
                       onClick={e => {
                         e.stopPropagation();
+                        openDebtorReminderSms(f);
+                      }}
+                      className="px-2 py-1.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-700 dark:text-sky-300 text-[11px] font-mono font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                      title={`Send SMS payment reminder to ${f.name}`}
+                    >
+                      <MessageSquare size={11} />
+                      <span>SMS</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
                         openQuickCollectModal(f.name);
                       }}
                       className="px-2 py-1.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-[11px] font-mono font-bold transition cursor-pointer whitespace-nowrap"
@@ -4349,6 +4450,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {overviewSmsModal && (
+        <LedgerSmsQuickModal
+          isOpen={true}
+          title={overviewSmsModal.title}
+          recipientName={overviewSmsModal.recipientName}
+          initialPhone={overviewSmsModal.phone}
+          ledgerCategory={overviewSmsModal.ledgerCategory}
+          ledgerLabel={overviewSmsModal.ledgerLabel}
+          initialMessage={overviewSmsModal.message}
+          onClose={() => setOverviewSmsModal(null)}
+        />
       )}
     </div>
   );

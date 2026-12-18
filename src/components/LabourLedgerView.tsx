@@ -22,7 +22,8 @@ import {
   Calculator,
   ChevronDown,
   ChevronUp,
-  ArrowDown
+  ArrowDown,
+  MessageSquare
 } from 'lucide-react';
 import {
   Worker,
@@ -45,6 +46,8 @@ import {
 } from '../utils/ledgerExportHelper';
 import { EditLedgerEntryModal } from './EditLedgerEntryModal';
 import { LedgerStudioModal, DEFAULT_LEDGER_COLUMNS } from './LedgerStudioModal';
+import { LedgerSmsQuickModal } from './LedgerSmsQuickModal';
+import { formatWorkerLabourSmsMessage } from '../utils/smsShare';
 
 interface LabourLedgerViewProps {
   workers: Worker[];
@@ -113,6 +116,7 @@ export const LabourLedgerView: React.FC<LabourLedgerViewProps> = ({
   onBulkAttendance
 }) => {
   const [selectedWorkerName, setSelectedWorkerName] = useState<string | null>(null);
+  const [smsModalOpen, setSmsModalOpen] = useState(false);
   const [workerModalMode, setWorkerModalMode] = useState<'add' | 'edit' | null>(null);
   const [editingWorkerOldName, setEditingWorkerOldName] = useState<string | undefined>(undefined);
   const [deleteWorkerTarget, setDeleteWorkerTarget] = useState<Worker | null>(null);
@@ -2365,6 +2369,15 @@ export const LabourLedgerView: React.FC<LabourLedgerViewProps> = ({
               <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
+                  onClick={() => setSmsModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 text-sky-700 dark:text-sky-300 hover:bg-sky-500 hover:text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0"
+                  title="Send worker wage & attendance summary via Cellular SMS or WhatsApp"
+                >
+                  <MessageSquare size={12} />
+                  <span>SMS</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsStudioOpen(true)}
                   className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-800 dark:text-[var(--yellow)] hover:bg-amber-500/25 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
                   title="Open Ledger Studio to select export columns & visual layout"
@@ -3426,6 +3439,33 @@ export const LabourLedgerView: React.FC<LabourLedgerViewProps> = ({
           onExportJPG={(cfg, docCfg) => handleExportJPG(cfg, docCfg)}
         />
       )}
+      {smsModalOpen && currentWorker && (() => {
+        const d = workerDetailsMap.get(currentWorker.name) || computeWorkerLedgerDetails(currentWorker);
+        return (
+          <LedgerSmsQuickModal
+            isOpen={smsModalOpen}
+            onClose={() => setSmsModalOpen(false)}
+            title="Labour Wage Slip SMS"
+            recipientName={currentWorker.name}
+            initialPhone={currentWorker.phone || ''}
+            ledgerCategory="labour"
+            ledgerLabel="Labour Wage Ledger"
+            initialMessage={formatWorkerLabourSmsMessage({
+              companyName,
+              workerName: currentWorker.name,
+              workType: currentWorker.workType,
+              rateType: currentWorker.rateType,
+              totalEarned: d.totalEarned,
+              totalPaid: d.totalPaid,
+              netPayable: d.netPayable,
+              presentDays: d.presentDays,
+              halfDays: d.halfDays,
+              recentEntries: currentWorker.entries,
+              includeRecentEntries: true
+            })}
+          />
+        );
+      })()}
     </div>
   );
 };

@@ -13,7 +13,8 @@ import {
   ShieldAlert,
   ArrowDownLeft,
   ArrowUpRight,
-  ArrowDown
+  ArrowDown,
+  MessageSquare
 } from 'lucide-react';
 import { Painter, PaintEntry, AppLanguage, LedgerColumnConfig, ExportDocumentConfig } from '../types';
 import { TRANSLATIONS } from '../utils/i18n';
@@ -27,6 +28,8 @@ import {
 } from '../utils/ledgerExportHelper';
 import { EditLedgerEntryModal } from './EditLedgerEntryModal';
 import { LedgerStudioModal, DEFAULT_LEDGER_COLUMNS } from './LedgerStudioModal';
+import { LedgerSmsQuickModal } from './LedgerSmsQuickModal';
+import { formatPainterSmsMessage } from '../utils/smsShare';
 
 interface PaintLedgerViewProps {
   painters: Painter[];
@@ -51,6 +54,7 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
   onUpdatePaintEntry,
 }) => {
   const [selectedPainterIdx, setSelectedPainterIdx] = useState<number | null>(null);
+  const [smsModalOpen, setSmsModalOpen] = useState(false);
   const [addPainterModal, setAddPainterModal] = useState(false);
   const [confirmDeletePainter, setConfirmDeletePainter] = useState<string | null>(null);
   const [newPainterName, setNewPainterName] = useState('');
@@ -418,6 +422,15 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
                 <span className="text-xs text-[var(--text-dim)]">Painter Ledger & Powder Coating</span>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setSmsModalOpen(true)}
+                  className="px-2.5 py-1 rounded bg-sky-500/15 border border-sky-500/40 text-sky-700 dark:text-sky-300 hover:bg-sky-500 hover:text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+                  title="Send painter account & WIP summary via Cellular SMS or WhatsApp"
+                >
+                  <MessageSquare size={12} />
+                  <span>SMS</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setIsStudioOpen(true)}
@@ -1202,6 +1215,32 @@ export const PaintLedgerView: React.FC<PaintLedgerViewProps> = ({
           </div>
         </div>
       )}
+      {smsModalOpen && currentPainter && (() => {
+        const details = computePainterLedgerDetails(currentPainter.entries);
+        return (
+          <LedgerSmsQuickModal
+            isOpen={smsModalOpen}
+            onClose={() => setSmsModalOpen(false)}
+            title="Painter Account & WIP SMS"
+            recipientName={currentPainter.name}
+            ledgerCategory="paint"
+            ledgerLabel="Paint & Coating Ledger"
+            initialMessage={formatPainterSmsMessage({
+              companyName,
+              painterName: currentPainter.name,
+              totalWork: details.totalWork,
+              totalPaid: details.totalPaid,
+              netPayable: details.netPayable,
+              dispatchedPcs: wipMetrics.totalDispatched,
+              receivedPcs: wipMetrics.totalReceived,
+              activeWipPcs: wipMetrics.activeWip,
+              rejectedPcs: wipMetrics.totalRejected,
+              recentEntries: currentPainter.entries,
+              includeRecentEntries: true
+            })}
+          />
+        );
+      })()}
     </div>
   );
 };

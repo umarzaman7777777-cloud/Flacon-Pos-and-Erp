@@ -121,6 +121,16 @@ export const OVERVIEW_QUICK_ACTIONS: QuickActionDefinition[] = [
     category: 'Finance & Reports',
     accent: 'emerald',
     defaultVisible: true
+  },
+  {
+    id: 'sms_hub',
+    label: 'SMS & Contacts',
+    urduLabel: 'ایس ایم ایس اور روابط',
+    description: 'Open phone contacts and send SMS updates for any ledger.',
+    targetLabel: 'SMS Management Hub',
+    category: 'Finance & Reports',
+    accent: 'sky',
+    defaultVisible: true
   }
 ];
 

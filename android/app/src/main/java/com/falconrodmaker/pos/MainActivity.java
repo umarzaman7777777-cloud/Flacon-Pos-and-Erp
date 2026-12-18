@@ -1,13 +1,16 @@
 package com.falconrodmaker.pos;
 
 import android.Manifest;
+import android.app.Activity;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Message;
+import android.provider.ContactsContract;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -17,14 +20,17 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.activity.result.ActivityResult;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 public class MainActivity extends BridgeActivity {
@@ -35,6 +41,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NativeAppOpenerPlugin.class);
         registerPlugin(NativeSpeechRecognizerPlugin.class);
         registerPlugin(NativeFileSaverPlugin.class);
+        registerPlugin(NativeContactPickerPlugin.class);
         super.onCreate(savedInstanceState);
         try {
             WebView webView = this.getBridge() != null ? this.getBridge().getWebView() : null;
@@ -348,8 +355,48 @@ public class MainActivity extends BridgeActivity {
 
                 boolean isSheets = "sheets".equalsIgnoreCase(targetApp) || url.contains("docs.google.com/spreadsheets");
                 boolean isDrive = "drive".equalsIgnoreCase(targetApp) || url.contains("drive.google.com");
+                boolean isSms = "sms".equalsIgnoreCase(targetApp) || url.startsWith("sms:") || url.startsWith("smsto:");
                 boolean isWhatsApp = "whatsapp".equalsIgnoreCase(targetApp)
                     || (url != null && (url.startsWith("whatsapp://") || url.contains("api.whatsapp.com") || url.contains("wa.me")));
+
+                if (isSms) {
+                    try {
+                        String cleanTarget = "";
+                        String bodyText = "";
+                        int qIdx = url.indexOf('?');
+                        String schemePart = qIdx >= 0 ? url.substring(0, qIdx) : url;
+                        cleanTarget = schemePart.replaceFirst("^sms(to)?:", "").trim();
+                        if (qIdx >= 0 && qIdx + 1 < url.length()) {
+                            String queryStr = url.substring(qIdx + 1);
+                            for (String pair : queryStr.split("&")) {
+                                int eq = pair.indexOf('=');
+                                if (eq > 0 && "body".equalsIgnoreCase(pair.substring(0, eq))) {
+                                    bodyText = java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
+                                }
+                            }
+                        }
+                        Uri smsUri = Uri.parse(cleanTarget.isEmpty() ? "smsto:" : ("smsto:" + cleanTarget));
+                        Intent smsIntent = new Intent(Intent.ACTION_SENDTO, smsUri);
+                        if (!bodyText.isEmpty()) {
+                            smsIntent.putExtra("sms_body", bodyText);
+                        }
+                        smsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getContext().startActivity(smsIntent);
+                        call.resolve();
+                        return;
+                    } catch (Exception smsErr) {
+                        try {
+                            Intent viewSms = new Intent(Intent.ACTION_VIEW, uri);
+                            viewSms.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            getContext().startActivity(viewSms);
+                            call.resolve();
+                            return;
+                        } catch (Exception fallbackSmsErr) {
+                            call.reject("Unable to launch SMS app: " + fallbackSmsErr.getMessage());
+                            return;
+                        }
+                    }
+                }
 
                 if (isWhatsApp) {
                     String textParam = null;
@@ -1035,6 +1082,79 @@ public class MainActivity extends BridgeActivity {
                 e.printStackTrace();
                 call.reject("Error opening file: " + e.getMessage());
             }
+        }
+    }
+
+    @CapacitorPlugin(name = "NativeContactPicker")
+    public static class NativeContactPickerPlugin extends Plugin {
+        @PluginMethod
+        public void isAvailable(PluginCall call) {
+            JSObject ret = new JSObject();
+            ret.put("available", true);
+            ret.put("platform", "android");
+            call.resolve(ret);
+        }
+
+        @PluginMethod
+        public void pickContact(PluginCall call) {
+            try {
+                Intent intent = new Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI);
+                startActivityForResult(call, intent, "handlePickContactResult");
+            } catch (Exception e) {
+                call.reject("Unable to open device contacts: " + e.getMessage());
+            }
+        }
+
+        @ActivityCallback
+        private void handlePickContactResult(PluginCall call, ActivityResult result) {
+            if (call == null) return;
+            JSArray contactsArray = new JSArray();
+            if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+                JSObject ret = new JSObject();
+                ret.put("cancelled", true);
+                ret.put("contacts", contactsArray);
+                call.resolve(ret);
+                return;
+            }
+
+            Uri contactUri = result.getData().getData();
+            String displayName = "";
+            String phoneNumber = "";
+            Cursor cursor = null;
+            try {
+                String[] projection = new String[]{
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                };
+                cursor = getContext().getContentResolver().query(contactUri, projection, null, null, null);
+                if (cursor != null && cursor.moveToFirst()) {
+                    int nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
+                    int numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
+                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx);
+                    if (numIdx >= 0) phoneNumber = cursor.getString(numIdx);
+                }
+            } catch (Exception e) {
+                call.reject("Failed to read selected contact: " + e.getMessage());
+                return;
+            } finally {
+                if (cursor != null) {
+                    try {
+                        cursor.close();
+                    } catch (Exception ignored) {}
+                }
+            }
+
+            if (phoneNumber != null && !phoneNumber.trim().isEmpty()) {
+                JSObject entry = new JSObject();
+                entry.put("name", displayName != null && !displayName.trim().isEmpty() ? displayName.trim() : "Mobile Contact");
+                entry.put("phone", phoneNumber.trim());
+                contactsArray.put(entry);
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("cancelled", contactsArray.length() == 0);
+            ret.put("contacts", contactsArray);
+            call.resolve(ret);
         }
     }
 }

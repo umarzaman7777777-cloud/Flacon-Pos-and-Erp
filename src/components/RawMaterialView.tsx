@@ -28,7 +28,8 @@ import {
   Briefcase,
   CreditCard,
   Truck,
-  Clock
+  Clock,
+  MessageSquare
 } from 'lucide-react';
 import {
   RawSupplier,
@@ -64,6 +65,8 @@ import { RawMaterialConverterModal } from './RawMaterialConverterModal';
 import { ProjectCostingSection } from './ProjectCostingSection';
 import { SupplierPerformanceSection } from './SupplierPerformanceSection';
 import { calculateSupplierPerformance } from '../utils/supplierPerformance';
+import { formatRawSupplierSmsMessage } from '../utils/smsShare';
+import { LedgerSmsQuickModal } from './LedgerSmsQuickModal';
 
 interface RawMaterialViewProps {
   suppliers: RawSupplier[];
@@ -118,6 +121,7 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
   const [selectedSupplierIdx, setSelectedSupplierIdx] = useState<number | null>(null);
   const [addSupplierModal, setAddSupplierModal] = useState(false);
   const [newSupplierName, setNewSupplierName] = useState('');
+  const [smsModalOpen, setSmsModalOpen] = useState(false);
 
   // Gate Pass & Unified Registry Modals
   const [isGateRegistryOpen, setIsGateRegistryOpen] = useState(false);
@@ -1198,6 +1202,15 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
                   >
                     <ImageIcon size={12} />
                     <span>JPG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSmsModalOpen(true)}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded bg-sky-500/15 border border-sky-500/40 hover:bg-sky-500 hover:text-white text-xs font-semibold text-sky-400 transition cursor-pointer"
+                    title="Send Raw Material Ledger Summary via SMS or WhatsApp"
+                  >
+                    <MessageSquare size={12} />
+                    <span>SMS</span>
                   </button>
                   <button
                     type="button"
@@ -2929,6 +2942,28 @@ export const RawMaterialView: React.FC<RawMaterialViewProps> = ({
           </div>
         </div>
       )}
+
+      {currentSupplier && (() => {
+        const smsDetails = computeSupplierLedgerDetails(currentSupplier.entries);
+        return (
+          <LedgerSmsQuickModal
+            isOpen={smsModalOpen}
+            title={`SMS Supplier Ledger — ${currentSupplier.name}`}
+            recipientName={currentSupplier.name}
+            ledgerCategory="raw_material"
+            ledgerLabel="Raw Material Supply Ledger"
+            initialMessage={formatRawSupplierSmsMessage({
+              companyName,
+              supplierName: currentSupplier.name,
+              totalPurchased: smsDetails.totalPurchased,
+              totalPaid: smsDetails.totalPaid,
+              netPayable: smsDetails.netPayable,
+              entries: currentSupplier.entries
+            })}
+            onClose={() => setSmsModalOpen(false)}
+          />
+        );
+      })()}
     </div>
   );
 };

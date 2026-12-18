@@ -21,6 +21,7 @@ import {
   Smartphone,
   Fingerprint,
   Mail,
+  MessageSquare,
   CheckCircle2,
   AlertCircle,
   Loader2,
@@ -866,6 +867,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return Layers;
       case 'investments':
         return Landmark;
+      case 'sms_hub':
+        return MessageSquare;
     }
   };
 

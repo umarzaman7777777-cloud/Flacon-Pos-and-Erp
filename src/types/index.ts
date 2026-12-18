@@ -36,7 +36,8 @@ export type AppView =
   | 'printer'
   | 'cheques'
   | 'batch_tracking'
-  | 'investments';
+  | 'investments'
+  | 'sms_hub';
 
 export type PrinterConnectionType = 'wifi' | 'bluetooth' | 'wired';
 export type PrinterPaperSize =
@@ -119,7 +120,8 @@ export type OverviewQuickActionId =
   | 'customer_khata'
   | 'labour_wages'
   | 'batch_tracking'
-  | 'investments';
+  | 'investments'
+  | 'sms_hub';
 
 export type BackgroundStyle = 'blueprint' | 'steel_mesh' | 'radial_glow' | 'clean_matte';
 export type BackgroundIntensity = 'subtle' | 'balanced' | 'vivid';

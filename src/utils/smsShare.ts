@@ -382,45 +382,89 @@ export function formatExportSummarySmsMessage(options: {
   return lines.join('\n');
 }
 
+export const SMS_CUSTOMER_TYPES = [
+  'All Customers',
+  'Factory / Wholesale',
+  'Dealer / Distributor',
+  'Retail / Shop',
+  'VIP Account',
+  'Walk-in'
+] as const;
+
 export interface ProductSmsAvailabilityPreset {
   id: string;
   label: string;
   template: string;
+  customerType?: string;
+  customBody?: string;
   isCustom?: boolean;
+}
+
+export interface ProductSpecSmsParams {
+  product: Product;
+  companyName?: string;
+  lengthInches: number;
+  diameterLabel: string;
+  diameterMm: string;
+  wallMm: number;
+  gauge: string;
+  colorName: string;
+  unitWeightKg: number;
+  ratePerKg: number;
+  clampLabel: string;
+  threadLabel: string;
+  availabilityTemplate?: string;
 }
 
 export const DEFAULT_PRODUCT_SMS_PRESETS: ProductSmsAvailabilityPreset[] = [
   {
     id: 'live_stock',
     label: 'Auto Stock',
+    customerType: 'All Customers',
     template: ''
   },
   {
     id: 'ready_dispatch',
     label: 'Ready Dispatch',
+    customerType: 'All Customers',
     template: 'In Stock & Ready for Same-Day Dispatch'
   },
   {
     id: 'made_to_order',
     label: 'Made to Order',
+    customerType: 'Factory / Wholesale',
     template: 'Made to Order — Ready in 2-3 Days'
   },
   {
     id: 'bulk_lot',
     label: 'Bulk Factory Lot',
+    customerType: 'Factory / Wholesale',
     template: 'Bulk Factory Lot Available — Special Rate on 50+ pcs'
   },
   {
     id: 'limited_reserve',
     label: 'Limited Stock',
+    customerType: 'Dealer / Distributor',
     template: 'Limited Stock Remaining — Confirm Order to Reserve'
   },
   {
     id: 'restocking',
     label: 'Next Batch',
+    customerType: 'Retail / Shop',
     template: 'Restocking Soon — Pre-Book Next Production Batch'
   }
 ];
+
+function resolveProductStockStatusText(product: Product): string {
+  const stockQty = typeof product.stock === 'number' ? product.stock : undefined;
+  return stockQty === undefined
+    ? 'Available (Ready / Made to Order)'
+    : stockQty <= 0
+    ? 'Out of Stock (Made to Order)'
+    : product.reorderLevel && stockQty <= product.reorderLevel
+    ? `Low Stock (${stockQty} pcs ready)`
+    : `In Stock (${stockQty} pcs ready)`;
+}
 
 /**
  * Formats product stock availability and full engineering specifications for instant cellular SMS dispatch.
@@ -439,31 +483,10 @@ export function formatProductSpecSmsMessage({
   clampLabel,
   threadLabel,
   availabilityTemplate
-}: {
-  product: Product;
-  companyName?: string;
-  lengthInches: number;
-  diameterLabel: string;
-  diameterMm: string;
-  wallMm: number;
-  gauge: string;
-  colorName: string;
-  unitWeightKg: number;
-  ratePerKg: number;
-  clampLabel: string;
-  threadLabel: string;
-  availabilityTemplate?: string;
-}): string {
+}: ProductSpecSmsParams): string {
   const brand = (companyName || 'Falcon Rod Maker').trim();
   const stockQty = typeof product.stock === 'number' ? product.stock : undefined;
-  const autoStockStatus =
-    stockQty === undefined
-      ? 'Available (Ready / Made to Order)'
-      : stockQty <= 0
-      ? 'Out of Stock (Made to Order)'
-      : product.reorderLevel && stockQty <= product.reorderLevel
-      ? `Low Stock (${stockQty} pcs ready)`
-      : `In Stock (${stockQty} pcs ready)`;
+  const autoStockStatus = resolveProductStockStatusText(product);
 
   const customAvail = (availabilityTemplate || '').trim();
   const stockLine = customAvail
@@ -481,6 +504,46 @@ export function formatProductSpecSmsMessage({
     `Weight & Rate: ${unitWeightKg.toFixed(2)} kg/pc · ${fmt(product.price)}/pc (${fmt(ratePerKg)}/kg)`,
     stockLine
   ].join('\n');
+}
+
+/**
+ * Renders a saved custom SMS template (full body or availability line) with live product metrics.
+ */
+export function renderProductSmsPresetMessage(
+  preset: ProductSmsAvailabilityPreset,
+  params: ProductSpecSmsParams
+): string {
+  const body = (preset.customBody || '').trim();
+  if (!body) {
+    return formatProductSpecSmsMessage({
+      ...params,
+      availabilityTemplate: preset.template
+    });
+  }
+
+  const brand = (params.companyName || 'Falcon Rod Maker').trim();
+  const stockText = params.availabilityTemplate?.trim() || preset.template.trim() || resolveProductStockStatusText(params.product);
+  const replacements: Record<string, string> = {
+    '{brand}': brand.toUpperCase(),
+    '{product}': params.product.name,
+    '{cat}': params.product.cat,
+    '{size}': `${params.lengthInches}" (${Math.round(params.lengthInches * 25.4)}mm)`,
+    '{diameter}': `${params.diameterLabel} (${params.diameterMm}mm)`,
+    '{gauge}': `${params.gauge} (${params.wallMm.toFixed(2)}mm)`,
+    '{finish}': params.colorName,
+    '{clamp}': params.clampLabel,
+    '{thread}': params.threadLabel,
+    '{weight}': `${params.unitWeightKg.toFixed(2)} kg`,
+    '{price}': fmt(params.product.price),
+    '{ratePerKg}': `${fmt(params.ratePerKg)}/kg`,
+    '{stock}': stockText
+  };
+
+  let rendered = body;
+  Object.entries(replacements).forEach(([token, val]) => {
+    rendered = rendered.split(token).join(val);
+  });
+  return rendered;
 }
 
 /**
@@ -535,3 +598,476 @@ export async function shareOrderViaSms(
     url
   };
 }
+
+export type SmsLedgerCategory =
+  | 'overview'
+  | 'factories'
+  | 'raw_material'
+  | 'labour'
+  | 'paint'
+  | 'scrap'
+  | 'custom_ledger'
+  | 'withdrawal'
+  | 'expenses'
+  | 'cheques'
+  | 'investors'
+  | 'stock';
+
+export interface LedgerSmsTemplate {
+  id: string;
+  label: string;
+  category: SmsLedgerCategory | 'all';
+  customerType: string;
+  body: string;
+  isCustom?: boolean;
+}
+
+export type SmsDeliveryStatus = 'sent' | 'delivered' | 'failed';
+
+export interface SmsDispatchLogItem {
+  id: string;
+  timestamp: string;
+  recipientName: string;
+  recipientPhone: string;
+  ledgerCategory: SmsLedgerCategory;
+  ledgerLabel: string;
+  message: string;
+  deliveryStatus?: SmsDeliveryStatus;
+}
+
+export const LEDGER_SMS_TEMPLATES_KEY = 'falcon_ledger_sms_templates_v1';
+export const SMS_DISPATCH_HISTORY_KEY = 'falcon_sms_dispatch_history_v1';
+
+export const DEFAULT_LEDGER_SMS_TEMPLATES: LedgerSmsTemplate[] = [
+  {
+    id: 'std_account_reminder',
+    label: 'Polite Payment Reminder',
+    category: 'all',
+    customerType: 'Factory / Wholesale',
+    body: 'Assalam-o-Alaikum {party},\n{summary}\nKindly confirm & schedule balance settlement at your earliest convenience. — {brand}'
+  },
+  {
+    id: 'std_dispatch_update',
+    label: 'Stock / Dispatch Confirmation',
+    category: 'all',
+    customerType: 'Dealer / Distributor',
+    body: '{brand} DISPATCH & LEDGER UPDATE\nAccount: {party}\n{summary}\nThank you for your business!'
+  },
+  {
+    id: 'std_worker_salary',
+    label: 'Worker Wage / Hazri Slip',
+    category: 'labour',
+    customerType: 'All Customers',
+    body: '{brand} LABOUR WAGE SLIP\nWorker: {party}\n{summary}\nContact workshop supervisor for verification.'
+  },
+  {
+    id: 'std_supplier_purchase',
+    label: 'Raw Material Purchase Ack',
+    category: 'raw_material',
+    customerType: 'Factory / Wholesale',
+    body: '{brand} RAW MATERIAL ACCOUNT\nSupplier: {party}\n{summary}\nVerified by Store & Gate Pass Desk.'
+  },
+  {
+    id: 'std_painter_wip',
+    label: 'Paint Booth WIP & Bill',
+    category: 'paint',
+    customerType: 'Factory / Wholesale',
+    body: '{brand} PAINT LEDGER\nPainter: {party}\n{summary}'
+  },
+  {
+    id: 'std_scrap_note',
+    label: 'Scrap Sale & Balance',
+    category: 'scrap',
+    customerType: 'Dealer / Distributor',
+    body: '{brand} SCRAP LEDGER\nBuyer: {party}\n{summary}'
+  }
+];
+
+export function loadLedgerSmsTemplates(): LedgerSmsTemplate[] {
+  try {
+    const raw = localStorage.getItem(LEDGER_SMS_TEMPLATES_KEY);
+    if (!raw) return DEFAULT_LEDGER_SMS_TEMPLATES;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_LEDGER_SMS_TEMPLATES;
+  } catch {
+    return DEFAULT_LEDGER_SMS_TEMPLATES;
+  }
+}
+
+export function saveLedgerSmsTemplates(templates: LedgerSmsTemplate[]): void {
+  try {
+    localStorage.setItem(LEDGER_SMS_TEMPLATES_KEY, JSON.stringify(templates));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadSmsDispatchHistory(): SmsDispatchLogItem[] {
+  try {
+    const raw = localStorage.getItem(SMS_DISPATCH_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function appendSmsDispatchHistory(item: Omit<SmsDispatchLogItem, 'id' | 'timestamp'>): SmsDispatchLogItem[] {
+  const existing = loadSmsDispatchHistory();
+  const next: SmsDispatchLogItem[] = [
+    {
+      ...item,
+      deliveryStatus: item.deliveryStatus || 'sent',
+      id: `smslog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString()
+    },
+    ...existing
+  ].slice(0, 60);
+  try {
+    localStorage.setItem(SMS_DISPATCH_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return next;
+}
+
+export function updateSmsDispatchStatus(
+  id: string,
+  deliveryStatus: SmsDeliveryStatus
+): SmsDispatchLogItem[] {
+  const existing = loadSmsDispatchHistory();
+  const next = existing.map(entry =>
+    entry.id === id ? { ...entry, deliveryStatus } : entry
+  );
+  try {
+    localStorage.setItem(SMS_DISPATCH_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return next;
+}
+
+export function applyLedgerSmsTemplate(
+  templateBody: string,
+  context: {
+    brand: string;
+    party: string;
+    ledgerTitle: string;
+    summary: string;
+    balance?: string;
+    date?: string;
+  }
+): string {
+  let out = templateBody;
+  const tokens: Record<string, string> = {
+    '{brand}': context.brand.toUpperCase(),
+    '{party}': context.party || 'Valued Partner',
+    '{ledger}': context.ledgerTitle,
+    '{summary}': context.summary,
+    '{balance}': context.balance || '',
+    '{date}': context.date || new Date().toISOString().slice(0, 10)
+  };
+  Object.entries(tokens).forEach(([k, v]) => {
+    out = out.split(k).join(v);
+  });
+  return out;
+}
+
+export function formatRawSupplierSmsMessage(params: {
+  companyName?: string;
+  supplierName: string;
+  totalPurchased: number;
+  totalPaid: number;
+  netPayable: number;
+  entries?: Array<{
+    date: string;
+    desc: string;
+    stockName?: string;
+    weightIn?: number;
+    itemsIn?: number;
+    debit: number;
+    credit: number;
+  }>;
+  includeRecentEntries?: boolean;
+}): string {
+  const brand = (params.companyName || 'Falcon Rod Maker').trim();
+  const entries = params.entries || [];
+  const totalKg = entries.reduce((s, e) => s + (Number(e.weightIn) || 0), 0);
+  const totalPcs = entries.reduce((s, e) => s + (Number(e.itemsIn) || 0), 0);
+  const balLabel =
+    params.netPayable > 0
+      ? `${fmt(params.netPayable)} (Payable to Supplier)`
+      : params.netPayable < 0
+      ? `${fmt(Math.abs(params.netPayable))} (Advance Paid)`
+      : `${fmt(0)} (Settled)`;
+
+  const lines = [
+    `${brand.toUpperCase()} - RAW MATERIAL LEDGER`,
+    `Supplier: ${params.supplierName}`,
+    `Total Material Received: ${fmt(params.totalPurchased)}`,
+    `Total Paid: ${fmt(params.totalPaid)}`,
+    `Net Balance: ${balLabel}`
+  ];
+
+  if (totalKg > 0 || totalPcs > 0) {
+    const qtyParts: string[] = [];
+    if (totalKg > 0) qtyParts.push(`${totalKg.toFixed(1)} kg`);
+    if (totalPcs > 0) qtyParts.push(`${totalPcs} pcs`);
+    lines.push(`Material Volume: ${qtyParts.join(' · ')}`);
+  }
+
+  if (params.includeRecentEntries !== false && entries.length > 0) {
+    const recent = entries.slice(-3);
+    lines.push('Recent Entries:');
+    recent.forEach(e => {
+      const label = (e.stockName || e.desc || 'Entry').slice(0, 28);
+      const amt = e.credit > 0 ? `In ${fmt(e.credit)}` : `Paid ${fmt(e.debit)}`;
+      lines.push(`• ${e.date}: ${label} (${amt})`);
+    });
+  }
+
+  return lines.join('\n');
+}
+
+export function formatRawStockSmsMessage(params: {
+  companyName?: string;
+  rawStock: Array<{
+    name: string;
+    weight?: number;
+    items?: number;
+    quantity?: number;
+    unit?: string;
+    lowStockThreshold?: number;
+    reorderLevel?: number;
+  }>;
+}): string {
+  const brand = (params.companyName || 'Falcon Rod Maker').trim();
+  const items = params.rawStock || [];
+  if (items.length === 0) {
+    return `${brand.toUpperCase()} - RAW MATERIAL STOCK\nNo raw material items recorded yet.`;
+  }
+
+  const lines = [`${brand.toUpperCase()} - RAW MATERIAL STOCK (${items.length} items)`];
+  items.slice(0, 8).forEach(r => {
+    const qtyVal = r.unit === 'kg' ? r.weight ?? 0 : r.quantity ?? r.items ?? r.weight ?? 0;
+    const unitLabel = r.unit || (r.weight ? 'kg' : 'pcs');
+    const thresh = r.lowStockThreshold || r.reorderLevel || 0;
+    const lowTag = thresh > 0 && qtyVal <= thresh ? ' [LOW]' : '';
+    lines.push(`• ${r.name}: ${qtyVal} ${unitLabel}${lowTag}`);
+  });
+  if (items.length > 8) {
+    lines.push(`+${items.length - 8} more raw materials in store`);
+  }
+  return lines.join('\n');
+}
+
+export function formatWorkerLabourSmsMessage(params: {
+  companyName?: string;
+  workerName: string;
+  workType?: string;
+  rateType?: string;
+  totalEarned: number;
+  totalPaid: number;
+  netPayable: number;
+  presentDays?: number;
+  halfDays?: number;
+  totalItemPieces?: number;
+  recentEntries?: Array<{ date: string; desc?: string; note?: string; debit: number; credit: number }>;
+  includeRecentEntries?: boolean;
+}): string {
+  const brand = (params.companyName || 'Falcon Rod Maker').trim();
+  const balLabel =
+    params.netPayable > 0
+      ? `${fmt(params.netPayable)} (Payable Wage)`
+      : params.netPayable < 0
+      ? `${fmt(Math.abs(params.netPayable))} (Advance Taken)`
+      : `${fmt(0)} (Settled)`;
+
+  const lines = [
+    `${brand.toUpperCase()} - LABOUR LEDGER`,
+    `Worker: ${params.workerName}${params.workType ? ` (${params.workType})` : ''}`,
+    `Earned Wages: ${fmt(params.totalEarned)}`,
+    `Paid / Advance: ${fmt(params.totalPaid)}`,
+    `Net Balance: ${balLabel}`
+  ];
+
+  const metrics: string[] = [];
+  if (params.presentDays) metrics.push(`${params.presentDays} Full Days`);
+  if (params.halfDays) metrics.push(`${params.halfDays} Half Days`);
+  if (params.totalItemPieces) metrics.push(`${params.totalItemPieces} pcs output`);
+  if (metrics.length > 0) lines.push(`Attendance & Output: ${metrics.join(' · ')}`);
+
+  if (params.includeRecentEntries !== false && params.recentEntries && params.recentEntries.length > 0) {
+    lines.push('Recent Logs:');
+    params.recentEntries.slice(-3).forEach(e => {
+      const label = (e.note || e.desc || 'Log').slice(0, 28);
+      const val = e.credit > 0 ? `+${fmt(e.credit)}` : `-${fmt(e.debit)}`;
+      lines.push(`• ${e.date}: ${label} (${val})`);
+    });
+  }
+
+  return lines.join('\n');
+}
+
+export function formatPainterSmsMessage(params: {
+  companyName?: string;
+  painterName: string;
+  totalWork: number;
+  totalPaid: number;
+  netPayable: number;
+  dispatchedPcs?: number;
+  receivedPcs?: number;
+  activeWipPcs?: number;
+  rejectedPcs?: number;
+  recentEntries?: Array<{ date: string; desc: string; debit: number; credit: number }>;
+  includeRecentEntries?: boolean;
+}): string {
+  const brand = (params.companyName || 'Falcon Rod Maker').trim();
+  const balLabel =
+    params.netPayable > 0
+      ? `${fmt(params.netPayable)} (Owed to Painter)`
+      : params.netPayable < 0
+      ? `${fmt(Math.abs(params.netPayable))} (Advance Paid)`
+      : `${fmt(0)} (Settled)`;
+
+  const lines = [
+    `${brand.toUpperCase()} - PAINT LEDGER`,
+    `Painter: ${params.painterName}`,
+    `Total Paint Work: ${fmt(params.totalWork)}`,
+    `Total Paid: ${fmt(params.totalPaid)}`,
+    `Net Balance: ${balLabel}`
+  ];
+
+  if ((params.dispatchedPcs || 0) > 0 || (params.receivedPcs || 0) > 0) {
+    lines.push(
+      `WIP Booth: Out ${params.dispatchedPcs || 0} pcs · In ${params.receivedPcs || 0} pcs · Pending ${params.activeWipPcs || 0} pcs${
+        params.rejectedPcs ? ` · Rej ${params.rejectedPcs}` : ''
+      }`
+    );
+  }
+
+  if (params.includeRecentEntries !== false && params.recentEntries && params.recentEntries.length > 0) {
+    lines.push('Recent Logs:');
+    params.recentEntries.slice(-3).forEach(e => {
+      const val = e.credit > 0 ? `Bill ${fmt(e.credit)}` : `Paid ${fmt(e.debit)}`;
+      lines.push(`• ${e.date}: ${e.desc.slice(0, 26)} (${val})`);
+    });
+  }
+
+  return lines.join('\n');
+}
+
+export function formatScrapBuyerSmsMessage(params: {
+  companyName?: string;
+  buyerName: string;
+  totalBilled: number;
+  totalCollected: number;
+  netBalance: number;
+  totalWeightKg?: number;
+  recentEntries?: Array<{ date: string; desc: string; weight?: number; debit: number; credit: number }>;
+  includeRecentEntries?: boolean;
+}): string {
+  const brand = (params.companyName || 'Falcon Rod Maker').trim();
+  const balLabel =
+    params.netBalance > 0
+      ? `${fmt(params.netBalance)} (Receivable Due)`
+      : params.netBalance < 0
+      ? `${fmt(Math.abs(params.netBalance))} (Advance Received)`
+      : `${fmt(0)} (Settled)`;
+
+  const lines = [
+    `${brand.toUpperCase()} - SCRAP LEDGER`,
+    `Buyer: ${params.buyerName}`,
+    `Total Scrap Sold: ${fmt(params.totalBilled)}`,
+    `Total Collected: ${fmt(params.totalCollected)}`,
+    `Net Balance: ${balLabel}`
+  ];
+
+  if (params.totalWeightKg && params.totalWeightKg > 0) {
+    lines.push(`Total Weight Sold: ${params.totalWeightKg.toFixed(1)} kg`);
+  }
+
+  if (params.includeRecentEntries !== false && params.recentEntries && params.recentEntries.length > 0) {
+    lines.push('Recent Entries:');
+    params.recentEntries.slice(-3).forEach(e => {
+      const val = e.debit > 0 ? `Sold ${fmt(e.debit)}` : `Paid ${fmt(e.credit)}`;
+      lines.push(`• ${e.date}: ${e.desc.slice(0, 26)} (${val})`);
+    });
+  }
+
+  return lines.join('\n');
+}
+
+export function formatCustomLedgerSmsMessage(params: {
+  companyName?: string;
+  ledgerName: string;
+  totalDebit: number;
+  totalCredit: number;
+  netBalance: number;
+  selfWeightStock?: number;
+  recentEntries?: Array<{ date: string; desc: string; debit: number; credit: number }>;
+  includeRecentEntries?: boolean;
+}): string {
+  const brand = (params.companyName || 'Falcon Rod Maker').trim();
+  const balLabel =
+    params.netBalance > 0
+      ? `${fmt(params.netBalance)} (Dr Balance)`
+      : params.netBalance < 0
+      ? `${fmt(Math.abs(params.netBalance))} (Cr Balance)`
+      : `${fmt(0)} (Settled)`;
+
+  const lines = [
+    `${brand.toUpperCase()} - ${params.ledgerName.toUpperCase()}`,
+    `Total Debit: ${fmt(params.totalDebit)}`,
+    `Total Credit: ${fmt(params.totalCredit)}`,
+    `Net Balance: ${balLabel}`
+  ];
+
+  if (params.selfWeightStock !== undefined && params.selfWeightStock > 0) {
+    lines.push(`Remaining Self-Weight Stock: ${params.selfWeightStock.toFixed(2)} kg`);
+  }
+
+  if (params.includeRecentEntries !== false && params.recentEntries && params.recentEntries.length > 0) {
+    lines.push('Recent Entries:');
+    params.recentEntries.slice(-3).forEach(e => {
+      const val = e.debit > 0 ? `Dr ${fmt(e.debit)}` : `Cr ${fmt(e.credit)}`;
+      lines.push(`• ${e.date}: ${e.desc.slice(0, 26)} (${val})`);
+    });
+  }
+
+  return lines.join('\n');
+}
+
+export function formatDailyOwnerDigestSmsMessage(params: {
+  companyName?: string;
+  date: string;
+  todayRevenue: number;
+  todayOrders: number;
+  totalReceivables: number;
+  debtorCount: number;
+  chequeIssueCount: number;
+  chequeIssueAmount: number;
+  pendingGatePasses: number;
+  topDebtors?: Array<{ name: string; balance: number }>;
+}): string {
+  const brand = (params.companyName || 'Falcon Rod Maker').trim();
+  const lines = [
+    `${brand.toUpperCase()} - DAILY OWNER DIGEST (${params.date})`,
+    `Today's Orders: ${params.todayOrders} · Revenue: ${fmt(params.todayRevenue)}`,
+    `Receivables Due: ${fmt(params.totalReceivables)} (${params.debtorCount} accounts)`,
+    `Cheque Issues (Overdue/Bounced): ${params.chequeIssueCount} (${fmt(params.chequeIssueAmount)})`,
+    `Pending Gate Passes: ${params.pendingGatePasses}`
+  ];
+
+  if (params.topDebtors && params.topDebtors.length > 0) {
+    lines.push('Top Due Accounts:');
+    params.topDebtors.slice(0, 3).forEach(d => {
+      lines.push(`• ${d.name}: ${fmt(d.balance)}`);
+    });
+  }
+
+  return lines.join('\n');
+}
+
+

@@ -50,11 +50,13 @@ import {
   saveStoredLedgerColumnConfig
 } from '../utils/ledgerExportHelper';
 import {
+  appendSmsDispatchHistory,
   CustomerAccountSmsMode,
   formatCustomerAccountSmsMessage,
   formatLedgerEntrySmsMessage,
   resolveFactorySmsTarget,
-  shareCustomTextViaSms
+  shareCustomTextViaSms,
+  SmsDeliveryStatus
 } from '../utils/smsShare';
 import { EditLedgerEntryModal } from './EditLedgerEntryModal';
 import { LedgerStudioModal, DEFAULT_LEDGER_COLUMNS } from './LedgerStudioModal';
@@ -680,9 +682,22 @@ export const FactoriesView: React.FC<FactoriesViewProps> = ({
       factories,
       smsComposer.phone
     );
-    await shareCustomTextViaSms({
-      message: smsComposer.message,
-      smsTarget
+    let deliveryStatus: SmsDeliveryStatus = 'sent';
+    try {
+      await shareCustomTextViaSms({
+        message: smsComposer.message,
+        smsTarget
+      });
+    } catch {
+      deliveryStatus = 'failed';
+    }
+    appendSmsDispatchHistory({
+      recipientName: smsComposer.factoryName,
+      recipientPhone: smsTarget || smsComposer.phone || 'No Number (Selected in SMS App)',
+      ledgerCategory: 'factories',
+      ledgerLabel: 'Customer Khata Ledger',
+      message: smsComposer.message.trim(),
+      deliveryStatus
     });
     setSmsLaunched(true);
     setTimeout(() => setSmsLaunched(false), 3000);
