@@ -132,6 +132,27 @@ export function clearDriveToken(): void {
   }
 }
 
+/**
+ * Marks a rejected Google Drive OAuth token as expired without setting the manual disconnect
+ * flag or wiping backup folder metadata, stopping repeated background HTTP 401 retries.
+ */
+export function markDriveTokenExpired(rejectedToken?: string | null): void {
+  try {
+    const expiredTs = String(Date.now() - 60000);
+    const storedDrive = getPersistent(STORAGE_KEY_TOKEN);
+    if (storedDrive && (!rejectedToken || storedDrive === rejectedToken)) {
+      setPersistent(STORAGE_KEY_EXPIRES, expiredTs);
+    }
+    const storedSheets = getPersistent('falcon_gsheets_token');
+    if (storedSheets && (!rejectedToken || storedSheets === rejectedToken)) {
+      setPersistent('falcon_gsheets_expires_at', expiredTs);
+    }
+    notifyWorkspaceSyncUpdated();
+  } catch (err) {
+    console.debug('[DriveBackup] Failed to mark token expired:', err);
+  }
+}
+
 export function getStoredDriveFolderId(): string | null {
   try {
     return getPersistent(STORAGE_KEY_FOLDER_ID);
@@ -558,7 +579,7 @@ export async function getOrCreateBackupFolder(accessToken: string): Promise<{ id
         return getOrCreateBackupFolder(recovered);
       }
     } catch {}
-    notifyWorkspaceSyncUpdated();
+    markDriveTokenExpired(currentToken);
     throw new Error('Google Drive session expired (HTTP 401). Please tap Reconnect to refresh credentials.');
   }
 
@@ -664,7 +685,7 @@ export async function uploadBackupToGoogleDrive(
         return uploadBackupToGoogleDrive(recovered, options);
       }
     } catch {}
-    notifyWorkspaceSyncUpdated();
+    markDriveTokenExpired(currentUploadToken);
     throw new Error('Google Drive session expired (HTTP 401). Please tap Reconnect to refresh credentials.');
   }
 

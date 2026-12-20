@@ -201,6 +201,27 @@ export function clearSheetsToken(): void {
   }
 }
 
+/**
+ * Marks a rejected Google Sheets OAuth token as expired without deleting spreadsheet metadata
+ * or setting a manual disconnect flag, preventing repeated background HTTP 401 retries.
+ */
+export function markSheetsTokenExpired(rejectedToken?: string | null): void {
+  try {
+    const expiredTs = String(Date.now() - 60000);
+    const storedSheets = getPersistent(STORAGE_KEY_SHEETS_TOKEN);
+    if (storedSheets && (!rejectedToken || storedSheets === rejectedToken)) {
+      setPersistent(STORAGE_KEY_SHEETS_EXPIRES, expiredTs);
+    }
+    const storedDrive = getPersistent('falcon_gdrive_token');
+    if (storedDrive && (!rejectedToken || storedDrive === rejectedToken)) {
+      setPersistent('falcon_gdrive_expires_at', expiredTs);
+    }
+    notifyWorkspaceSyncUpdated();
+  } catch (err) {
+    console.debug('[SheetsSync] Failed to mark token expired:', err);
+  }
+}
+
 export function getStoredSpreadsheetId(): string | null {
   try {
     return getPersistent(STORAGE_KEY_SHEETS_SPREADSHEET_ID);
@@ -963,16 +984,16 @@ export async function writeSheetValues(
       const { autoSyncWorkspaceFromCloud } = await import('./persistentStorage');
       const cloudRes = await autoSyncWorkspaceFromCloud();
       if (cloudRes.sheetsSynced || cloudRes.driveSynced) {
-        const fresh = getStoredSheetsToken();
-        if (fresh?.token && fresh.token !== currentToken) {
+        const fresh = getStoredSheetsToken(false);
+        if (fresh?.token && isLiveGoogleApiToken(fresh.token) && fresh.token !== currentToken) {
           console.info('[SheetsSync] Recovered fresh token from cloud sync; retrying write...');
           return writeSheetValues(fresh.token, cleanId, sheetTitle, values);
         }
       }
     } catch {}
 
-    // Preserve credentials in persistent storage for background renewal & 1-tap re-auth
-    notifyWorkspaceSyncUpdated();
+    // Mark rejected token expired so background sync pauses cleanly instead of looping 401s
+    markSheetsTokenExpired(currentToken);
     throw new Error('Google Sheets session expired (HTTP 401). Please tap Reconnect to refresh credentials.');
   }
 
@@ -1460,12 +1481,12 @@ export async function appendTransactionToSheet(
     try {
       const { autoSyncWorkspaceFromCloud } = await import('./persistentStorage');
       await autoSyncWorkspaceFromCloud();
-      const fresh = getStoredSheetsToken();
-      if (fresh?.token && fresh.token !== currentToken) {
+      const fresh = getStoredSheetsToken(false);
+      if (fresh?.token && isLiveGoogleApiToken(fresh.token) && fresh.token !== currentToken) {
         return appendTransactionToSheet(fresh.token, cleanId, transaction);
       }
     } catch {}
-    notifyWorkspaceSyncUpdated();
+    markSheetsTokenExpired(currentToken);
     throw new Error('Google Sheets session expired (HTTP 401). Please tap Reconnect to refresh credentials.');
   }
 

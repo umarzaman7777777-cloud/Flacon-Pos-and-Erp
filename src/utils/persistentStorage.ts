@@ -196,15 +196,18 @@ export async function autoSyncWorkspaceFromCloud(): Promise<{ driveSynced: boole
     // Check sheets token
     const sheetsToken = tokens.sheetsToken;
     if (
+      cloudTokenIsFresh &&
       sheetsToken &&
       typeof sheetsToken === 'string' &&
+      sheetsToken.startsWith('ya29.') &&
       !sheetsToken.startsWith('falcon_offline_session_') &&
       !sheetsToken.startsWith('ya29.falcon_workshop_owner_')
     ) {
       const currentToken = getPersistent('falcon_gsheets_token');
       const currentExpires = parseInt(getPersistent('falcon_gsheets_expires_at') || '0', 10);
       const isExpired = currentExpires > 0 && currentExpires <= Date.now() + 60000;
-      if (!currentToken || (currentToken !== sheetsToken && cloudTokenIsFresh) || (isExpired && cloudTokenIsFresh)) {
+      const incomingExpires = typeof tokens.expiresAt === 'number' ? tokens.expiresAt : 0;
+      if (!currentToken || isExpired || (currentToken !== sheetsToken && incomingExpires >= currentExpires)) {
         await setPersistent('falcon_gsheets_token', sheetsToken);
         await setPersistent('falcon_gsheets_expires_at', cloudExpiresAt);
         if (tokens.email) await setPersistent('falcon_gsheets_email', tokens.email);
@@ -226,15 +229,18 @@ export async function autoSyncWorkspaceFromCloud(): Promise<{ driveSynced: boole
     // Check drive token
     const driveToken = tokens.driveToken;
     if (
+      cloudTokenIsFresh &&
       driveToken &&
       typeof driveToken === 'string' &&
+      driveToken.startsWith('ya29.') &&
       !driveToken.startsWith('falcon_offline_session_') &&
       !driveToken.startsWith('ya29.falcon_workshop_owner_')
     ) {
       const currentToken = getPersistent('falcon_gdrive_token');
       const currentExpires = parseInt(getPersistent('falcon_gdrive_expires_at') || '0', 10);
       const isExpired = currentExpires > 0 && currentExpires <= Date.now() + 60000;
-      if (!currentToken || (currentToken !== driveToken && cloudTokenIsFresh) || (isExpired && cloudTokenIsFresh)) {
+      const incomingExpires = typeof tokens.expiresAt === 'number' ? tokens.expiresAt : 0;
+      if (!currentToken || isExpired || (currentToken !== driveToken && incomingExpires >= currentExpires)) {
         await setPersistent('falcon_gdrive_token', driveToken);
         await setPersistent('falcon_gdrive_expires_at', cloudExpiresAt);
         if (tokens.email) await setPersistent('falcon_gdrive_email', tokens.email);
@@ -273,21 +279,43 @@ export function listenToCloudTokensRealtime(): void {
       if (!tokens) return;
 
       const localSheetsToken = getPersistent('falcon_gsheets_token');
+      const localSheetsExpires = parseInt(getPersistent('falcon_gsheets_expires_at') || '0', 10);
       const localDriveToken = getPersistent('falcon_gdrive_token');
+      const localDriveExpires = parseInt(getPersistent('falcon_gdrive_expires_at') || '0', 10);
+      const incomingExpiresAt = typeof tokens.expiresAt === 'number' ? tokens.expiresAt : 0;
+      const incomingIsFresh = incomingExpiresAt > Date.now() + 30000;
 
       let hasChanges = false;
       const incomingSheetsToken = tokens.sheetsToken;
-      if (incomingSheetsToken && typeof incomingSheetsToken === 'string' && incomingSheetsToken !== localSheetsToken) {
+      if (
+        incomingIsFresh &&
+        incomingSheetsToken &&
+        typeof incomingSheetsToken === 'string' &&
+        incomingSheetsToken.startsWith('ya29.') &&
+        !incomingSheetsToken.startsWith('falcon_offline_session_') &&
+        !incomingSheetsToken.startsWith('ya29.falcon_workshop_owner_') &&
+        incomingSheetsToken !== localSheetsToken &&
+        incomingExpiresAt >= localSheetsExpires
+      ) {
         setPersistent('falcon_gsheets_token', incomingSheetsToken);
-        if (tokens.expiresAt) setPersistent('falcon_gsheets_expires_at', tokens.expiresAt.toString());
+        setPersistent('falcon_gsheets_expires_at', incomingExpiresAt.toString());
         if (tokens.email) setPersistent('falcon_gsheets_email', tokens.email);
         hasChanges = true;
       }
 
       const incomingDriveToken = tokens.driveToken;
-      if (incomingDriveToken && typeof incomingDriveToken === 'string' && incomingDriveToken !== localDriveToken) {
+      if (
+        incomingIsFresh &&
+        incomingDriveToken &&
+        typeof incomingDriveToken === 'string' &&
+        incomingDriveToken.startsWith('ya29.') &&
+        !incomingDriveToken.startsWith('falcon_offline_session_') &&
+        !incomingDriveToken.startsWith('ya29.falcon_workshop_owner_') &&
+        incomingDriveToken !== localDriveToken &&
+        incomingExpiresAt >= localDriveExpires
+      ) {
         setPersistent('falcon_gdrive_token', incomingDriveToken);
-        if (tokens.expiresAt) setPersistent('falcon_gdrive_expires_at', tokens.expiresAt.toString());
+        setPersistent('falcon_gdrive_expires_at', incomingExpiresAt.toString());
         if (tokens.email) setPersistent('falcon_gdrive_email', tokens.email);
         hasChanges = true;
       }

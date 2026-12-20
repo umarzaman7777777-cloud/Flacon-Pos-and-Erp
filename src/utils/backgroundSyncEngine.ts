@@ -5,12 +5,16 @@ import { getPersistent, setPersistent } from './persistentStorage';
 import {
   getStoredSheetsToken,
   getStoredSpreadsheetId,
+  isLiveGoogleApiToken,
+  markSheetsTokenExpired,
   populateAllSheets,
   syncSingleTransactionWithSheet,
-  notifyWorkspaceSyncUpdated
+  notifyWorkspaceSyncUpdated,
+  WORKSPACE_SYNC_EVENT
 } from './googleSheetsSync';
 import {
   getStoredDriveToken,
+  markDriveTokenExpired,
   uploadBackupToGoogleDrive,
   setLastDriveBackupTime
 } from './googleDriveBackup';
@@ -46,6 +50,23 @@ export interface BackgroundSyncSummary {
 let isFlushing = false;
 let stateGetter: (() => AppState) | null = null;
 let engineInitialized = false;
+let lastAuthRecoveryAttemptAt = 0;
+
+const AUTH_PAUSE_MS = 60 * 60 * 1000; // Pause auth-blocked tasks for 60m until Reconnect / fresh token arrives
+const AUTH_RECOVERY_COOLDOWN_MS = 10 * 60 * 1000;
+
+function isAuthErrorMessage(msg: string): boolean {
+  const lower = (msg || '').toLowerCase();
+  return (
+    lower.includes('401') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('unauthorized') ||
+    lower.includes('session expired') ||
+    lower.includes('invalid_token') ||
+    lower.includes('sign-in paused') ||
+    lower.includes('reconnect')
+  );
+}
 
 function notifyBgSyncUpdated(queue?: SyncTask[]): void {
   if (typeof window === 'undefined') return;
@@ -170,31 +191,33 @@ export async function flushSyncQueue(
 
     try {
       if (task.type === 'SHEETS_FULL_SYNC') {
-        const token = getStoredSheetsToken();
+        const token = getStoredSheetsToken(false);
         const spreadsheetId = getStoredSpreadsheetId();
-        if (token?.token && spreadsheetId && appState) {
+        if (token?.token && isLiveGoogleApiToken(token.token) && spreadsheetId && appState) {
           await populateAllSheets(token.token, spreadsheetId, appState);
           processedCount++;
           continue;
         }
-        task.lastError = !token?.token
-          ? 'Google Sheets sign-in paused'
+        task.lastError = !token?.token || !isLiveGoogleApiToken(token.token)
+          ? 'Google Sheets session expired — tap Reconnect to resume syncing'
           : !spreadsheetId
           ? 'No spreadsheet linked yet'
           : 'Workspace state loading';
       } else if (task.type === 'SHEETS_TXN_SYNC') {
-        const token = getStoredSheetsToken();
+        const token = getStoredSheetsToken(false);
         const spreadsheetId = getStoredSpreadsheetId();
         const txn: Transaction = task.payload;
-        if (token?.token && spreadsheetId && txn && appState) {
+        if (token?.token && isLiveGoogleApiToken(token.token) && spreadsheetId && txn && appState) {
           await syncSingleTransactionWithSheet(token.token, spreadsheetId, txn, appState);
           processedCount++;
           continue;
         }
-        task.lastError = !token?.token ? 'Google Sheets sign-in paused' : 'Pending workspace link';
+        task.lastError = !token?.token || !isLiveGoogleApiToken(token.token)
+          ? 'Google Sheets session expired — tap Reconnect to resume syncing'
+          : 'Pending workspace link';
       } else if (task.type === 'DRIVE_BACKUP') {
-        const driveToken = getStoredDriveToken();
-        if (driveToken?.token && appState) {
+        const driveToken = getStoredDriveToken(false);
+        if (driveToken?.token && isLiveGoogleApiToken(driveToken.token) && appState) {
           const { jsonString, filename } = getDatabaseJSONString(
             appState,
             driveToken.userEmail || 'umarzaman7777777@gmail.com',
@@ -211,25 +234,45 @@ export async function flushSyncQueue(
           processedCount++;
           continue;
         }
-        task.lastError = 'Google Drive sign-in paused';
+        task.lastError = 'Google Drive session expired — tap Reconnect to resume backups';
       }
 
-      // Requirements not yet ready (e.g. token renewing): apply gentle backoff and retain task
+      // If auth is missing/expired, pause cleanly instead of spamming retries every 25s
+      const authMissing = isAuthErrorMessage(task.lastError || '');
       task.retries += 1;
-      const delayMs = Math.min(10 * 60 * 1000, 15000 * Math.pow(2, Math.min(task.retries, 5)));
-      task.nextRetryAt = Date.now() + delayMs;
-      task.status = task.retries >= 5 ? 'failed' : 'pending';
+      if (authMissing) {
+        task.status = 'failed';
+        task.nextRetryAt = Date.now() + AUTH_PAUSE_MS;
+      } else {
+        const delayMs = Math.min(10 * 60 * 1000, 15000 * Math.pow(2, Math.min(task.retries, 5)));
+        task.nextRetryAt = Date.now() + delayMs;
+        task.status = task.retries >= 5 ? 'failed' : 'pending';
+      }
       remainingQueue.push(task);
     } catch (err: any) {
       console.warn(`[SyncEngine] Error executing task ${task.id}:`, err?.message || err);
       const errMsg = String(err?.message || err || '');
-      if (errMsg.includes('401') || errMsg.includes('token') || errMsg.includes('UNAUTHENTICATED')) {
-        refreshGoogleWorkspaceTokenSilently().catch(() => {});
+      const authErr = isAuthErrorMessage(errMsg);
+      if (authErr) {
+        if (task.type === 'DRIVE_BACKUP') {
+          markDriveTokenExpired();
+        } else {
+          markSheetsTokenExpired();
+        }
+        const tNow = Date.now();
+        if (tNow - lastAuthRecoveryAttemptAt >= AUTH_RECOVERY_COOLDOWN_MS) {
+          lastAuthRecoveryAttemptAt = tNow;
+          refreshGoogleWorkspaceTokenSilently().catch(() => {});
+        }
       }
       task.retries += 1;
       task.status = 'failed';
-      task.lastError = errMsg || 'Network or API error';
-      const delayMs = Math.min(10 * 60 * 1000, 20000 * Math.pow(2, Math.min(task.retries, 5)));
+      task.lastError = authErr
+        ? 'Google session expired — tap Reconnect to resume syncing'
+        : errMsg || 'Network or API error';
+      const delayMs = authErr
+        ? AUTH_PAUSE_MS
+        : Math.min(10 * 60 * 1000, 20000 * Math.pow(2, Math.min(task.retries, 5)));
       task.nextRetryAt = Date.now() + delayMs;
       remainingQueue.push(task);
     }
@@ -359,9 +402,36 @@ export function initBackgroundSyncEngine(getState: () => AppState): () => void {
   window.addEventListener('pagehide', handlePageHide);
   window.addEventListener('beforeunload', handlePageHide);
 
+  const handleWorkspaceTokenUpdate = () => {
+    const hasLiveSheets = Boolean(getStoredSheetsToken(false)?.token && isLiveGoogleApiToken(getStoredSheetsToken(false)?.token));
+    const hasLiveDrive = Boolean(getStoredDriveToken(false)?.token && isLiveGoogleApiToken(getStoredDriveToken(false)?.token));
+    if (!hasLiveSheets && !hasLiveDrive) return;
+
+    const queue = getPendingSyncQueue();
+    let wokeAny = false;
+    const updated = queue.map(task => {
+      if (task.status !== 'failed' || !isAuthErrorMessage(task.lastError || '')) return task;
+      const canWake = task.type === 'DRIVE_BACKUP' ? hasLiveDrive : hasLiveSheets;
+      if (canWake) {
+        wokeAny = true;
+        return { ...task, status: 'pending' as const, nextRetryAt: 0, retries: 0 };
+      }
+      return task;
+    });
+
+    if (wokeAny) {
+      savePendingSyncQueue(updated)
+        .then(() => flushSyncQueue(getState(), { ignoreBackoff: true }))
+        .catch(() => {});
+    }
+  };
+  window.addEventListener(WORKSPACE_SYNC_EVENT, handleWorkspaceTokenUpdate);
+
   const intervalId = setInterval(() => {
     const queue = getPendingSyncQueue();
-    if (queue.length > 0 && typeof navigator !== 'undefined' && navigator.onLine) {
+    const now = Date.now();
+    const hasDueTask = queue.some(t => !t.nextRetryAt || t.nextRetryAt <= now);
+    if (hasDueTask && typeof navigator !== 'undefined' && navigator.onLine) {
       flushSyncQueue(getState()).catch(() => {});
     }
   }, 25000);
@@ -382,6 +452,7 @@ export function initBackgroundSyncEngine(getState: () => AppState): () => void {
     window.removeEventListener('online', handleOnline);
     window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('beforeunload', handlePageHide);
+    window.removeEventListener(WORKSPACE_SYNC_EVENT, handleWorkspaceTokenUpdate);
     clearInterval(intervalId);
     clearInterval(tokenRefreshIntervalId);
     clearTimeout(bootTimer);

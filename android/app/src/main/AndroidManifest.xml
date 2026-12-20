@@ -105,6 +105,8 @@
 
     <!-- Push & Lockscreen System Notifications (Android 13+ / API 33+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Exact Alarm scheduling for reliable lockscreen cheque maturity & backup reminders (Android 12+ / API 31+) -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <!-- Microphone & Voice Command Permissions -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
